@@ -119,6 +119,19 @@ def _endpoint_from_gateway_path(gateway_path) -> str | None:
     return match.group(1) if match else None
 
 
+def validate_can_use_any_gateway_endpoint(username: str) -> bool:
+    """Allow a caller holding USE on at least one gateway endpoint through a direct grant.
+
+    Gates the gateway discovery routes (supported providers and models), which name no endpoint,
+    and the gateway-proxy listing when a deployments target is set.
+    """
+    from mlflow_oidc_auth.store import store
+    from mlflow_oidc_auth.permissions import get_permission
+
+    perms = store.list_gateway_endpoint_permissions(username)
+    return any(get_permission(p.permission).can_use for p in perms)
+
+
 def validate_gateway_proxy(username: str) -> bool:
     """Validate gateway proxy requests.
 
@@ -131,8 +144,6 @@ def validate_gateway_proxy(username: str) -> bool:
     set, since MLflow then answers it with an empty list.
     """
 
-    from mlflow_oidc_auth.store import store
-    from mlflow_oidc_auth.permissions import get_permission
     from mlflow_oidc_auth.utils.permissions import can_use_gateway_endpoint, can_update_gateway_endpoint
 
     def _extract_gateway_name():
@@ -186,9 +197,7 @@ def validate_gateway_proxy(username: str) -> bool:
             # list and proxies nothing (issue #496). The UI requests it on every runs page.
             allowed = True
         else:
-            # Fallback: check if user has any gateway endpoint with use
-            perms = store.list_gateway_endpoint_permissions(username)
-            allowed = any(get_permission(p.permission).can_use for p in perms)
+            allowed = validate_can_use_any_gateway_endpoint(username)
     elif gateway_name:
         # POST -> UPDATE required
         allowed = check(str(gateway_name), username)
@@ -199,7 +208,8 @@ def validate_gateway_proxy(username: str) -> bool:
         # missing or malformed gateway_path with 400 anyway, so refuse instead.
         #
         # This branch is reachable ONLY for gateway-proxy itself. Every other route that
-        # used to share this validator now has its own — see validate_can_invoke_scorer.
+        # used to share this validator now has its own — see validate_can_invoke_scorer and
+        # validate_can_use_any_gateway_endpoint.
         return False
     if not allowed:
         return False

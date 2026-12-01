@@ -14,6 +14,7 @@ from mlflow_oidc_auth.validators.stuff import (
     validate_can_search_datasets,
     validate_gateway_proxy,
     validate_can_invoke_scorer,
+    validate_can_use_any_gateway_endpoint,
 )
 
 # ---------------------------------------------------------------------------
@@ -208,6 +209,22 @@ class TestValidateGatewayProxy:
         ):
             assert validate_gateway_proxy("nobody") is False
         mock_upd.assert_called_once_with("secret", "nobody")
+
+
+class TestValidateCanUseAnyGatewayEndpoint:
+    """The gateway discovery routes' check, which no deployments target changes."""
+
+    @pytest.mark.parametrize("target", ["http://deployments:7000", None])
+    @pytest.mark.parametrize(("permissions", "expected"), [([], False), (["READ"], False), (["USE"], True), (["READ", "MANAGE"], True)])
+    def test_needs_use_on_an_endpoint(self, monkeypatch, target, permissions, expected) -> None:
+        if target is None:
+            monkeypatch.delenv("MLFLOW_DEPLOYMENTS_TARGET", raising=False)
+        else:
+            monkeypatch.setenv("MLFLOW_DEPLOYMENTS_TARGET", target)
+        with patch("mlflow_oidc_auth.store.store") as mock_store:
+            mock_store.list_gateway_endpoint_permissions.return_value = [SimpleNamespace(permission=p) for p in permissions]
+            assert validate_can_use_any_gateway_endpoint("alice") is expected
+        mock_store.list_gateway_endpoint_permissions.assert_called_once_with("alice")
 
 
 # ---------------------------------------------------------------------------

@@ -752,21 +752,21 @@ class TestNewFlaskRouteValidators:
 
         assert BEFORE_REQUEST_VALIDATORS[(INVOKE_SCORER, "POST")] is validate_can_invoke_scorer
 
-    def test_gateway_supported_providers_uses_gateway_proxy_validator(self):
-        """GATEWAY_SUPPORTED_PROVIDERS GET route should use validate_gateway_proxy."""
+    def test_gateway_supported_providers_needs_use_on_any_endpoint(self):
+        """GATEWAY_SUPPORTED_PROVIDERS GET route should use validate_can_use_any_gateway_endpoint."""
         from mlflow_oidc_auth.hooks.before_request import GATEWAY_SUPPORTED_PROVIDERS
-        from mlflow_oidc_auth.validators import validate_gateway_proxy
+        from mlflow_oidc_auth.validators import validate_can_use_any_gateway_endpoint
 
         assert (GATEWAY_SUPPORTED_PROVIDERS, "GET") in BEFORE_REQUEST_VALIDATORS
-        assert BEFORE_REQUEST_VALIDATORS[(GATEWAY_SUPPORTED_PROVIDERS, "GET")] is validate_gateway_proxy
+        assert BEFORE_REQUEST_VALIDATORS[(GATEWAY_SUPPORTED_PROVIDERS, "GET")] is validate_can_use_any_gateway_endpoint
 
-    def test_gateway_supported_models_uses_gateway_proxy_validator(self):
-        """GATEWAY_SUPPORTED_MODELS GET route should use validate_gateway_proxy."""
+    def test_gateway_supported_models_needs_use_on_any_endpoint(self):
+        """GATEWAY_SUPPORTED_MODELS GET route should use validate_can_use_any_gateway_endpoint."""
         from mlflow_oidc_auth.hooks.before_request import GATEWAY_SUPPORTED_MODELS
-        from mlflow_oidc_auth.validators import validate_gateway_proxy
+        from mlflow_oidc_auth.validators import validate_can_use_any_gateway_endpoint
 
         assert (GATEWAY_SUPPORTED_MODELS, "GET") in BEFORE_REQUEST_VALIDATORS
-        assert BEFORE_REQUEST_VALIDATORS[(GATEWAY_SUPPORTED_MODELS, "GET")] is validate_gateway_proxy
+        assert BEFORE_REQUEST_VALIDATORS[(GATEWAY_SUPPORTED_MODELS, "GET")] is validate_can_use_any_gateway_endpoint
 
     def test_gateway_provider_config_get_is_open_to_authenticated_users(self):
         """GATEWAY_PROVIDER_CONFIG GET is a static catalogue; any authenticated user may read it (#366)."""
