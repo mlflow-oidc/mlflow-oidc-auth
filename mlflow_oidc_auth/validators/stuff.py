@@ -4,6 +4,7 @@ import re
 from typing import Sequence
 
 from flask import request
+from mlflow.environment_variables import MLFLOW_DEPLOYMENTS_TARGET
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE
 from mlflow.server.handlers import _get_tracking_store
@@ -118,6 +119,19 @@ def _endpoint_from_gateway_path(gateway_path) -> str | None:
     return match.group(1) if match else None
 
 
+def validate_can_use_any_gateway_endpoint(username: str) -> bool:
+    """Allow a caller holding USE on at least one gateway endpoint through a direct grant.
+
+    Gates the gateway discovery routes (supported providers and models), which name no endpoint,
+    and the gateway-proxy listing when a deployments target is set.
+    """
+    from mlflow_oidc_auth.store import store
+    from mlflow_oidc_auth.permissions import get_permission
+
+    perms = store.list_gateway_endpoint_permissions(username)
+    return any(get_permission(p.permission).can_use for p in perms)
+
+
 def validate_gateway_proxy(username: str) -> bool:
     """Validate gateway proxy requests.
 
@@ -126,10 +140,10 @@ def validate_gateway_proxy(username: str) -> bool:
 
     When no explicit gateway name can be extracted, it falls back to
     checking whether the user has the required capability on any gateway.
+    A GET listing is allowed without that check when no deployments target is
+    set, since MLflow then answers it with an empty list.
     """
 
-    from mlflow_oidc_auth.store import store
-    from mlflow_oidc_auth.permissions import get_permission
     from mlflow_oidc_auth.utils.permissions import can_use_gateway_endpoint, can_update_gateway_endpoint
 
     def _extract_gateway_name():
@@ -170,17 +184,20 @@ def validate_gateway_proxy(username: str) -> bool:
     # Map HTTP method to required capability
     if request.method == "GET":
         # USE. A GET is the endpoint listing: _validate_gateway_path requires the path to
-        # be exactly "api/2.0/endpoints", so it names no single endpoint and the
-        # any-endpoint check below is the gate. Note the proxied listing itself is NOT
-        # filtered per-tenant — gateway-proxy is a plain Flask route, so it has no
-        # AFTER_REQUEST_HANDLERS entry (that map is built from proto endpoints only).
+        # be exactly "api/2.0/endpoints", so it names no single endpoint. It is open without
+        # a deployments target, otherwise the any-endpoint check below is the gate. Note the
+        # proxied listing itself is NOT filtered per-tenant — gateway-proxy is a plain Flask
+        # route, so it has no AFTER_REQUEST_HANDLERS entry (that map is built from proto
+        # endpoints only).
         # That exposure is pre-existing and tracked separately.
         if gateway_name:
             allowed = check(str(gateway_name), username)
+        elif not MLFLOW_DEPLOYMENTS_TARGET.get():
+            # Without a deployments target MLflow answers the listing itself with an empty
+            # list and proxies nothing (issue #496). The UI requests it on every runs page.
+            allowed = True
         else:
-            # Fallback: check if user has any gateway endpoint with use
-            perms = store.list_gateway_endpoint_permissions(username)
-            allowed = any(get_permission(p.permission).can_use for p in perms)
+            allowed = validate_can_use_any_gateway_endpoint(username)
     elif gateway_name:
         # POST -> UPDATE required
         allowed = check(str(gateway_name), username)
@@ -191,7 +208,8 @@ def validate_gateway_proxy(username: str) -> bool:
         # missing or malformed gateway_path with 400 anyway, so refuse instead.
         #
         # This branch is reachable ONLY for gateway-proxy itself. Every other route that
-        # used to share this validator now has its own — see validate_can_invoke_scorer.
+        # used to share this validator now has its own — see validate_can_invoke_scorer and
+        # validate_can_use_any_gateway_endpoint.
         return False
     if not allowed:
         return False

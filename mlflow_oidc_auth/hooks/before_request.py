@@ -239,6 +239,7 @@ from mlflow_oidc_auth.validators import (
     validate_can_create_promptlab_run,
     validate_gateway_proxy,
     validate_can_invoke_scorer,
+    validate_can_use_any_gateway_endpoint,
     validate_can_read_gateway_endpoint,
     validate_can_update_gateway_endpoint,
     validate_can_create_gateway_endpoint,
@@ -626,9 +627,9 @@ BEFORE_REQUEST_VALIDATORS.update(
         # on a gateway endpoint — it never reads one (issue #288). MLflow registers this
         # route POST-only, so there is no GET entry to bind.
         (INVOKE_SCORER, "POST"): validate_can_invoke_scorer,
-        # Gateway discovery routes use the same gateway proxy permission check
-        (GATEWAY_SUPPORTED_PROVIDERS, "GET"): validate_gateway_proxy,
-        (GATEWAY_SUPPORTED_MODELS, "GET"): validate_gateway_proxy,
+        # Gateway discovery routes name no endpoint: USE on any endpoint
+        (GATEWAY_SUPPORTED_PROVIDERS, "GET"): validate_can_use_any_gateway_endpoint,
+        (GATEWAY_SUPPORTED_MODELS, "GET"): validate_can_use_any_gateway_endpoint,
         # Gateway configuration reads are open to authenticated users (issue #366): the
         # MLflow gateway page cannot render for anyone who gets a 403 here. Neither route
         # returns a secret value or another tenant's resource; secrets/config is further
