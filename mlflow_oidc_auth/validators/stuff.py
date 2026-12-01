@@ -4,6 +4,7 @@ import re
 from typing import Sequence
 
 from flask import request
+from mlflow.environment_variables import MLFLOW_DEPLOYMENTS_TARGET
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE
 from mlflow.server.handlers import _get_tracking_store
@@ -126,6 +127,8 @@ def validate_gateway_proxy(username: str) -> bool:
 
     When no explicit gateway name can be extracted, it falls back to
     checking whether the user has the required capability on any gateway.
+    A GET listing is allowed without that check when no deployments target is
+    set, since MLflow then answers it with an empty list.
     """
 
     from mlflow_oidc_auth.store import store
@@ -170,13 +173,18 @@ def validate_gateway_proxy(username: str) -> bool:
     # Map HTTP method to required capability
     if request.method == "GET":
         # USE. A GET is the endpoint listing: _validate_gateway_path requires the path to
-        # be exactly "api/2.0/endpoints", so it names no single endpoint and the
-        # any-endpoint check below is the gate. Note the proxied listing itself is NOT
-        # filtered per-tenant — gateway-proxy is a plain Flask route, so it has no
-        # AFTER_REQUEST_HANDLERS entry (that map is built from proto endpoints only).
+        # be exactly "api/2.0/endpoints", so it names no single endpoint. It is open without
+        # a deployments target, otherwise the any-endpoint check below is the gate. Note the
+        # proxied listing itself is NOT filtered per-tenant — gateway-proxy is a plain Flask
+        # route, so it has no AFTER_REQUEST_HANDLERS entry (that map is built from proto
+        # endpoints only).
         # That exposure is pre-existing and tracked separately.
         if gateway_name:
             allowed = check(str(gateway_name), username)
+        elif not MLFLOW_DEPLOYMENTS_TARGET.get():
+            # Without a deployments target MLflow answers the listing itself with an empty
+            # list and proxies nothing (issue #496). The UI requests it on every runs page.
+            allowed = True
         else:
             # Fallback: check if user has any gateway endpoint with use
             perms = store.list_gateway_endpoint_permissions(username)

@@ -146,8 +146,9 @@ class TestValidateGatewayProxy:
             mock_store.list_gateway_endpoint_permissions.return_value = [perm]
             assert validate_gateway_proxy("alice") is False
 
-    def test_get_names_no_endpoint_and_falls_back_to_any_use(self, flask_app: Flask) -> None:
+    def test_get_names_no_endpoint_and_falls_back_to_any_use(self, flask_app: Flask, monkeypatch) -> None:
         """A GET is the endpoint listing; _validate_gateway_path forbids naming one."""
+        monkeypatch.setenv("MLFLOW_DEPLOYMENTS_TARGET", "http://deployments:7000")
         perm = MagicMock()
         perm.permission = "EDIT"
         with (
@@ -158,8 +159,9 @@ class TestValidateGatewayProxy:
             assert validate_gateway_proxy("alice") is True
         mock_store.list_gateway_endpoint_permissions.assert_called_once_with("alice")
 
-    def test_get_fallback_any_gateway_with_use(self, flask_app: Flask) -> None:
+    def test_get_fallback_any_gateway_with_use(self, flask_app: Flask, monkeypatch) -> None:
         """GET without explicit name falls back to listing all endpoint permissions."""
+        monkeypatch.setenv("MLFLOW_DEPLOYMENTS_TARGET", "http://deployments:7000")
         perm = MagicMock()
         perm.permission = "EDIT"
 
@@ -173,8 +175,9 @@ class TestValidateGatewayProxy:
         assert result is True
         mock_store.list_gateway_endpoint_permissions.assert_called_once_with("alice")
 
-    def test_get_fallback_no_permissions(self, flask_app: Flask) -> None:
+    def test_get_fallback_no_permissions(self, flask_app: Flask, monkeypatch) -> None:
         """GET without explicit name returns False when user has no endpoint permissions."""
+        monkeypatch.setenv("MLFLOW_DEPLOYMENTS_TARGET", "http://deployments:7000")
         with (
             flask_app.test_request_context("/", method="GET"),
             patch("mlflow_oidc_auth.store.store") as mock_store,
@@ -183,6 +186,28 @@ class TestValidateGatewayProxy:
             result = validate_gateway_proxy("nobody")
 
         assert result is False
+
+    @pytest.mark.parametrize("gateway_path", ["api/2.0/endpoints", "api/2.0/endpoints/", None])
+    def test_get_listing_is_allowed_without_a_deployments_target(self, flask_app: Flask, monkeypatch, gateway_path) -> None:
+        """Without a target MLflow answers the listing with an empty list, so no grant is needed (#496)."""
+        monkeypatch.delenv("MLFLOW_DEPLOYMENTS_TARGET", raising=False)
+        query = "" if gateway_path is None else f"?gateway_path={gateway_path}"
+        with (
+            flask_app.test_request_context(f"/{query}", method="GET"),
+            patch("mlflow_oidc_auth.store.store") as mock_store,
+        ):
+            mock_store.list_gateway_endpoint_permissions.return_value = []
+            assert validate_gateway_proxy("nobody") is True
+
+    def test_post_still_needs_update_without_a_deployments_target(self, flask_app: Flask, monkeypatch) -> None:
+        """Only the listing is opened; an invocation is still checked."""
+        monkeypatch.delenv("MLFLOW_DEPLOYMENTS_TARGET", raising=False)
+        with (
+            flask_app.test_request_context("/", method="POST", json={"gateway_path": "gateway/secret/invocations"}),
+            patch("mlflow_oidc_auth.utils.permissions.can_update_gateway_endpoint", return_value=False) as mock_upd,
+        ):
+            assert validate_gateway_proxy("nobody") is False
+        mock_upd.assert_called_once_with("secret", "nobody")
 
 
 # ---------------------------------------------------------------------------
