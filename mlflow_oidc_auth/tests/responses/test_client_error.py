@@ -5,6 +5,7 @@ from unittest.mock import patch
 from mlflow_oidc_auth.responses.client_error import (
     make_auth_required_response,
     make_forbidden_response,
+    make_bad_request_response,
     make_basic_auth_response,
 )
 
@@ -20,18 +21,18 @@ class TestClientErrorResponses:
     def test_make_auth_required_response(self, test_app):
         response = make_auth_required_response()
         assert response.status_code == 401
-        assert response.get_json() == {"message": "Authentication required"}
+        assert response.get_json() == {"error_code": "UNAUTHENTICATED", "message": "Authentication required"}
 
     def test_make_forbidden_response(self, test_app):
         response = make_forbidden_response()
         assert response.status_code == 403
-        assert response.get_json() == {"message": "Permission denied"}
+        assert response.get_json() == {"error_code": "PERMISSION_DENIED", "message": "Permission denied"}
 
     def test_make_forbidden_response_custom_message(self, test_app):
         custom_msg = {"message": "Custom permission denied message"}
         response = make_forbidden_response(custom_msg)
         assert response.status_code == 403
-        assert response.get_json() == custom_msg
+        assert response.get_json() == {"error_code": "PERMISSION_DENIED", **custom_msg}
 
     def test_make_basic_auth_response(self, test_app):
         response = make_basic_auth_response()
@@ -54,7 +55,7 @@ class TestClientErrorResponseSecurity:
         # Verify response doesn't leak sensitive information
         response_data = response.get_json()
         assert "message" in response_data
-        assert len(response_data) == 1  # Only contains expected message
+        assert len(response_data) == 2  # Only the expected message and its MLflow error code
 
         # Verify message is safe and doesn't contain sensitive data
         assert "Authentication required" in response_data["message"]
@@ -73,7 +74,7 @@ class TestClientErrorResponseSecurity:
         # Verify response doesn't leak sensitive information
         response_data = response.get_json()
         assert "message" in response_data
-        assert len(response_data) == 1  # Only contains expected message
+        assert len(response_data) == 2  # Only the expected message and its MLflow error code
 
         # Verify message is safe and doesn't contain sensitive data
         assert "Permission denied" in response_data["message"]
@@ -112,19 +113,19 @@ class TestClientErrorResponseSecurity:
 
         # Verify the entire custom message is preserved (responsibility of caller to sanitize)
         response_data = response.get_json()
-        assert response_data == dangerous_msg
+        assert response_data == {"error_code": "PERMISSION_DENIED", **dangerous_msg}
 
     def test_forbidden_response_with_none_message(self, test_app):
         """Test forbidden response when explicitly passed None."""
         response = make_forbidden_response(None)
         assert response.status_code == 403
-        assert response.get_json() == {"message": "Permission denied"}
+        assert response.get_json() == {"error_code": "PERMISSION_DENIED", "message": "Permission denied"}
 
     def test_forbidden_response_with_empty_dict(self, test_app):
         """Test forbidden response with empty dictionary."""
         response = make_forbidden_response({})
         assert response.status_code == 403
-        assert response.get_json() == {}
+        assert response.get_json() == {"error_code": "PERMISSION_DENIED"}
 
 
 class TestClientErrorResponseConsistency:
@@ -231,7 +232,7 @@ class TestClientErrorResponseSerialization:
 
         # Verify deserialization works and preserves structure
         deserialized = json.loads(json_string)
-        assert deserialized == custom_msg
+        assert deserialized == {"error_code": "PERMISSION_DENIED", **custom_msg}
 
     def test_content_type_headers(self, test_app):
         """Test that content type headers are set correctly."""
@@ -323,3 +324,18 @@ class TestClientErrorResponseEdgeCases:
         response_data = response.get_json()
         assert response_data["message"] == "A" * 10000
         assert response_data["details"] == "B" * 5000
+
+
+class TestMlflowClientReadsTheStatus:
+    """The MLflow client turns a JSON error body into an exception through its ``error_code``."""
+
+    @pytest.mark.parametrize(
+        ("make", "status"),
+        [(make_auth_required_response, 401), (make_forbidden_response, 403), (make_bad_request_response, 400)],
+    )
+    def test_client_sees_the_http_status(self, test_app, make, status):
+        from mlflow.exceptions import RestException
+
+        response = make()
+        assert response.status_code == status
+        assert RestException(response.get_json()).get_http_status_code() == status

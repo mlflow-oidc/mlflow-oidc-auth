@@ -9,6 +9,7 @@ This module tests authentication middleware behavior including:
 - ASGI scope injection for WSGI compatibility
 """
 
+import json
 import threading
 
 import pytest
@@ -878,6 +879,8 @@ class TestAuthMiddleware:
 
             assert response.status_code == 401
             assert b"Authentication required" in response.body
+            # The MLflow client reads the status from error_code: without it a 401 becomes INTERNAL_ERROR (500)
+            assert json.loads(response.body)["error_code"] == "UNAUTHENTICATED"
 
     @pytest.mark.asyncio
     async def test_dispatch_unauthenticated_xhr_returns_401_via_accept_fallback(self, auth_middleware, create_mock_request, mock_config):

@@ -538,6 +538,7 @@ class TestFastapiPermissionMiddlewareIntegration:
         client = TestClient(app)
         response = client.get("/gateway/my-ep/mlflow/invocations")
         assert response.status_code == 401
+        assert response.json()["error_code"] == "UNAUTHENTICATED"
 
     def test_unauthenticated_otel_returns_401(self):
         """Test that OTel route without auth returns 401."""
