@@ -18,6 +18,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import FastAPI, Request
+from mlflow.protos.databricks_pb2 import UNAUTHENTICATED, ErrorCode
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Match, Mount
 
@@ -473,7 +474,7 @@ def _dispatches_to_flask_mount(request: Request) -> bool:
 def _authentication_required() -> JSONResponse:
     return JSONResponse(
         status_code=401,
-        content={"detail": "Authentication required"},
+        content={"error_code": ErrorCode.Name(UNAUTHENTICATED), "detail": "Authentication required"},
         headers={"WWW-Authenticate": 'Basic realm="mlflow"'},
     )
 

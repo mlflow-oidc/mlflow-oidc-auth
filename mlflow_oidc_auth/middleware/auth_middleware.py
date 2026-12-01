@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from cachetools import TTLCache
 from fastapi import Request, Response
 from fastapi.responses import RedirectResponse, JSONResponse
+from mlflow.protos.databricks_pb2 import UNAUTHENTICATED, ErrorCode
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
@@ -1158,7 +1159,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # "/ajax-api" is the same REST surface under the prefix the web UI
         # calls; it must 401 rather than redirect, just like "/api".
         if path.startswith(API_PATH_PREFIXES):
-            return JSONResponse(status_code=401, content={"detail": "Authentication required"})
+            return JSONResponse(status_code=401, content={"error_code": ErrorCode.Name(UNAUTHENTICATED), "detail": "Authentication required"})
         if path.startswith("/oidc/trash"):
             return JSONResponse(
                 status_code=403,
@@ -1169,7 +1170,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # browser silently follows the 302 and hands HTML to the JS chunk
         # loader / JSON.parse, breaking the SPA mid-session.
         if not self._is_document_request(request):
-            return JSONResponse(status_code=401, content={"detail": "Authentication required"})
+            return JSONResponse(status_code=401, content={"error_code": ErrorCode.Name(UNAUTHENTICATED), "detail": "Authentication required"})
         return await self._handle_auth_redirect(request)
 
     @staticmethod
