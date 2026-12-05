@@ -309,6 +309,14 @@ def _experiment_names(experiment_ids: List[str]) -> Dict[str, str]:
     return {experiment_id: name for experiment_id, (name, _) in _experiment_locations(experiment_ids).items()}
 
 
+def locate_experiments(experiment_ids: List[str]) -> Dict[str, Tuple[str, str]]:
+    """``{experiment_id: (name, workspace)}``, trying each workspace; unresolved ids are left out.
+
+    The public entry point to the experiment-to-workspace lookup, for code outside this module.
+    """
+    return _experiment_locations(experiment_ids)
+
+
 def _experiment_locations(experiment_ids: List[str]) -> Dict[str, Tuple[str, str]]:
     """``{experiment_id: (name, workspace)}`` from the tracking store, trying each workspace.
 

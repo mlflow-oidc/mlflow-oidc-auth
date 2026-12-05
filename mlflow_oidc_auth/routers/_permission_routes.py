@@ -173,6 +173,8 @@ class Route:
             ``RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS`` (``utils/workspace_grant_guard.py``).
         workspace: The workspace of the resource the grant is on, from the route's arguments; called
             only when the guard applies.
+        current: The grantee's current permission on the resource (``None`` when it has none); lets an
+            update that does not raise a grant through for a grantee outside the workspace.
     """
 
     name: str
@@ -196,6 +198,7 @@ class Route:
     restate_params: bool = False
     grantee: Optional[Tuple[str, str]] = None
     workspace: Optional[Callable[[Args], Optional[str]]] = None
+    current: Optional[Callable[[Args], Optional[str]]] = None
 
 
 def _perform(route: Route, a: Args) -> Any:
@@ -208,10 +211,24 @@ def _perform(route: Route, a: Args) -> Any:
 
 
 def _execute(route: Route, a: Args) -> Any:
-    if route.grantee is not None and route.workspace is not None:
+    workspace_of = route.workspace
+    if route.grantee is not None and workspace_of is not None:
         # Outside the try below: its refusal is a 403 of its own, not a failure of the store call.
         kind, param = route.grantee
-        require_grantee_in_workspace(kind, getattr(a, param), lambda: route.workspace(a), is_admin=bool(getattr(a, GRANT_GUARD_IS_ADMIN)))
+        resource_type, resource_id = (route.audit[0], route.audit[1](a)) if route.audit is not None else (route.name, None)
+        current = route.current
+        require_grantee_in_workspace(
+            kind,
+            getattr(a, param),
+            lambda: workspace_of(a),
+            is_admin=bool(getattr(a, GRANT_GUARD_IS_ADMIN)),
+            actor=getattr(a, AUDIT_ACTOR, None),
+            op=route.op,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            requested=getattr(getattr(a, "permission_data", None), "permission", None),
+            existing=(lambda: current(a)) if current is not None else None,
+        )
     if route.parse_id:
         # Only the path id failing to parse is a bad pattern id; any other ValueError is mapped below.
         try:
@@ -353,6 +370,7 @@ def exact_routes(
     created: Optional[int] = 201,
     restate_params: bool = False,
     workspace: Optional[Callable[[Args], Optional[str]]] = None,
+    current: Optional[Callable[[Args], Optional[str]]] = None,
 ) -> None:
     """Add the routes managing exact grants of one resource kind for a user or a group.
 
@@ -379,6 +397,8 @@ def exact_routes(
         workspace: The workspace of the resource a grant is on, from a route's arguments. Create and
             update then refuse a non-admin's grant to a principal without READ on it when
             ``RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS`` is on. Required for every route a non-admin can reach.
+        current: The grantee's current permission on the resource, from a route's arguments (``None`` when
+            it has none); an update that does not raise it is then allowed whatever the grantee's workspace access.
 
     Raises:
         ValueError: From :func:`add_route`, if ``auth`` holds no gate dependency, or a create or
@@ -441,6 +461,7 @@ def exact_routes(
                 restate_params=restate_params,
                 grantee=(subject.word, subject.param) if op in ("create", "update") and workspace is not None else None,
                 workspace=workspace if op in ("create", "update") else None,
+                current=current if op == "update" else None,
             ),
         )
 

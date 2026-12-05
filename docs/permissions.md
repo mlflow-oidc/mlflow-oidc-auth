@@ -765,13 +765,20 @@ workspace fallback, so a tenant can share its experiment with a principal that h
 workspace. `RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS=true` (default `false`) closes that:
 
 - A **non-admin** who creates or updates a user or group grant on a workspace-scoped resource is
-  refused with `403` (`PERMISSION_DENIED`, "`<grantee>` has no access to workspace `<workspace>`")
-  unless the grantee holds at least `READ` on **the resource's workspace**. Nothing is written.
+  refused with `403` (`PERMISSION_DENIED`, "Grant refused: the grantee cannot be granted access in this
+  workspace") unless the grantee holds at least `READ` on **the resource's workspace**. Nothing is written, and the
+  refusal is audited (`status: denied`).
+- The refusal text is the same whatever the reason (no access, a grantee that does not exist, or a
+  lookup that failed) and names neither the grantee nor the workspace; the reason is in the server log and
+  in the audit event only. A non-admin therefore cannot use the answer to enumerate users and groups or another tenant's members. Admins are not restricted and still
+  get the `404`.
+- An update (`PATCH`) that does not raise a grant (lowering it, keeping its level, or setting
+  `NO_PERMISSIONS`) is allowed even for a grantee outside the workspace, so an owner can narrow a grant
+  that already reaches beyond it. Raising it stays refused.
 - It covers experiments, scorers, registered models, prompts, MCP servers and skills, for users and
   groups, on both create (`POST`) and update (`PATCH`). Admins are not restricted, deletes are never
   refused, and regex (pattern) and gateway grants are admin-only already.
 - It has no effect unless `MLFLOW_ENABLE_WORKSPACES=true`. With it off, nothing changes.
-- A grantee that does not exist is answered as before (`404`).
 
 "Holds `READ` on the workspace" is what actually gives access, read through the same resolution the
 workspace fallback uses, in `PERMISSION_SOURCE_ORDER`: for a user, its own workspace grant, its groups'
@@ -787,6 +794,15 @@ be read, the grant is refused.
 The check reads the database on every call: it does **not** use the workspace permission cache, so a
 workspace grant revoked a moment ago is not honoured, whatever `WORKSPACE_CACHE_TTL_SECONDS` and
 `PERMISSION_CACHE_TTL_SECONDS` say.
+
+For a **group** grantee the check is on the group's own workspace access (its workspace grant or
+workspace patterns), not on each member's: a group passes even when some of its members are explicitly
+denied on the workspace (for example a user `NO_PERMISSIONS` grant, with `user` first in
+`PERMISSION_SOURCE_ORDER`), and those members keep being denied by their own grant.
+
+**Residual limits.** A holder of `MANAGE` on the workspace can still grant an outsider access to the
+workspace itself (the tenant-manager role, by design), and then grant that principal resources; the
+setting only stops a resource owner without workspace `MANAGE` from sharing beyond the workspace.
 
 **Known limitation: write time only.** Grants that exist before the setting is switched on keep
 working, and are only refused when someone next updates them. To find them, list who holds a grant on

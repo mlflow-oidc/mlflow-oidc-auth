@@ -202,6 +202,7 @@ exact_routes(
     keys=(("experiment_id", "The experiment ID to {purpose} permissions for"),),
     auth=(("current_username", check_experiment_manage_permission),),
     workspace=lambda a: experiment_workspace(a.experiment_id),
+    current=lambda a: store.get_experiment_permission(a.experiment_id, a.username).permission,
     body=ExperimentPermission,
     call={
         "create": lambda a: store.create_experiment_permission(a.experiment_id, a.username, a.permission_data.permission),
@@ -312,6 +313,7 @@ exact_routes(
     keys=(("name", "The prompt name to {purpose} permissions for"),),
     auth=(("current_username", check_user_prompt_manage_permission),),
     workspace=request_grant_workspace,
+    current=lambda a: store.get_registered_model_permission(a.name, a.username).permission,
     body=PromptPermission,
     call={
         "create": lambda a: store.create_registered_model_permission(name=a.name, username=a.username, permission=a.permission_data.permission),
@@ -414,6 +416,7 @@ exact_routes(
     keys=(("name", "The registered model name to {purpose} permissions for"),),
     auth=(("current_username", check_registered_model_manage_permission),),
     workspace=request_grant_workspace,
+    current=lambda a: store.get_registered_model_permission(a.name, a.username).permission,
     body=RegisteredModelPermission,
     call={
         "create": lambda a: store.create_registered_model_permission(name=a.name, username=a.username, permission=a.permission_data.permission),
@@ -464,6 +467,7 @@ exact_routes(
     keys=SCORER_KEYS,
     auth=(("current_username", check_experiment_manage_permission),),
     workspace=lambda a: experiment_workspace(a.experiment_id),
+    current=lambda a: store.get_scorer_permission(str(a.experiment_id), str(a.scorer_name), a.username).permission,
     body=ScorerPermission,
     call={
         "create": lambda a: store.create_scorer_permission(

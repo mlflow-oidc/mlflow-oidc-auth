@@ -30,6 +30,7 @@ from typing import Any, Callable, Optional
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import PERMISSION_DENIED
 
+from mlflow_oidc_auth.audit import emit_audit_event
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.utils.grant_context import _is_not_found as is_not_found
@@ -37,8 +38,8 @@ from mlflow_oidc_auth.utils.grant_context import match_workspace_pattern, resolv
 
 logger = get_logger()
 
-USER = "user"
-GROUP = "group"
+GRANTEE_USER = "user"
+GRANTEE_GROUP = "group"
 
 
 def restriction_active() -> bool:
@@ -65,12 +66,13 @@ def experiment_workspace(experiment_id: Any) -> Optional[str]:
         workspace = getattr(_get_tracking_store().get_experiment(experiment_id), "workspace", None)
         if isinstance(workspace, str) and workspace:
             return workspace
-    except Exception:
-        pass
+    except Exception as error:
+        # Normally "not in the request's workspace"; the every-workspace lookup below decides.
+        logger.debug("Experiment %s is not readable in the request's workspace (%s)", sanitize_log_value(experiment_id), type(error).__name__)
     try:
-        from mlflow_oidc_auth.orphans import _experiment_locations
+        from mlflow_oidc_auth.orphans import locate_experiments
 
-        location = _experiment_locations([experiment_id]).get(experiment_id)
+        location = locate_experiments([experiment_id]).get(experiment_id)
     except Exception:
         logger.warning("Could not look up the workspace of experiment %s", sanitize_log_value(experiment_id), exc_info=True)
         return None
@@ -90,13 +92,13 @@ def _store():
     return store
 
 
-def _user_can_read(store: Any, username: str, workspace: str) -> Optional[bool]:
-    """Whether a user holds READ on ``workspace``; ``None`` when the user does not exist."""
+def _user_can_read(store: Any, username: str, workspace: str) -> bool:
+    """Whether a user holds READ on ``workspace``; an unknown user does not."""
     try:
         user = store.get_user_profile(username)
     except Exception as error:
         if is_not_found(error):
-            return None
+            return False
         raise
     if getattr(user, "is_admin", False):
         return True
@@ -106,16 +108,13 @@ def _user_can_read(store: Any, username: str, workspace: str) -> Optional[bool]:
     return permission is not None and permission.can_read
 
 
-def _group_can_read(store: Any, group_name: str, workspace: str) -> Optional[bool]:
-    """Whether a group holds READ on ``workspace``; ``None`` when the group does not exist."""
+def _group_can_read(store: Any, group_name: str, workspace: str) -> bool:
+    """Whether a group holds READ on ``workspace``; an unknown group does not.
+
+    Each source is read only when ``PERMISSION_SOURCE_ORDER`` reaches it and nothing before it matched.
+    """
     from mlflow_oidc_auth.permissions import get_permission
 
-    try:
-        patterns = store.list_workspace_group_regex_permissions(group_name) or []
-    except Exception as error:
-        if is_not_found(error):
-            return None
-        raise
     for source in config.PERMISSION_SOURCE_ORDER:
         permission = None
         if source == "group":
@@ -125,47 +124,109 @@ def _group_can_read(store: Any, group_name: str, workspace: str) -> Optional[boo
                 if not is_not_found(error):
                     raise
         elif source == "group-regex":
+            try:
+                patterns = store.list_workspace_group_regex_permissions(group_name) or []
+            except Exception as error:
+                if not is_not_found(error):
+                    raise
+                patterns = []
             permission = match_workspace_pattern(patterns, workspace)
         if permission is not None:
             return permission.can_read
     return False
 
 
+#: How capable each permission is, for telling whether a change raises one. ``NO_PERMISSIONS`` is the
+#: lowest (its ``priority`` of 100 is a tie-break rank, not a level).
+_LEVEL = {"NO_PERMISSIONS": 0, "READ": 1, "USE": 2, "EDIT": 3, "MANAGE": 4}
+
+
+def _lowers_or_keeps(existing: Optional[str], requested: Optional[str]) -> bool:
+    """Whether changing a grant from ``existing`` to ``requested`` leaves it no more capable."""
+    if existing is None or requested is None or existing not in _LEVEL or requested not in _LEVEL:
+        return False
+    return _LEVEL[requested] <= _LEVEL[existing]
+
+
+#: The one refusal text, whatever the reason: it names neither the grantee nor the workspace and does not
+#: say whether the grantee exists. The reason is in the server log and the audit event only.
+REFUSAL = "Grant refused: the grantee cannot be granted access in this workspace"
+
+
 def _denied(message: str) -> MlflowException:
     return MlflowException(message, error_code=PERMISSION_DENIED)
 
 
-def require_grantee_in_workspace(kind: str, grantee: str, workspace_of: Callable[[], Optional[str]], *, is_admin: bool) -> None:
+def require_grantee_in_workspace(
+    kind: str,
+    grantee: str,
+    workspace_of: Callable[[], Optional[str]],
+    *,
+    is_admin: bool,
+    actor: Optional[str],
+    op: str,
+    resource_type: str,
+    resource_id: Any,
+    requested: Optional[str] = None,
+    existing: Optional[Callable[[], Optional[str]]] = None,
+) -> None:
     """Refuse a non-admin's grant to a principal outside the resource's workspace.
 
     Call before the grant is created or updated. Does nothing when the setting is off, workspaces are
-    disabled, the caller is an admin, or the grantee does not exist (the store then answers as it
-    always did).
+    disabled or the caller is an admin. A grantee that does not exist is refused exactly like one
+    outside the workspace (the same status and the same body, :data:`REFUSAL`, which names neither the grantee nor the workspace), so a non-admin cannot use the answer to learn
+    which users and groups exist, or who belongs to another tenant; an admin still gets the store's 404.
+    A refusal is audited (``status="denied"``).
+
+    An update that leaves a grant no more capable than it is (lowering it, or setting
+    ``NO_PERMISSIONS``) is allowed even for a grantee outside the workspace, so an owner can narrow a
+    grant that reaches beyond the workspace. Raising it stays refused.
 
     Parameters:
-        kind: :data:`USER` or :data:`GROUP`.
+        kind: :data:`GRANTEE_USER` or :data:`GRANTEE_GROUP`.
         grantee: The user name or group name being granted.
         workspace_of: The resource's workspace; called only when the check applies.
         is_admin: Whether the caller is an admin.
+        actor: The caller, for the audit event.
+        op: ``"create"`` or ``"update"``.
+        resource_type: Audit resource type of the grant, as the success event names it.
+        resource_id: Audit resource id of the grant.
+        requested: The permission being set.
+        existing: Reads the grantee's current permission on the resource (``None`` when it has none);
+            used by an update only.
 
     Raises:
-        MlflowException: ``PERMISSION_DENIED`` (the app answers 403 with an MLflow error body) when the grantee has no READ on the resource's workspace, when the
-            workspace cannot be determined, or when the grantee's workspace permission cannot be read.
+        MlflowException: ``PERMISSION_DENIED`` (the app answers 403 with an MLflow error body) when the
+            grantee has no READ on the resource's workspace (or does not exist), when the workspace
+            cannot be determined, or when the grantee's workspace permission cannot be read.
     """
     if is_admin or not restriction_active():
         return
+    workspace: Optional[str] = None
+    reason = "the resource's workspace could not be determined"
     try:
         workspace = workspace_of()
     except Exception:
         logger.warning("Could not determine the workspace of a resource a grant was requested on", exc_info=True)
-        workspace = None
-    if not workspace:
-        raise _denied("Cannot grant: the resource's workspace could not be determined")
-    try:
-        store = _store()
-        allowed = _user_can_read(store, grantee, workspace) if kind == USER else _group_can_read(store, grantee, workspace)
-    except Exception as error:
-        logger.warning("Workspace check of a grant to %s failed (%s); refusing", sanitize_log_value(grantee), type(error).__name__)
-        raise _denied(f"Cannot grant: access of {grantee} to workspace {workspace} could not be verified")
-    if allowed is False:
-        raise _denied(f"{grantee} has no access to workspace {workspace}")
+    if workspace:
+        reason = "the grantee has no READ on the resource's workspace, or does not exist"
+        try:
+            store = _store()
+            if _user_can_read(store, grantee, workspace) if kind == GRANTEE_USER else _group_can_read(store, grantee, workspace):
+                return
+            # Fail closed: a grant that cannot be read (none, or a lookup error) counts as one that would be raised.
+            if op == "update" and existing is not None and _lowers_or_keeps(existing(), requested):
+                return
+        except Exception as error:
+            if not is_not_found(error):
+                reason = f"the grantee's workspace access or current grant could not be read ({type(error).__name__})"
+    logger.warning("Grant to %s refused: %s", sanitize_log_value(grantee), reason)
+    emit_audit_event(
+        f"permission.{op}",
+        actor=actor or "",
+        resource_type=resource_type,
+        resource_id=None if resource_id is None else str(resource_id),
+        detail={kind: grantee, "workspace": workspace, "permission": requested, "reason": reason},
+        status="denied",
+    )
+    raise _denied(REFUSAL)

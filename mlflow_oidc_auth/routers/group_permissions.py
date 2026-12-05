@@ -451,6 +451,7 @@ exact_routes(
     keys=(("experiment_id", "The experiment ID to {purpose} permissions for"),),
     auth=(("current_username", check_experiment_manage_permission),),
     workspace=lambda a: experiment_workspace(a.experiment_id),
+    current=lambda a: next((p.permission for p in store.list_group_experiment_permissions(a.group_name) if str(p.experiment_id) == str(a.experiment_id)), None),
     body=ExperimentPermission,
     call={
         "create": lambda a: store.create_group_experiment_permission(a.group_name, a.experiment_id, a.permission_data.permission),
@@ -526,6 +527,7 @@ exact_routes(
     auth=(("current_username", check_group_registered_model_manage_permission),),
     restate_params=True,
     workspace=request_grant_workspace,
+    current=lambda a: next((p.permission for p in store.get_group_models(a.group_name) if p.name == a.name), None),
     body=RegisteredModelPermission,
     call={
         "create": lambda a: store.create_group_model_permission(group_name=a.group_name, name=a.name, permission=a.permission_data.permission),
@@ -601,6 +603,7 @@ exact_routes(
     auth=(("current_username", check_group_prompt_manage_permission),),
     restate_params=True,
     workspace=request_grant_workspace,
+    current=lambda a: next((p.permission for p in store.get_group_models(a.group_name) if p.name == a.prompt_name), None),
     body=PromptPermission,
     call={
         "create": lambda a: store.create_group_prompt_permission(group_name=a.group_name, name=a.prompt_name, permission=a.permission_data.permission),
@@ -719,6 +722,14 @@ exact_routes(
     keys=SCORER_KEYS,
     auth=(("current_username", check_experiment_manage_permission),),
     workspace=lambda a: experiment_workspace(a.experiment_id),
+    current=lambda a: next(
+        (
+            p.permission
+            for p in store.list_group_scorer_permissions(a.group_name)
+            if str(p.experiment_id) == str(a.experiment_id) and p.scorer_name == a.scorer_name
+        ),
+        None,
+    ),
     body=ScorerPermission,
     call={
         "create": lambda a: store.create_group_scorer_permission(
