@@ -320,7 +320,17 @@ describe("NormalPermissionsView", () => {
       refresh: mockRefresh,
     });
     vi.spyOn(useAllSkills, "useAllSkills").mockReturnValue({
-      allSkills: [{ name: "@acme/new", skill_name: "new" }],
+      allSkills: [
+        {
+          name: "@acme/new",
+          organization: "acme",
+          skill_name: "new",
+          description: null,
+          status: null,
+          latest_version: null,
+          workspace: null,
+        },
+      ],
       isLoading: false,
       error: null,
       refresh: vi.fn(),

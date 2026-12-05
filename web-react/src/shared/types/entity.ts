@@ -164,15 +164,7 @@ export type GatewayModelListItem = {
 export type McpServerListItem = components["schemas"]["McpServerListItem"];
 
 // Skill registry types. `name` is the grant key: "<name>" or "@<organization>/<name>".
-export type SkillListItem = {
-  name: string;
-  organization?: string;
-  skill_name: string;
-  description?: string | null;
-  status?: string | null;
-  latest_version?: number | null;
-  workspace?: string | null;
-};
+export type SkillListItem = Schemas["SkillListItem"];
 
 // Workspace types
 export type WorkspaceListItem = {
