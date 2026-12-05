@@ -14,3 +14,16 @@ export type Narrow<
   T,
   N extends { [K in keyof N]: K extends keyof T ? T[K] : never },
 > = Omit<T, keyof N> & N;
+
+/**
+ * Read an API response as a narrowed type `R` (built with {@link Narrow}). `R` has to be a
+ * subtype of the response's own type, so a field the server renamed or retyped fails to compile
+ * here instead of being cast away. Only the narrowed values are taken on trust.
+ *
+ * @example
+ * return narrowTo<WorkspaceRuleList>()(await apiRequest("get", "/api/3.0/mlflow/workspace-rules"));
+ */
+export const narrowTo =
+  <R>() =>
+  <T>(value: T & ([R] extends [T] ? unknown : never)): R =>
+    value as unknown as R;

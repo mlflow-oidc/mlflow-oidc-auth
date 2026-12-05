@@ -1,3 +1,4 @@
+import { narrowTo } from "../../shared/types/contract";
 import { apiRequest } from "./typed-http";
 import { createListFetcher } from "./paged-list";
 import type {
@@ -16,7 +17,7 @@ export type { WebhookListResponse };
 
 /** Paginated webhooks; searched on the webhook name. */
 export const fetchWebhooksPage = createListFetcher("/oidc/webhook", {
-  extract: (body) => (body?.webhooks ?? []) as Webhook[],
+  extract: (body) => narrowTo<Webhook[]>()(body?.webhooks ?? []),
   displayKey: (webhook) => webhook.name,
   // Without `limit` the endpoint returns MLflow's default page (100), not every webhook.
   fullListNeedsPaging: true,
@@ -25,21 +26,27 @@ export const fetchWebhooksPage = createListFetcher("/oidc/webhook", {
 export const createWebhook = async (
   data: WebhookCreateRequest,
 ): Promise<Webhook> =>
-  (await apiRequest("post", "/oidc/webhook", { body: data })) as Webhook;
+  narrowTo<Webhook>()(
+    await apiRequest("post", "/oidc/webhook", { body: data }),
+  );
 
 export const getWebhook = async (webhookId: string): Promise<Webhook> =>
-  (await apiRequest("get", "/oidc/webhook/{webhook_id}", {
-    path: { webhook_id: webhookId },
-  })) as Webhook;
+  narrowTo<Webhook>()(
+    await apiRequest("get", "/oidc/webhook/{webhook_id}", {
+      path: { webhook_id: webhookId },
+    }),
+  );
 
 export const updateWebhook = async (
   webhookId: string,
   data: WebhookUpdateRequest,
 ): Promise<Webhook> =>
-  (await apiRequest("put", "/oidc/webhook/{webhook_id}", {
-    path: { webhook_id: webhookId },
-    body: data,
-  })) as Webhook;
+  narrowTo<Webhook>()(
+    await apiRequest("put", "/oidc/webhook/{webhook_id}", {
+      path: { webhook_id: webhookId },
+      body: data,
+    }),
+  );
 
 export const deleteWebhook = async (webhookId: string) =>
   apiRequest("delete", "/oidc/webhook/{webhook_id}", {

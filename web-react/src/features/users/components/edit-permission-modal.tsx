@@ -36,7 +36,8 @@ export const EditPermissionModal: React.FC<EditPermissionModalProps> = ({
   isLoading = false,
 }) => {
   const [selectedPermission, setSelectedPermission] = useState<PermissionLevel>(
-    item && isPermissionLevel(item.permission) ? item.permission : "READ",
+    () =>
+      item && isPermissionLevel(item.permission) ? item.permission : "READ",
   );
   const [regex, setRegex] = useState<string>(
     item && "regex" in item ? item.regex : "",

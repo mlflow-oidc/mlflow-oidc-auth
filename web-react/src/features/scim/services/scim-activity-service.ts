@@ -1,3 +1,4 @@
+import { narrowTo } from "../../../shared/types/contract";
 import { apiRequest } from "../../../core/services/typed-http";
 import type {
   ScimActivityPage,
@@ -16,12 +17,14 @@ export const fetchScimActivity = async (
 ): Promise<ScimActivityPage> =>
   // The contract types the record's `outcome` as a plain string; the server only records the
   // values `ScimActivityOutcome` names.
-  (await apiRequest("get", "/api/2.0/mlflow/scim/activity", {
-    signal,
-    query: {
-      limit: query.limit,
-      before: query.before,
-      outcome: query.outcome,
-      token_id: query.token_id,
-    },
-  })) as ScimActivityPage;
+  narrowTo<ScimActivityPage>()(
+    await apiRequest("get", "/api/2.0/mlflow/scim/activity", {
+      signal,
+      query: {
+        limit: query.limit,
+        before: query.before,
+        outcome: query.outcome,
+        token_id: query.token_id,
+      },
+    }),
+  );
