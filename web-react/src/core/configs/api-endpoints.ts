@@ -18,19 +18,9 @@ export const STATIC_API_ENDPOINTS = {
 
   // Workspace management
   ALL_WORKSPACES: "/api/3.0/mlflow/workspaces",
-
-  // The signed-in user's own API tokens
-  CURRENT_USER_TOKENS: "/api/2.0/mlflow/users/current/tokens",
 } as const;
 
 export const DYNAMIC_API_ENDPOINTS = {
-  CURRENT_USER_TOKEN: (tokenId: number | string) =>
-    `/api/2.0/mlflow/users/current/tokens/${encodeURIComponent(String(tokenId))}`,
-  // Admin: another user's (or service account's) API tokens
-  USER_TOKENS: (userName: string) =>
-    `/api/2.0/mlflow/users/${encodeURIComponent(userName)}/tokens`,
-  USER_TOKEN: (userName: string, tokenId: number | string) =>
-    `/api/2.0/mlflow/users/${encodeURIComponent(userName)}/tokens/${encodeURIComponent(String(tokenId))}`,
   USER_EXPERIMENT_PERMISSIONS: (userName: string) =>
     `/api/2.0/mlflow/permissions/users/${encodeURIComponent(userName)}/experiments`,
   USER_EXPERIMENT_PERMISSION: (userName: string, experimentId: string) =>
