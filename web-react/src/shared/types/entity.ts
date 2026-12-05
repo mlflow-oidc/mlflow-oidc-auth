@@ -49,14 +49,15 @@ export const supportsRegexPermissions = (
 ): type is RegexPermissionType => type !== "mcp-servers" && type !== "skills";
 
 /**
- * A grant row as the UI reads it: the contract types `permission` and `kind` as plain strings,
- * the server only ever sends the values {@link PermissionLevel} and {@link PermissionKind} name.
- * Services state that once, in `grants()`, and every other field stays the contract's.
+ * A grant row as the UI reads it: the contract types `permission` and `kind` as plain strings.
+ * `grants()` narrows `permission` to a {@link GrantedPermission} at run time (a value that is not
+ * a level is kept and reported, never dropped) and `kind` to {@link PermissionKind}, which the
+ * server only ever sends; every other field stays the contract's.
  */
 export type Granted<T extends { permission: string }> = Omit<
   T,
   "permission" | "kind"
-> & { permission: PermissionLevel } & ("kind" extends keyof T
+> & { permission: GrantedPermission } & ("kind" extends keyof T
     ? { kind: PermissionKind }
     : unknown);
 
@@ -75,7 +76,6 @@ export type PermissionItem = ExperimentPermission | ModelPermission;
 
 export type AnyPermissionItem = PermissionItem | PatternPermissionItem;
 
-// Pattern permission types for Regex Mode
 // Pattern permission types for Regex Mode. A pattern's `id` is a number, except on a user's
 // experiment patterns, where the server sends it as a string.
 export type BasePatternPermission = Granted<

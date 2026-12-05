@@ -3,6 +3,7 @@ import { Button } from "../../../shared/components/button";
 import { Modal } from "../../../shared/components/modal";
 import { Input } from "../../../shared/components/input";
 import { PermissionLevelSelect } from "../../../shared/components/permission-level-select";
+import { isPermissionLevel } from "../../../shared/utils/permission-level";
 import type {
   PermissionLevel,
   PermissionType,
@@ -35,7 +36,7 @@ export const EditPermissionModal: React.FC<EditPermissionModalProps> = ({
   isLoading = false,
 }) => {
   const [selectedPermission, setSelectedPermission] = useState<PermissionLevel>(
-    item?.permission || "READ",
+    item && isPermissionLevel(item.permission) ? item.permission : "READ",
   );
   const [regex, setRegex] = useState<string>(
     item && "regex" in item ? item.regex : "",
