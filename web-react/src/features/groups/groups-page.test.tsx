@@ -145,6 +145,21 @@ vi.mock("../../shared/components/entity-list-table", () => ({
   ),
 }));
 
+const mockOnDeleted = { current: (() => {}) as () => void };
+
+vi.mock("./components/delete-group-modal", () => ({
+  DeleteGroupModal: ({
+    groupName,
+    onDeleted,
+  }: {
+    groupName: string;
+    onDeleted: () => void;
+  }) => {
+    mockOnDeleted.current = onDeleted;
+    return <div data-testid="delete-group-modal">{groupName}</div>;
+  },
+}));
+
 const mockOnCreated = { current: (() => {}) as () => void };
 
 vi.mock("./components/create-group-modal", () => ({
@@ -437,6 +452,32 @@ describe("GroupsPage", () => {
       ).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "+ Create group" }));
       expect(screen.getByTestId("create-group-modal")).toBeInTheDocument();
+    });
+
+    it("opens the delete-group modal for the row and refreshes after a delete", () => {
+      const refresh = vi.fn();
+      mockGroupDetails.mockReturnValue({
+        isLoading: false,
+        error: null,
+        refresh,
+        groups: [manualGroup],
+      });
+      renderPage();
+
+      expect(
+        screen.queryByTestId("delete-group-modal"),
+      ).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Delete group" }));
+      expect(screen.getByTestId("delete-group-modal")).toHaveTextContent(
+        manualGroup.group_name,
+      );
+      act(() => {
+        mockOnDeleted.current();
+      });
+      expect(refresh).toHaveBeenCalled();
+      expect(
+        screen.queryByTestId("delete-group-modal"),
+      ).not.toBeInTheDocument();
     });
 
     it("refreshes the group list when a group is created", () => {

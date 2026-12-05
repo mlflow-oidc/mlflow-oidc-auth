@@ -344,6 +344,8 @@ SCIM membership never grants administrator rights, even in a group named in
 
 ### Deleting a group
 
+An administrator can delete a group outside SCIM with `DELETE /api/2.0/mlflow/permissions/groups/{group_name}` (and the Delete action on the Groups page). It goes through the same guard as `manual`, with an `admin_override` break glass; see the [API reference](api-reference.md#group-listing).
+
 `DELETE /Groups/{id}` removes the group, **every** membership in it, and every permission
 granted to the group (experiments, models and prompts, scorers, gateway resources, workspaces,
 regex grants included). If you recreate a group with the same name, it starts with no grants.

@@ -1743,14 +1743,27 @@ class SqlAlchemyStore:
     ) -> list[WorkspaceGroupRegexPermission]:
         """List all group regex workspace permissions (admin view)."""
         with self.ManagedSessionMaker() as session:
+            from mlflow_oidc_auth.db.models import SqlGroup
             from mlflow_oidc_auth.db.models.workspace import (
                 SqlWorkspaceGroupRegexPermission,
             )
 
             from mlflow_oidc_auth.permissions import regex_grant_order
 
-            rows = session.query(SqlWorkspaceGroupRegexPermission).order_by(*regex_grant_order(SqlWorkspaceGroupRegexPermission)).all()
-            return [r.to_mlflow_entity() for r in rows]
+            # One joined statement: the grant row only holds the group's internal id, and the admin
+            # listing must report the group's name.
+            rows = (
+                session.query(SqlWorkspaceGroupRegexPermission, SqlGroup.group_name)
+                .join(SqlGroup, SqlGroup.id == SqlWorkspaceGroupRegexPermission.group_id)
+                .order_by(*regex_grant_order(SqlWorkspaceGroupRegexPermission))
+                .all()
+            )
+            entities = []
+            for row, group_name in rows:
+                entity = row.to_mlflow_entity()
+                entity.group_name = group_name
+                entities.append(entity)
+            return entities
 
     def update_workspace_group_regex_permission(self, id: int, group_name: str, regex: str, priority: int, permission: str) -> WorkspaceGroupRegexPermission:
         """Update a group regex workspace permission."""

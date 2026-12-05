@@ -210,7 +210,7 @@ async def list_group_regex_permissions(
             regex=p.regex,
             priority=p.priority,
             permission=p.permission,
-            group_name=str(p.group_id),
+            group_name=p.group_name,
         )
         for p in perms
     ]

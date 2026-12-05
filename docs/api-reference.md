@@ -465,6 +465,7 @@ Base path: `/api/2.0/mlflow/permissions/groups`
 |--------|------|------|---------|
 | GET | `/api/2.0/mlflow/permissions/groups` | Authenticated | List all groups |
 | POST | `/api/2.0/mlflow/permissions/groups` | Admin | Create a group |
+| DELETE | `/api/2.0/mlflow/permissions/groups/{group_name}` | Admin | Delete a group, its memberships and every permission granted to it |
 | GET | `/api/2.0/mlflow/permissions/groups/{group_name}/users` | Admin | List group members |
 
 **`POST /api/2.0/mlflow/permissions/groups` request:**
@@ -475,6 +476,10 @@ Base path: `/api/2.0/mlflow/permissions/groups`
 ```
 
 Groups are otherwise created from the identity provider claims when a member signs in, so a group cannot be granted permissions before its first login. Creating a group up front lifts that ordering constraint for automated provisioning. The call is idempotent: it returns `201` when the group is created and `200` when it already exists — including a group a directory (SCIM) already owns, which keeps that ownership untouched. The name is validated with the same rules as a SCIM `displayName`: stripped, non-empty, at most 255 characters, no control characters, none of `? # %`, and not `.` or `..`. A `/` is allowed (Keycloak sends group paths such as `/data-science`); in a URL, percent-encode it as `%2F` — every group route takes the name as one encoded path segment.
+
+**`DELETE /api/2.0/mlflow/permissions/groups/{group_name}`** removes the group, every membership in it and every grant it holds (experiments, models, prompts, scorers, gateway objects, MCP servers, skills, workspaces, and the pattern grants of each), in one transaction. The body is optional: `{"admin_override": true}` is the break glass described below. It returns `200` with `{"message": "..."}`, `404` for an unknown group, `403` for a non-admin and `409` when the ownership guard refuses it.
+
+It goes through the same ownership guard as SCIM's [group delete](scim.md#deleting-a-group), as `written_by="manual"`: under `MANAGED_BY_ENFORCEMENT=enforce`, a group a directory owns, or one that holds a membership another source owns (SCIM or a login), is refused with `409` unless the request says `admin_override: true`. Under the default `report` it proceeds and records each conflict as `user.ownership_conflict` (`detail.operation: "group.delete"`). A successful delete is audited as `group.delete`, with `detail.members_removed`, `detail.grants_removed` (rows per permission table) and `detail.admin_override`. Cached permissions are invalidated. Percent-encode a `/` in the name as `%2F`.
 
 ### Group Direct Permissions
 
