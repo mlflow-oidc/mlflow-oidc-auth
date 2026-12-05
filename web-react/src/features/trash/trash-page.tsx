@@ -25,7 +25,7 @@ type TrashTab = "experiments" | "runs";
 interface TrashItem {
   id: string;
   name: string;
-  creation: number;
+  creation: number | null;
   lastUpdate: number | null;
   original: DeletedExperiment | DeletedRun;
   type: TrashTab;
@@ -246,7 +246,7 @@ export default function TrashPage() {
     {
       header: "Creation",
       render: (item) => {
-        const dateStr = new Date(item.creation).toLocaleString();
+        const dateStr = new Date(item.creation ?? 0).toLocaleString();
         return (
           <span className="truncate block" title={dateStr}>
             {dateStr}

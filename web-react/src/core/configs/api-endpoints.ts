@@ -24,11 +24,6 @@ export const STATIC_API_ENDPOINTS = {
   // The signed-in user's own API tokens
   CURRENT_USER_TOKENS: "/api/2.0/mlflow/users/current/tokens",
 
-  // Trash management
-  TRASH_EXPERIMENTS: "/oidc/trash/experiments",
-  TRASH_RUNS: "/oidc/trash/runs",
-  TRASH_CLEANUP: "/oidc/trash/cleanup",
-
   // SCIM token management
   SCIM_TOKENS_RESOURCE: "/api/2.0/mlflow/scim/tokens",
   // SCIM provisioning status and activity log
@@ -255,12 +250,6 @@ export const DYNAMIC_API_ENDPOINTS = {
     `/api/3.0/mlflow/workspaces/${encodeURIComponent(workspace)}`,
 
   // Workspace permission management
-
-  // Trash management
-  RESTORE_EXPERIMENT: (experimentId: string) =>
-    `/oidc/trash/experiments/${encodeURIComponent(experimentId)}/restore`,
-  RESTORE_RUN: (runId: string) =>
-    `/oidc/trash/runs/${encodeURIComponent(runId)}/restore`,
 
   // SCIM token management
   SCIM_TOKEN_DETAIL: (tokenId: number | string) =>

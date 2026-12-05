@@ -13,7 +13,9 @@ describe("API Endpoints", () => {
   });
 
   it("SCIM status and activity endpoints", () => {
-    expect(STATIC_API_ENDPOINTS.SCIM_STATUS).toBe("/api/2.0/mlflow/scim/status");
+    expect(STATIC_API_ENDPOINTS.SCIM_STATUS).toBe(
+      "/api/2.0/mlflow/scim/status",
+    );
     expect(STATIC_API_ENDPOINTS.SCIM_ACTIVITY).toBe(
       "/api/2.0/mlflow/scim/activity",
     );
@@ -119,26 +121,21 @@ describe("API Endpoints", () => {
       ).toContain("registered-models-patterns/pat1");
     });
 
-    it("returns correct restore URLs", () => {
-      expect(DYNAMIC_API_ENDPOINTS.RESTORE_EXPERIMENT("exp1")).toBe(
-        "/oidc/trash/experiments/exp1/restore",
-      );
-      expect(DYNAMIC_API_ENDPOINTS.RESTORE_RUN("run1")).toBe(
-        "/oidc/trash/runs/run1/restore",
-      );
-    });
-
     it("returns correct MCP server permission URLs, encoding the slash in the name", () => {
       expect(STATIC_API_ENDPOINTS.ALL_MCP_SERVERS).toBe(
         "/api/2.0/mlflow/permissions/mcp-servers",
       );
       expect(
-        DYNAMIC_API_ENDPOINTS.MCP_SERVER_USER_PERMISSIONS("com.example/weather"),
+        DYNAMIC_API_ENDPOINTS.MCP_SERVER_USER_PERMISSIONS(
+          "com.example/weather",
+        ),
       ).toBe(
         "/api/2.0/mlflow/permissions/mcp-servers/com.example%2Fweather/users",
       );
       expect(
-        DYNAMIC_API_ENDPOINTS.MCP_SERVER_GROUP_PERMISSIONS("com.example/weather"),
+        DYNAMIC_API_ENDPOINTS.MCP_SERVER_GROUP_PERMISSIONS(
+          "com.example/weather",
+        ),
       ).toBe(
         "/api/2.0/mlflow/permissions/mcp-servers/com.example%2Fweather/groups",
       );
@@ -147,12 +144,17 @@ describe("API Endpoints", () => {
       );
       expect(
         DYNAMIC_API_ENDPOINTS.USER_MCP_SERVER_PERMISSION("u1", "com.example/w"),
-      ).toBe("/api/2.0/mlflow/permissions/users/u1/mcp-servers/com.example%2Fw");
+      ).toBe(
+        "/api/2.0/mlflow/permissions/users/u1/mcp-servers/com.example%2Fw",
+      );
       expect(DYNAMIC_API_ENDPOINTS.GROUP_MCP_SERVER_PERMISSIONS("g1")).toBe(
         "/api/2.0/mlflow/permissions/groups/g1/mcp-servers",
       );
       expect(
-        DYNAMIC_API_ENDPOINTS.GROUP_MCP_SERVER_PERMISSION("g1", "com.example/w"),
+        DYNAMIC_API_ENDPOINTS.GROUP_MCP_SERVER_PERMISSION(
+          "g1",
+          "com.example/w",
+        ),
       ).toBe(
         "/api/2.0/mlflow/permissions/groups/g1/mcp-servers/com.example%2Fw",
       );
@@ -162,9 +164,9 @@ describe("API Endpoints", () => {
       expect(STATIC_API_ENDPOINTS.ALL_SKILLS).toBe(
         "/api/2.0/mlflow/permissions/skills",
       );
-      expect(DYNAMIC_API_ENDPOINTS.SKILL_USER_PERMISSIONS("@acme/reviewer")).toBe(
-        "/api/2.0/mlflow/permissions/skills/%40acme%2Freviewer/users",
-      );
+      expect(
+        DYNAMIC_API_ENDPOINTS.SKILL_USER_PERMISSIONS("@acme/reviewer"),
+      ).toBe("/api/2.0/mlflow/permissions/skills/%40acme%2Freviewer/users");
       expect(DYNAMIC_API_ENDPOINTS.SKILL_GROUP_PERMISSIONS("reviewer")).toBe(
         "/api/2.0/mlflow/permissions/skills/reviewer/groups",
       );

@@ -169,7 +169,7 @@ describe("TrashPage", () => {
 
   it("handles restoring an item", async () => {
     vi.spyOn(trashService, "restoreExperiment").mockResolvedValue(
-      {} as unknown as { message: string },
+      {} as Awaited<ReturnType<typeof trashService.restoreExperiment>>,
     );
     renderWithRouter();
 
@@ -220,7 +220,7 @@ describe("TrashPage", () => {
 
   it("handles bulk operations", async () => {
     vi.spyOn(trashService, "restoreExperiment").mockResolvedValue(
-      {} as unknown as { message: string },
+      {} as Awaited<ReturnType<typeof trashService.restoreExperiment>>,
     );
     renderWithRouter();
 
@@ -257,7 +257,7 @@ describe("TrashPage", () => {
 
   it("handles runs tab interactions", async () => {
     vi.spyOn(trashService, "restoreRun").mockResolvedValue(
-      {} as unknown as { message: string },
+      {} as Awaited<ReturnType<typeof trashService.restoreRun>>,
     );
     renderWithRouter("/trash/runs");
 

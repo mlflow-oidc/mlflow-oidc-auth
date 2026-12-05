@@ -108,40 +108,12 @@ export type PatternPermissionItem =
   | ExperimentPatternPermission
   | ModelPatternPermission;
 
-export type DeletedExperiment = {
-  experiment_id: string;
-  name: string;
-  lifecycle_stage: string;
-  artifact_location: string;
-  tags: Record<string, string>;
-  creation_time: number;
-  last_update_time: number;
-};
+export type DeletedExperiment = components["schemas"]["DeletedExperiment"];
 
-export type DeletedRun = {
-  run_id: string;
-  experiment_id: string;
-  run_name: string;
-  status: string;
-  start_time: number;
-  end_time: number | null;
-  lifecycle_stage: string;
-};
+export type DeletedRun = components["schemas"]["DeletedRun"];
 
-export type CleanupFailure = {
-  run_id?: string;
-  experiment_id?: string;
-  error: string;
-};
-
-export type CleanupTrashResponse = {
-  deleted_runs: string[];
-  deleted_experiments: string[];
-  total_deleted_runs: number;
-  total_deleted_experiments: number;
-  failed_runs?: CleanupFailure[];
-  failed_experiments?: CleanupFailure[];
-};
+export type CleanupTrashResponse =
+  components["schemas"]["TrashCleanupResponse"];
 
 export type WebhookStatus = "ACTIVE" | "DISABLED";
 
