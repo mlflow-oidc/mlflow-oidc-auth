@@ -21,6 +21,12 @@ export function isPermissionLevel(value: string): value is PermissionLevel {
 
 const warned = new Set<string>();
 
+function warnOnce(message: string): void {
+  if (warned.has(message)) return;
+  warned.add(message);
+  console.warn(message);
+}
+
 /** Reset the once-per-value warning memory — exposed for tests. */
 export function _resetPermissionWarningsForTests(): void {
   warned.clear();
@@ -57,11 +63,18 @@ export function withPermissionLevels<T extends { permission: string }>(
  * Read the rows of a grant list the way the UI types them: `permission` is checked at run time by
  * {@link withPermissionLevels} (an unexpected value is kept, shown as is and reported once), and
  * `kind`, which the contract types as a plain string too, is narrowed to the kinds the server
- * sends. Every other field is checked against the contract.
+ * sends. A body that is not a list (`null`, an error object) reads as an empty list and is
+ * reported once. Every other field is checked against the contract.
+ *
+ * @param source - The request the rows came from, e.g. `"GET /api/.../users"`, for the report.
  */
 export function grants<T extends { permission: string }>(
   rows: T[],
-  source = "a permission list",
+  source: string,
 ): Granted<T>[] {
+  if (!Array.isArray(rows)) {
+    warnOnce(`${source} did not return a list; showing it as empty.`);
+    return [];
+  }
   return withPermissionLevels(rows, source) as unknown as Granted<T>[];
 }

@@ -79,7 +79,7 @@ describe("grants", () => {
 
   it("passes rows with a known level through untouched", () => {
     const rows = [{ name: "alice", permission: "MANAGE", kind: "user" }];
-    expect(grants(rows)).toEqual(rows);
+    expect(grants(rows, "GET /x")).toEqual(rows);
     expect(warn).not.toHaveBeenCalled();
   });
 
@@ -91,4 +91,16 @@ describe("grants", () => {
     expect(warn.mock.calls[0][0]).toContain("OWNER");
     expect(warn.mock.calls[0][0]).toContain("GET /users/bob/experiments");
   });
+
+  it.each([null, undefined, { detail: "nope" }])(
+    "reads a body that is not a list (%j) as empty and reports it once",
+    (body) => {
+      const read = () =>
+        grants(body as unknown as { permission: string }[], "GET /x/y");
+      expect(read()).toEqual([]);
+      expect(read()).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toContain("GET /x/y");
+    },
+  );
 });

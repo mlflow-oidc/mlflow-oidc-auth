@@ -30,6 +30,7 @@ export const fetchMcpServerUserPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/mcp-servers/{name}/users",
   );
 
 export const fetchMcpServerGroupPermissions = async (
@@ -45,6 +46,7 @@ export const fetchMcpServerGroupPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/mcp-servers/{name}/groups",
   );
 
 // A user's / a group's MCP server permissions (there is no pattern API for MCP servers)
@@ -61,6 +63,7 @@ export const fetchUserMcpServerPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/users/{username}/mcp-servers",
   );
 
 export const fetchGroupMcpServerPermissions = async (
@@ -76,4 +79,5 @@ export const fetchGroupMcpServerPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/groups/{group_name}/mcp-servers",
   );

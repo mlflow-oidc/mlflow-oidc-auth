@@ -59,6 +59,7 @@ export const fetchExperimentUserPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/experiments/{experiment_id}/users",
   );
 
 export const fetchUserExperimentPermissions = async (
@@ -74,6 +75,7 @@ export const fetchUserExperimentPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/users/{username}/experiments",
   );
 
 export const fetchUserRegisteredModelPermissions = async (
@@ -89,6 +91,7 @@ export const fetchUserRegisteredModelPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/users/{username}/registered-models",
   );
 
 export const fetchUserPromptPermissions = async (
@@ -104,6 +107,7 @@ export const fetchUserPromptPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/users/{username}/prompts",
   );
 
 // User pattern permission fetchers
@@ -120,6 +124,7 @@ export const fetchUserExperimentPatternPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/users/{username}/experiment-patterns",
   );
 
 export const fetchUserModelPatternPermissions = async (
@@ -135,6 +140,7 @@ export const fetchUserModelPatternPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/users/{username}/registered-models-patterns",
   );
 
 export const fetchUserPromptPatternPermissions = async (
@@ -150,6 +156,7 @@ export const fetchUserPromptPatternPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/users/{username}/prompts-patterns",
   );
 
 export const fetchModelUserPermissions = async (
@@ -165,6 +172,7 @@ export const fetchModelUserPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/registered-models/{name}/users",
   );
 
 export const fetchPromptUserPermissions = async (
@@ -180,6 +188,7 @@ export const fetchPromptUserPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/prompts/{prompt_name}/users",
   );
 
 export const fetchGroupExperimentPermissions = async (
@@ -195,6 +204,7 @@ export const fetchGroupExperimentPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/groups/{group_name}/experiments",
   );
 
 export const fetchGroupRegisteredModelPermissions = async (
@@ -210,6 +220,7 @@ export const fetchGroupRegisteredModelPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/groups/{group_name}/registered-models",
   );
 
 export const fetchGroupPromptPermissions = async (
@@ -225,6 +236,7 @@ export const fetchGroupPromptPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/groups/{group_name}/prompts",
   );
 
 export const fetchExperimentGroupPermissions = async (
@@ -240,6 +252,7 @@ export const fetchExperimentGroupPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/experiments/{experiment_id}/groups",
   );
 
 export const fetchModelGroupPermissions = async (
@@ -255,6 +268,7 @@ export const fetchModelGroupPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/registered-models/{name}/groups",
   );
 
 export const fetchPromptGroupPermissions = async (
@@ -270,6 +284,7 @@ export const fetchPromptGroupPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/prompts/{prompt_name}/groups",
   );
 
 // Group pattern permission fetchers
@@ -286,6 +301,7 @@ export const fetchGroupExperimentPatternPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/groups/{group_name}/experiment-patterns",
   );
 
 export const fetchGroupModelPatternPermissions = async (
@@ -301,6 +317,7 @@ export const fetchGroupModelPatternPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/groups/{group_name}/registered-models-patterns",
   );
 
 export const fetchGroupPromptPatternPermissions = async (
@@ -316,6 +333,7 @@ export const fetchGroupPromptPatternPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/groups/{group_name}/prompts-patterns",
   );
 
 // Paginated list fetchers for the list pages (server-side `limit`/`offset`/`search`).

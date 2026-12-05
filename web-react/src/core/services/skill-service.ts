@@ -26,6 +26,7 @@ export const fetchSkillUserPermissions = async (
       path: { name: name },
       signal,
     }),
+    "GET /api/2.0/mlflow/permissions/skills/{name}/users",
   );
 
 export const fetchSkillGroupPermissions = async (
@@ -41,6 +42,7 @@ export const fetchSkillGroupPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/skills/{name}/groups",
   );
 
 // A user's / a group's skill permissions (there is no pattern API for skills)
@@ -57,6 +59,7 @@ export const fetchUserSkillPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/users/{username}/skills",
   );
 
 export const fetchGroupSkillPermissions = async (
@@ -72,4 +75,5 @@ export const fetchGroupSkillPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/groups/{group_name}/skills",
   );

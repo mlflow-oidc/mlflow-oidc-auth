@@ -59,6 +59,7 @@ export const fetchUserGatewayEndpointPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/users/{username}/gateways/endpoints",
   );
 
 export const fetchUserGatewaySecretPermissions = async (
@@ -74,6 +75,7 @@ export const fetchUserGatewaySecretPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/users/{username}/gateways/secrets",
   );
 
 export const fetchUserGatewayModelPermissions = async (
@@ -89,6 +91,7 @@ export const fetchUserGatewayModelPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/users/{username}/gateways/model-definitions",
   );
 
 // User Pattern Permissions for Gateway Resources
@@ -105,6 +108,7 @@ export const fetchUserGatewayEndpointPatternPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/users/{username}/gateways/endpoints-patterns",
   );
 
 export const fetchUserGatewaySecretPatternPermissions = async (
@@ -120,6 +124,7 @@ export const fetchUserGatewaySecretPatternPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/users/{username}/gateways/secrets-patterns",
   );
 
 export const fetchUserGatewayModelPatternPermissions = async (
@@ -135,6 +140,7 @@ export const fetchUserGatewayModelPatternPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/users/{username}/gateways/model-definitions-patterns",
   );
 
 // Group Permissions for Gateway Resources
@@ -151,6 +157,7 @@ export const fetchGroupGatewayEndpointPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/groups/{group_name}/gateways/endpoints",
   );
 
 export const fetchGroupGatewaySecretPermissions = async (
@@ -166,6 +173,7 @@ export const fetchGroupGatewaySecretPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/groups/{group_name}/gateways/secrets",
   );
 
 export const fetchGroupGatewayModelPermissions = async (
@@ -181,6 +189,7 @@ export const fetchGroupGatewayModelPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/groups/{group_name}/gateways/model-definitions",
   );
 
 // Group Pattern Permissions for Gateway Resources
@@ -197,6 +206,7 @@ export const fetchGroupGatewayEndpointPatternPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/groups/{group_name}/gateways/endpoints-patterns",
   );
 
 export const fetchGroupGatewaySecretPatternPermissions = async (
@@ -212,6 +222,7 @@ export const fetchGroupGatewaySecretPatternPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/groups/{group_name}/gateways/secrets-patterns",
   );
 
 export const fetchGroupGatewayModelPatternPermissions = async (
@@ -227,6 +238,7 @@ export const fetchGroupGatewayModelPatternPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/groups/{group_name}/gateways/model-definitions-patterns",
   );
 
 // Resource User Permissions
@@ -243,6 +255,7 @@ export const fetchGatewayEndpointUserPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/gateways/endpoints/{name}/users",
   );
 
 export const fetchGatewaySecretUserPermissions = async (
@@ -258,6 +271,7 @@ export const fetchGatewaySecretUserPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/gateways/secrets/{name}/users",
   );
 
 export const fetchGatewayModelUserPermissions = async (
@@ -273,6 +287,7 @@ export const fetchGatewayModelUserPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/gateways/model-definitions/{name}/users",
   );
 
 // Resource Group Permissions
@@ -289,6 +304,7 @@ export const fetchGatewayEndpointGroupPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/gateways/endpoints/{name}/groups",
   );
 
 export const fetchGatewaySecretGroupPermissions = async (
@@ -304,6 +320,7 @@ export const fetchGatewaySecretGroupPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/gateways/secrets/{name}/groups",
   );
 
 export const fetchGatewayModelGroupPermissions = async (
@@ -319,4 +336,5 @@ export const fetchGatewayModelGroupPermissions = async (
         signal,
       },
     ),
+    "GET /api/2.0/mlflow/permissions/gateways/model-definitions/{name}/groups",
   );
