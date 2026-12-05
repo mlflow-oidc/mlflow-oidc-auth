@@ -55,7 +55,7 @@ async function sent(call: () => Promise<unknown>) {
   expect(fetch).toHaveBeenCalledTimes(1);
   const [url, init] = vi.mocked(fetch).mock.calls[0];
   return {
-    url: String(url),
+    url: url as string,
     method: init?.method,
     body: init?.body as string | undefined,
   };

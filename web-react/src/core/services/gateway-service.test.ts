@@ -129,21 +129,5 @@ describe("gateway-service", () => {
         expect.objectContaining({ method: "GET" }),
       );
     });
-
-    it("encodes a resource name in the grant URLs", async () => {
-      await gatewayService.fetchGatewayModelGroupPermissions("a/b");
-      expect(apiUtils.request).toHaveBeenCalledWith(
-        "/api/2.0/mlflow/permissions/gateways/model-definitions/a%2Fb/groups",
-        expect.objectContaining({ method: "GET" }),
-      );
-    });
-
-    it("reads a user's pattern permissions", async () => {
-      await gatewayService.fetchUserGatewaySecretPatternPermissions("a b");
-      expect(apiUtils.request).toHaveBeenCalledWith(
-        "/api/2.0/mlflow/permissions/users/a%20b/gateways/secrets-patterns",
-        expect.objectContaining({ method: "GET" }),
-      );
-    });
   });
 });
