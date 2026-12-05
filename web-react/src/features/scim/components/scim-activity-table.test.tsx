@@ -1,6 +1,7 @@
 import { render, screen, fireEvent } from "@testing-library/react";
 import { describe, it, expect, vi } from "vitest";
 import { ScimActivityTable } from "./scim-activity-table";
+import { _resetUnknownValueWarningsForTests } from "../../../shared/utils/known-value";
 import type { ScimActivityEntry } from "../../../shared/types/scim";
 
 const ok: ScimActivityEntry = {
@@ -97,5 +98,19 @@ describe("ScimActivityTable", () => {
     expect(screen.getByText("Loading activity...")).toBeInTheDocument();
     expect(screen.getByText("Failed to load SCIM activity.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Loading..." })).toBeDisabled();
+  });
+
+  it("shows an unknown outcome as its raw text and warns once", () => {
+    _resetUnknownValueWarningsForTests();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    renderTable({
+      entries: [
+        { ...ok, outcome: "throttled" } as unknown as ScimActivityEntry,
+        { ...ok, id: 9, outcome: "throttled" } as unknown as ScimActivityEntry,
+      ],
+    });
+    expect(screen.getAllByText("throttled")).toHaveLength(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 });
