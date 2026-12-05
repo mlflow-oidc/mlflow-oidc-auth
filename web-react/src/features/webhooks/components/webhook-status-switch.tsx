@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Switch } from "../../../shared/components/switch";
 import { useUpdateWebhook } from "../../../core/hooks/use-update-webhook";
 import { warnUnknownValue } from "../../../shared/utils/known-value";
@@ -15,9 +15,11 @@ export const WebhookStatusSwitch: React.FC<WebhookStatusSwitchProps> = ({
 }) => {
   const { update, isUpdating } = useUpdateWebhook();
   // The contract types `status` as a string: an unknown one reads as off and is reported once.
-  if (webhook.status !== "ACTIVE" && webhook.status !== "DISABLED") {
-    warnUnknownValue("webhook status", webhook.status);
-  }
+  useEffect(() => {
+    if (webhook.status !== "ACTIVE" && webhook.status !== "DISABLED") {
+      warnUnknownValue("webhook status", webhook.status);
+    }
+  }, [webhook.status]);
   const [isActive, setIsActive] = useState(webhook.status === "ACTIVE");
   const [prevStatus, setPrevStatus] = useState(webhook.status);
 
