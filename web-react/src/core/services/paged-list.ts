@@ -140,10 +140,12 @@ async function loadEveryPage<TBody, TItem>(
 /** A GET endpoint of the API contract. */
 type ListPath = PathsWithMethod<"get">;
 
-/** The path parameters of `P` (none for a plain collection). */
-type ListPathParams<P extends ListPath> = NonNullable<
-  ApiCallOptions<P, "get">["path"]
->;
+/** The path parameters of `P`: required for an endpoint that has any, absent for a collection. */
+type ListPathOption<P extends ListPath> = [
+  NonNullable<ApiCallOptions<P, "get">["path"]>,
+] extends [never]
+  ? { path?: never }
+  : { path: NonNullable<ApiCallOptions<P, "get">["path"]> };
 
 /**
  * Fetch one page of a list endpoint named in the API contract.
@@ -155,33 +157,33 @@ type ListPathParams<P extends ListPath> = NonNullable<
  * @param path - The endpoint, as it is named in the contract.
  * @param query - Page window and search term.
  * @param options - How to read items out of the body and what the display key is; `path` holds
- * the path parameters of an endpoint that has any.
+ * the path parameters, which an endpoint that has some requires and one that has none rejects.
  * @param signal - Optional abort signal.
  * @returns The page's items and the total number of matching items.
  */
 export function fetchListPage<P extends ListPath, TItem>(
   path: P,
   query: ListQuery,
-  options: PagedListOptions<ApiResponse<P, "get">, TItem> & {
-    path?: ListPathParams<P>;
-  },
+  options: PagedListOptions<ApiResponse<P, "get">, TItem> & ListPathOption<P>,
   signal?: AbortSignal,
 ): Promise<PagedResult<TItem>> {
+  const { path: pathParams, ...listOptions } = options;
   const load: LoadPage<ApiResponse<P, "get">> = (params, abort) =>
-    // `params` is the loose bag `listQueryParams` builds; the list endpoints take it as their
-    // `limit`, `offset` and `search` query.
+    // The only cast: `params` is the loose bag `listQueryParams` builds (`limit`, `offset`,
+    // `search` and an endpoint's own extras), which the generic `P` cannot spell out. The path
+    // parameters were checked above, against the contract, by `ListPathOption`.
     apiRequestWithHeaders("get", path, {
-      path: options.path,
+      path: pathParams,
       query: params,
       signal: abort,
-    } as never);
-  return loadPagedList(load, query, options, signal);
+    } as unknown as ApiCallOptions<P, "get">);
+  return loadPagedList(load, query, listOptions, signal);
 }
 
 /** Build a {@link PagedFetcher} for one list endpoint named in the API contract. */
 export function createListFetcher<P extends ListPath, TItem>(
   path: P,
-  options: PagedListOptions<ApiResponse<P, "get">, TItem>,
+  options: PagedListOptions<ApiResponse<P, "get">, TItem> & ListPathOption<P>,
 ): PagedFetcher<TItem> {
   return (query, signal) => fetchListPage(path, query, options, signal);
 }

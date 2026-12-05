@@ -203,4 +203,24 @@ describe("fetchListPage", () => {
       expect.anything(),
     );
   });
+
+  it("checks the path parameters against the contract", () => {
+    const options = {
+      extract: (body: unknown) => body as Item[],
+      displayKey: (item: Item) => item.name,
+    };
+    // Compile-time only: the calls are never made.
+    const TOKENS = "/api/2.0/mlflow/users/{username}/tokens";
+    const neverCalled = () => {
+      // @ts-expect-error a path parameter the endpoint does not have
+      void fetchListPage(TOKENS, {}, { ...options, path: { user: "a" } });
+      // @ts-expect-error the endpoint's path parameter is missing
+      void fetchListPage(TOKENS, {}, options);
+      // @ts-expect-error a collection takes no path parameters
+      void fetchListPage(LIST, {}, { ...options, path: { username: "a" } });
+      // @ts-expect-error not a path of the contract
+      void fetchListPage("/api/2.0/mlflow/nope", {}, options);
+    };
+    expect(neverCalled).toBeTypeOf("function");
+  });
 });
