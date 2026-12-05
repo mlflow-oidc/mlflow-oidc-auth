@@ -93,14 +93,11 @@ describe("grants", () => {
   });
 
   it.each([null, undefined, { detail: "nope" }])(
-    "reads a body that is not a list (%j) as empty and reports it once",
+    "throws on a body that is not a list (%j): an empty list would read as no access",
     (body) => {
-      const read = () =>
-        grants(body as unknown as { permission: string }[], "GET /x/y");
-      expect(read()).toEqual([]);
-      expect(read()).toEqual([]);
-      expect(warn).toHaveBeenCalledTimes(1);
-      expect(warn.mock.calls[0][0]).toContain("GET /x/y");
+      expect(() =>
+        grants(body as unknown as { permission: string }[], "GET /x/y"),
+      ).toThrow("GET /x/y did not return a list of grants");
     },
   );
 });
