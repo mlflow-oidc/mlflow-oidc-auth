@@ -4,4 +4,5 @@ pushd web-react &&\
 yarn install &&\
 yarn release &&\
 popd &&\
-python -m build
+python -m build &&\
+python scripts/ci/check_wheel_contents.py dist/*.whl

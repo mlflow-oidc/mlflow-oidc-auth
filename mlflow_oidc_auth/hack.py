@@ -23,11 +23,15 @@ LOGIN_PATH_PLACEHOLDER = "__MLFLOW_OIDC_LOGIN_PATH__"
 
 @functools.lru_cache(maxsize=None)
 def _read_snippet(name: str) -> str:
-    """Read a snippet from the hack/ directory once. Returns empty string if missing."""
+    """Read a snippet from the hack/ directory once. Returns empty string if missing.
+
+    A missing snippet means a broken install (the wheel did not ship it, #523), and the feature it
+    carries silently stops working, so it is logged as an error rather than a warning.
+    """
 
     path = os.path.join(_HACK_DIR, name)
     if not os.path.exists(path):
-        logger.warning("Injection snippet '%s' not found at %s; skipping", name, path)
+        logger.error("Injection snippet '%s' not found at %s; the feature it carries is disabled. The installed package is incomplete.", name, path)
         return ""
     with open(path, "r") as f:
         return f.read()

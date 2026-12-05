@@ -189,12 +189,35 @@ jobs:
           pip install tox
           tox -e migrations-mysql
 
+  # Capabilities (AGENTS.md, "agentic CI"): holds untrusted input (fork PR code); holds no secrets
+  # and only the workflow's read-only token; changes no state beyond its own runner.
+  #
+  # Builds the wheel and checks it ships every data file the plugin reads at runtime: a file the
+  # package-data patterns miss is present in a checkout and in every test, and absent from the
+  # published wheel (#255, #523). scripts/release.sh runs the same check on release builds.
+  package:
+    name: Wheel contents
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: 3.14
+      - name: Build the wheel and check its data files
+        run: |
+          python -m pip install --upgrade pip
+          pip install build
+          python -m build --wheel
+          python scripts/ci/check_wheel_contents.py dist/*.whl
+
   # The check name other workflows and branch protection gate on. It passes only when the
-  # frontend job and every Python shard (on each Python version) passed, and the shards of each version together ran the whole suite.
+  # frontend job, the wheel-contents check and every Python shard (on each Python version) passed, and the shards of each version together ran the whole suite.
   unit-tests:
     name: Run Unit testing
     runs-on: ubuntu-latest
-    needs: [frontend, python, mysql-migrations]
+    needs: [frontend, python, mysql-migrations, package]
     if: always()
     steps:
       - name: Checkout
@@ -221,6 +244,7 @@ jobs:
           FRONTEND: ${{ needs.frontend.result }}
           PYTHON: ${{ needs.python.result }}
           MYSQL_MIGRATIONS: ${{ needs.mysql-migrations.result }}
+          PACKAGE: ${{ needs.package.result }}
         run: |
-          echo "frontend: ${FRONTEND}, python shards (3.14 and 3.11): ${PYTHON}, mysql migrations: ${MYSQL_MIGRATIONS}"
-          [ "${FRONTEND}" = success ] && [ "${PYTHON}" = success ] && [ "${MYSQL_MIGRATIONS}" = success ]
+          echo "frontend: ${FRONTEND}, python shards (3.14 and 3.11): ${PYTHON}, mysql migrations: ${MYSQL_MIGRATIONS}, wheel contents: ${PACKAGE}"
+          [ "${FRONTEND}" = success ] && [ "${PYTHON}" = success ] && [ "${MYSQL_MIGRATIONS}" = success ] && [ "${PACKAGE}" = success ]
