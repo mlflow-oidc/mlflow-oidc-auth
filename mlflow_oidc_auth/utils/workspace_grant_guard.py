@@ -191,9 +191,8 @@ def require_grantee_in_workspace(
     which users and groups exist, or who belongs to another tenant; an admin still gets the store's 404.
     A refusal is audited (``status="denied"``).
 
-    A grant of ``NO_PERMISSIONS`` is always allowed: it can only take access away. (The store then
-    answers a grantee that does not exist with its 404 as before, so for that one permission a non-admin
-    can still tell whether a principal exists.)
+    A create is refused for an outsider whatever the permission requested, ``NO_PERMISSIONS`` included,
+    and exactly like a missing grantee: allowing it would answer differently for the two.
 
     An update that leaves a grant no more capable than it is (lowering it, or setting
     ``NO_PERMISSIONS``) is allowed even for a grantee outside the workspace, so an owner can narrow a
@@ -218,9 +217,6 @@ def require_grantee_in_workspace(
             cannot be determined, or when the grantee's workspace permission cannot be read.
     """
     if is_admin or not restriction_active():
-        return
-    if requested == "NO_PERMISSIONS":
-        # A denial cannot widen anyone's access, so it is allowed to any grantee, on create as on update.
         return
     workspace: Optional[str] = None
     reason = "the resource's workspace could not be determined"

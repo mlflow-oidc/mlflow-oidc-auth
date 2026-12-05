@@ -518,12 +518,18 @@ class TestLazyGroupSources:
 
 class TestNoPermissionsAndThreads:
     @pytest.mark.parametrize("kind", KINDS)
-    def test_denying_an_outsider_is_allowed_on_create(self, client, store, kind):
-        """A NO_PERMISSIONS grant can only take access away, so it is not refused."""
+    def test_denying_an_outsider_or_a_missing_grantee_is_refused_identically_on_create(self, client, store, kind):
         prepare(store, kind)
-        assert client.post(user_url(kind, OUTSIDER), json={"permission": "NO_PERMISSIONS"}, headers=HEADERS).status_code in (200, 201)
-        assert client.post(group_url(kind, "plain-team"), json={"permission": "NO_PERMISSIONS"}, headers=HEADERS).status_code in (200, 201)
-        assert user_grant_exists(store, kind, OUTSIDER)
+        deny = {"permission": "NO_PERMISSIONS"}
+        for outsider, missing in (
+            (user_url(kind, OUTSIDER), user_url(kind, "nobody@example.com")),
+            (group_url(kind, "plain-team"), group_url(kind, "no-such-team")),
+        ):
+            a = client.post(outsider, json=deny, headers=HEADERS)
+            b = client.post(missing, json=deny, headers=HEADERS)
+            assert a.status_code == b.status_code == 403
+            assert a.text == b.text
+        assert not user_grant_exists(store, kind, OUTSIDER)
 
     def test_the_guard_runs_off_the_event_loop_and_still_sees_the_request(self, client, store, monkeypatch):
         import threading
