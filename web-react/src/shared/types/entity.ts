@@ -105,9 +105,6 @@ export type DeletedExperiment = components["schemas"]["DeletedExperiment"];
 
 export type DeletedRun = components["schemas"]["DeletedRun"];
 
-export type CleanupTrashResponse =
-  components["schemas"]["TrashCleanupResponse"];
-
 export type WebhookStatus = "ACTIVE" | "DISABLED";
 
 export type Webhook = Narrow<

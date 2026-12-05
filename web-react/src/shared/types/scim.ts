@@ -40,7 +40,5 @@ export type ScimActivityQuery = {
   token_id?: number;
 };
 
-export type ScimTokenStatus = Schemas["ScimTokenStatus"];
-
 /** `GET /api/2.0/mlflow/scim/status`. */
 export type ScimProvisioningStatus = Schemas["ScimProvisioningStatus"];

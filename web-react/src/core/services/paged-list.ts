@@ -1,5 +1,4 @@
 import type { QueryParams } from "../types/api";
-import { requestWithHeaders } from "./api-utils";
 import type { HttpResultWithHeaders } from "./http";
 import {
   apiRequestWithHeaders,
@@ -185,38 +184,4 @@ export function createListFetcher<P extends ListPath, TItem>(
   options: PagedListOptions<ApiResponse<P, "get">, TItem>,
 ): PagedFetcher<TItem> {
   return (query, signal) => fetchListPage(path, query, options, signal);
-}
-
-/**
- * Fetch one page of a list endpoint.
- *
- * @param endpoint - The endpoint path (resolved against the runtime base path).
- * @deprecated Names its endpoint by hand; use {@link fetchListPage}.
- */
-export function fetchPagedList<TBody, TItem>(
-  endpoint: string,
-  query: ListQuery,
-  options: PagedListOptions<TBody, TItem>,
-  signal?: AbortSignal,
-): Promise<PagedResult<TItem>> {
-  return loadPagedList<TBody, TItem>(
-    (params, abort) =>
-      requestWithHeaders<TBody>(endpoint, {
-        method: "GET",
-        queryParams: params,
-        signal: abort,
-      }),
-    query,
-    options,
-    signal,
-  );
-}
-
-/** @deprecated Names its endpoint by hand; use {@link createListFetcher}. */
-export function createPagedFetcher<TBody, TItem>(
-  endpoint: string,
-  options: PagedListOptions<TBody, TItem>,
-): PagedFetcher<TItem> {
-  return (query, signal) =>
-    fetchPagedList<TBody, TItem>(endpoint, query, options, signal);
 }
