@@ -21,9 +21,25 @@ def make_basic_auth_response() -> Response:
     return response
 
 
+def mlflow_error_body(error_code: int, message: str) -> dict:
+    """An error body in MLflow's REST shape, which its client turns into the matching HTTP status.
+
+    The MLflow client reads ``error_code`` from a JSON error body and falls back to
+    ``INTERNAL_ERROR`` (HTTP 500) without one, so a refusal without it looks like a server failure.
+
+    Parameters:
+        error_code: An ``mlflow.protos.databricks_pb2`` error code, such as ``PERMISSION_DENIED``.
+        message: The human-readable message.
+
+    Returns:
+        ``{"error_code": <name>, "message": message}``.
+    """
+    return {"error_code": ErrorCode.Name(error_code), "message": message}
+
+
 def _json_error(status_code: int, error_code: int, msg) -> Response:
-    # The MLflow client reads ``error_code`` from a JSON error body and falls back to INTERNAL_ERROR (HTTP 500) without one.
-    body = {"error_code": ErrorCode.Name(error_code), **msg} if isinstance(msg, dict) else msg
-    response = make_response(jsonify(body))
+    # A non-dict message is wrapped, so the body always carries error_code.
+    body = msg if isinstance(msg, dict) else {"message": str(msg)}
+    response = make_response(jsonify({"error_code": ErrorCode.Name(error_code), **body}))
     response.status_code = status_code
     return response

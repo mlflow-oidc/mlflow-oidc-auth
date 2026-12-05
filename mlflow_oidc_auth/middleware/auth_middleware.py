@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from cachetools import TTLCache
 from fastapi import Request, Response
 from fastapi.responses import RedirectResponse, JSONResponse
-from mlflow.protos.databricks_pb2 import UNAUTHENTICATED, ErrorCode
+from mlflow.protos.databricks_pb2 import PERMISSION_DENIED, UNAUTHENTICATED
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
@@ -32,6 +32,7 @@ from mlflow_oidc_auth.entities.auth_context import (
 )
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.middleware.route_path import is_unprotected_route, routed_path
+from mlflow_oidc_auth.responses.client_error import mlflow_error_body
 from mlflow_oidc_auth.routers._prefix import API_PATH_PREFIXES
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import RESOURCE_DOES_NOT_EXIST, ErrorCode
@@ -45,6 +46,11 @@ from mlflow_oidc_auth.utils.oidc_field_extraction import extract_username, extra
 from mlflow_oidc_auth.utils.service_accounts import INTERNAL_SOURCE
 
 logger = get_logger()
+
+# The JSON 401 body: MLflow's error shape (``error_code`` and ``message``, which the MLflow client
+# reads) plus the ``detail`` key FastAPI errors carry, which earlier clients may read.
+_AUTHENTICATION_REQUIRED = {**mlflow_error_body(UNAUTHENTICATED, "Authentication required"), "detail": "Authentication required"}
+_ADMIN_REQUIRED = "Administrator privileges required for this operation"
 
 # Basic auth used to run synchronously on the ASGI event loop, which limited each worker to one
 # database/hash verification at a time while also blocking every unrelated request (issue #244).
@@ -1159,18 +1165,18 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # "/ajax-api" is the same REST surface under the prefix the web UI
         # calls; it must 401 rather than redirect, just like "/api".
         if path.startswith(API_PATH_PREFIXES):
-            return JSONResponse(status_code=401, content={"error_code": ErrorCode.Name(UNAUTHENTICATED), "detail": "Authentication required"})
+            return JSONResponse(status_code=401, content=_AUTHENTICATION_REQUIRED)
         if path.startswith("/oidc/trash"):
             return JSONResponse(
                 status_code=403,
-                content={"detail": "Administrator privileges required for this operation"},
+                content={**mlflow_error_body(PERMISSION_DENIED, _ADMIN_REQUIRED), "detail": _ADMIN_REQUIRED},
             )
         # Only redirect top-level navigation requests. Subresource fetches
         # (chunks, fetch/XHR, telemetry) must get 401 — otherwise the
         # browser silently follows the 302 and hands HTML to the JS chunk
         # loader / JSON.parse, breaking the SPA mid-session.
         if not self._is_document_request(request):
-            return JSONResponse(status_code=401, content={"error_code": ErrorCode.Name(UNAUTHENTICATED), "detail": "Authentication required"})
+            return JSONResponse(status_code=401, content=_AUTHENTICATION_REQUIRED)
         return await self._handle_auth_redirect(request)
 
     @staticmethod

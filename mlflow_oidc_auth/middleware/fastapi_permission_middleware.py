@@ -18,13 +18,14 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import FastAPI, Request
-from mlflow.protos.databricks_pb2 import UNAUTHENTICATED, ErrorCode
-from starlette.responses import JSONResponse, PlainTextResponse, Response
+from mlflow.protos.databricks_pb2 import PERMISSION_DENIED, UNAUTHENTICATED
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Match, Mount
 
 from mlflow_oidc_auth.bridge.user import clear_auth_context, set_auth_context
 from mlflow_oidc_auth.entities.auth_context import AUTH_CONTEXT_KEY, AuthContext
 from mlflow_oidc_auth.logger import get_logger
+from mlflow_oidc_auth.responses.client_error import mlflow_error_body
 from mlflow_oidc_auth.middleware.auth_aware_wsgi_middleware import AuthAwareWSGIMiddleware
 from mlflow_oidc_auth.middleware.mcp_server_registry import finalize_mcp_response, get_mcp_server_validator, is_mcp_server_path
 from mlflow_oidc_auth.middleware.skill_registry import (
@@ -471,10 +472,15 @@ def _dispatches_to_flask_mount(request: Request) -> bool:
     return False
 
 
+def _permission_denied() -> JSONResponse:
+    """The 403 for a refused request, in MLflow's error shape so its client reports a 403."""
+    return JSONResponse(status_code=403, content=mlflow_error_body(PERMISSION_DENIED, "Permission denied"))
+
+
 def _authentication_required() -> JSONResponse:
     return JSONResponse(
         status_code=401,
-        content={"error_code": ErrorCode.Name(UNAUTHENTICATED), "detail": "Authentication required"},
+        content={**mlflow_error_body(UNAUTHENTICATED, "Authentication required"), "detail": "Authentication required"},
         headers={"WWW-Authenticate": 'Basic realm="mlflow"'},
     )
 
@@ -558,16 +564,10 @@ def add_fastapi_permission_middleware(app: FastAPI) -> None:
         # Run the validator
         try:
             if not await validator(username, request):
-                return PlainTextResponse(
-                    "Permission denied",
-                    status_code=403,
-                )
+                return _permission_denied()
         except Exception as e:
             logger.error("FastAPI permission middleware error: %s", type(e).__name__)
-            return PlainTextResponse(
-                "Permission denied",
-                status_code=403,
-            )
+            return _permission_denied()
         finally:
             if auth_context_token is not None:
                 clear_auth_context(auth_context_token)

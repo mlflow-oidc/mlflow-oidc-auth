@@ -273,19 +273,20 @@ class TestClientErrorResponseEdgeCases:
     def test_forbidden_response_with_non_dict_message(self, test_app):
         """Test forbidden response with non-dictionary message."""
         # Test with string message
+        # A non-dict message is wrapped, so the body still carries the MLflow error code.
         response = make_forbidden_response("String message")
         assert response.status_code == 403
-        assert response.get_json() == "String message"
+        assert response.get_json() == {"error_code": "PERMISSION_DENIED", "message": "String message"}
 
         # Test with list message
         response = make_forbidden_response(["item1", "item2"])
         assert response.status_code == 403
-        assert response.get_json() == ["item1", "item2"]
+        assert response.get_json() == {"error_code": "PERMISSION_DENIED", "message": "['item1', 'item2']"}
 
         # Test with number message
         response = make_forbidden_response(42)
         assert response.status_code == 403
-        assert response.get_json() == 42
+        assert response.get_json() == {"error_code": "PERMISSION_DENIED", "message": "42"}
 
     def test_response_immutability(self, test_app):
         """Test that responses are properly constructed and immutable."""
@@ -339,3 +340,17 @@ class TestMlflowClientReadsTheStatus:
         response = make()
         assert response.status_code == status
         assert RestException(response.get_json()).get_http_status_code() == status
+
+    @pytest.mark.parametrize(("code", "status"), [("UNAUTHENTICATED", 401), ("PERMISSION_DENIED", 403), ("INVALID_PARAMETER_VALUE", 400)])
+    def test_the_middleware_body_reports_its_status_too(self, code, status):
+        """The FastAPI middlewares' JSON bodies come from mlflow_error_body; the client reads them the same way."""
+        from mlflow.exceptions import RestException
+        from mlflow.protos import databricks_pb2
+
+        from mlflow_oidc_auth.responses.client_error import mlflow_error_body
+
+        body = mlflow_error_body(getattr(databricks_pb2, code), "refused")
+        assert body == {"error_code": code, "message": "refused"}
+        exc = RestException(body)
+        assert exc.get_http_status_code() == status
+        assert exc.message == f"{code}: refused"

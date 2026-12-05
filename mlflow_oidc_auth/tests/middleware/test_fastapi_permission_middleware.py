@@ -538,7 +538,7 @@ class TestFastapiPermissionMiddlewareIntegration:
         client = TestClient(app)
         response = client.get("/gateway/my-ep/mlflow/invocations")
         assert response.status_code == 401
-        assert response.json()["error_code"] == "UNAUTHENTICATED"
+        assert response.json() == {"error_code": "UNAUTHENTICATED", "message": "Authentication required", "detail": "Authentication required"}
 
     def test_unauthenticated_otel_returns_401(self):
         """Test that OTel route without auth returns 401."""
@@ -671,6 +671,8 @@ class TestFastapiPermissionMiddlewareIntegration:
         client = TestClient(app)
         response = client.get("/v1/traces", headers={"X-Mlflow-Experiment-Id": "42"})
         assert response.status_code == 403
+        # MLflow's error shape, so its client reports a 403 rather than INTERNAL_ERROR (500).
+        assert response.json() == {"error_code": "PERMISSION_DENIED", "message": "Permission denied"}
 
     def test_regular_user_otel_missing_experiment_header(self):
         """Test OTel without experiment header gets 403."""
@@ -687,6 +689,7 @@ class TestFastapiPermissionMiddlewareIntegration:
         client = TestClient(app)
         response = client.get("/gateway/my-ep/mlflow/invocations")
         assert response.status_code == 403
+        assert response.json() == {"error_code": "PERMISSION_DENIED", "message": "Permission denied"}
 
 
 # ---------------------------------------------------------------------------
