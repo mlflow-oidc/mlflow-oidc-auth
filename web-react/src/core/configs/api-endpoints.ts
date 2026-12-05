@@ -18,9 +18,6 @@ export const STATIC_API_ENDPOINTS = {
 
   // Workspace management
   ALL_WORKSPACES: "/api/3.0/mlflow/workspaces",
-  // Workspace group rules (admin only)
-  WORKSPACE_RULES: "/api/3.0/mlflow/workspace-rules",
-  WORKSPACE_RULES_PREVIEW: "/api/3.0/mlflow/workspace-rules/preview",
 
   // User management
   SERVICE_ACCOUNT_SOURCES: "/api/2.0/mlflow/users/service-account-sources",
@@ -261,12 +258,6 @@ export const DYNAMIC_API_ENDPOINTS = {
     `/api/3.0/mlflow/workspaces/${encodeURIComponent(workspace)}`,
 
   // Workspace permission management
-
-  // Workspace group rules (admin only)
-  WORKSPACE_RULE: (ruleId: number | string) =>
-    `/api/3.0/mlflow/workspace-rules/${encodeURIComponent(String(ruleId))}`,
-  WORKSPACE_RULE_PREVIEW: (ruleId: number | string) =>
-    `/api/3.0/mlflow/workspace-rules/${encodeURIComponent(String(ruleId))}/preview`,
 
   // Trash management
   RESTORE_EXPERIMENT: (experimentId: string) =>

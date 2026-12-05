@@ -1,4 +1,5 @@
 import type { components } from "../../core/types/generated/openapi";
+import type { Narrow } from "./contract";
 
 export type ExperimentListItem = {
   id: string;
@@ -267,25 +268,21 @@ export type WorkspaceRuleMode = "report" | "enforce";
 export type WorkspaceRulePermission = "READ" | "USE" | "EDIT" | "MANAGE";
 
 /** An admin-managed rule attaching groups to workspaces by group name (issue #418). */
-export type WorkspaceRule = {
-  id: number;
-  name: string;
-  pattern: string;
-  permission: WorkspaceRulePermission;
-  mode: WorkspaceRuleMode;
-  enabled: boolean;
-  created_by: string | null;
-  created_at: string;
-  updated_at: string;
-};
+export type WorkspaceRule = Narrow<
+  components["schemas"]["WorkspaceRuleResponse"],
+  { permission: WorkspaceRulePermission; mode: WorkspaceRuleMode }
+>;
 
-export type WorkspaceRuleList = {
-  rules: WorkspaceRule[];
-  /** WORKSPACE_RULES_MAX_PERMISSION: no rule may grant more. */
-  max_permission: WorkspaceRulePermission;
-  /** The permissions a rule may grant under the ceiling, lowest first. */
-  allowed_permissions: WorkspaceRulePermission[];
-};
+export type WorkspaceRuleList = Narrow<
+  components["schemas"]["WorkspaceRuleListResponse"],
+  {
+    rules: WorkspaceRule[];
+    /** WORKSPACE_RULES_MAX_PERMISSION: no rule may grant more. */
+    max_permission: WorkspaceRulePermission;
+    /** The permissions a rule may grant under the ceiling, lowest first. */
+    allowed_permissions: WorkspaceRulePermission[];
+  }
+>;
 
 export type WorkspaceRuleChangeAction =
   | "grant"
@@ -295,34 +292,30 @@ export type WorkspaceRuleChangeAction =
   | "skip"
   | "shadowed";
 
-/** One line of a rule's plan: what happens to one group's grant on one workspace. */
-export type WorkspaceRuleChange = {
-  action: WorkspaceRuleChangeAction;
-  group: string;
-  workspace: string;
-  permission: string | null;
-  reason: string | null;
-  previous: string | null;
-  /** Whether it was written. Always false in a preview and for a report-mode rule. */
-  applied: boolean;
-  /** The rule this line belongs to; a delete also lists grants another rule took over. */
-  rule_id: number | null;
-};
+/**
+ * One line of a rule's plan: what happens to one group's grant on one workspace. `applied` is
+ * whether it was written: always false in a preview and for a report-mode rule. `rule_id` is the
+ * rule this line belongs to; a delete also lists grants another rule took over.
+ */
+export type WorkspaceRuleChange = Narrow<
+  components["schemas"]["WorkspaceRuleChange"],
+  { action: WorkspaceRuleChangeAction }
+>;
 
-export type WorkspaceRulePlan = {
-  rule: WorkspaceRule | null;
-  changes: WorkspaceRuleChange[];
-  /** Set when the rule was saved but its grants could not be updated; saving again retries. */
-  error?: string | null;
-};
+/** `error` is set when the rule was saved but its grants could not be updated; saving again retries. */
+export type WorkspaceRulePlan = Narrow<
+  components["schemas"]["WorkspaceRulePlanResponse"],
+  { rule: WorkspaceRule | null; changes: WorkspaceRuleChange[] }
+>;
 
-export type WorkspaceRuleCreateRequest = {
-  name: string;
-  pattern: string;
-  permission: WorkspaceRulePermission;
-  mode: WorkspaceRuleMode;
-  enabled: boolean;
-};
+export type WorkspaceRuleCreateRequest = Narrow<
+  components["schemas"]["WorkspaceRuleCreateRequest"],
+  {
+    permission: WorkspaceRulePermission;
+    mode: WorkspaceRuleMode;
+    enabled: boolean;
+  }
+>;
 
 export type WorkspaceRuleUpdateRequest = Partial<WorkspaceRuleCreateRequest>;
 
