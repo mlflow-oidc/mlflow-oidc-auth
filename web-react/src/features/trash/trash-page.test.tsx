@@ -111,6 +111,20 @@ describe("TrashPage", () => {
     expect(screen.queryByText("Run 1")).toBeNull();
   });
 
+  it("shows a dash, not 1970, for a run without a start time", () => {
+    vi.spyOn(useDeletedRunsModule, "useDeletedRuns").mockReturnValue({
+      deletedRuns: [{ ...mockRuns[0], start_time: null, end_time: null }],
+      total: 1,
+      pagination: pagination(1),
+      isLoading: false,
+      error: null,
+      refresh: mockRefreshRuns,
+    } as unknown as ReturnType<typeof useDeletedRunsModule.useDeletedRuns>);
+    renderWithRouter("/trash/runs");
+    expect(screen.queryByText(/1970/)).toBeNull();
+    expect(screen.getAllByText("-")).toHaveLength(2);
+  });
+
   it("renders runs tab when navigated", () => {
     renderWithRouter("/trash/runs");
     expect(screen.getByText("Run 1")).toBeDefined();

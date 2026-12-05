@@ -246,7 +246,10 @@ export default function TrashPage() {
     {
       header: "Creation",
       render: (item) => {
-        const dateStr = new Date(item.creation ?? 0).toLocaleString();
+        const dateStr =
+          item.creation !== null
+            ? new Date(item.creation).toLocaleString()
+            : "-";
         return (
           <span className="truncate block" title={dateStr}>
             {dateStr}
