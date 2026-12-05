@@ -48,7 +48,9 @@ from mlflow_oidc_auth.utils.service_accounts import INTERNAL_SOURCE
 logger = get_logger()
 
 # The JSON 401 body: MLflow's error shape (``error_code`` and ``message``, which the MLflow client
-# reads) plus the ``detail`` key FastAPI errors carry, which earlier clients may read.
+# reads) plus the ``detail`` key FastAPI errors carry, which earlier clients may read. It is sent
+# without ``WWW-Authenticate: Basic`` on purpose: the plugin's own UI calls /api and /ajax-api from
+# the browser, which would answer that header on an expired session with its native login dialog.
 _AUTHENTICATION_REQUIRED = {**mlflow_error_body(UNAUTHENTICATED, "Authentication required"), "detail": "Authentication required"}
 _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 

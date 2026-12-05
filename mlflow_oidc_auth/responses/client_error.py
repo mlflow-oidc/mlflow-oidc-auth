@@ -1,22 +1,21 @@
 from flask import Response, jsonify, make_response
-from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE, PERMISSION_DENIED, UNAUTHENTICATED, ErrorCode
+from mlflow.protos.databricks_pb2 import INTERNAL_ERROR, INVALID_PARAMETER_VALUE, PERMISSION_DENIED, UNAUTHENTICATED, ErrorCode
 
 
 def make_auth_required_response() -> Response:
-    return _json_error(401, UNAUTHENTICATED, {"message": "Authentication required"})
+    return _json_error(401, UNAUTHENTICATED, None, "Authentication required")
 
 
 def make_forbidden_response(msg=None) -> Response:
-    return _json_error(403, PERMISSION_DENIED, {"message": "Permission denied"} if msg is None else msg)
+    return _json_error(403, PERMISSION_DENIED, msg, "Permission denied")
 
 
 def make_bad_request_response(msg=None) -> Response:
-    return _json_error(400, INVALID_PARAMETER_VALUE, {"message": "Bad request"} if msg is None else msg)
+    return _json_error(400, INVALID_PARAMETER_VALUE, msg, "Bad request")
 
 
 def make_basic_auth_response() -> Response:
-    response = make_response("You are not authenticated. Please see documentation for details" "https://github.com/mlflow-oidc/mlflow-oidc-auth")
-    response.status_code = 401
+    response = _json_error(401, UNAUTHENTICATED, None, "Authentication required. See https://github.com/mlflow-oidc/mlflow-oidc-auth")
     response.headers["WWW-Authenticate"] = 'Basic realm="mlflow"'
     return response
 
@@ -37,9 +36,44 @@ def mlflow_error_body(error_code: int, message: str) -> dict:
     return {"error_code": ErrorCode.Name(error_code), "message": message}
 
 
-def _json_error(status_code: int, error_code: int, msg) -> Response:
-    # A non-dict message is wrapped, so the body always carries error_code.
-    body = msg if isinstance(msg, dict) else {"message": str(msg)}
-    response = make_response(jsonify({"error_code": ErrorCode.Name(error_code), **body}))
+def fail_closed_body(message: str) -> dict:
+    """The body of a 500 sent in place of a response the plugin could not check.
+
+    MLflow's error shape with ``INTERNAL_ERROR``, plus FastAPI's ``detail`` key for clients that read it.
+
+    Parameters:
+        message: What failed; never the exception's text, which can carry resource names.
+
+    Returns:
+        ``{"error_code": "INTERNAL_ERROR", "message": message, "detail": message}``.
+    """
+    return {**mlflow_error_body(INTERNAL_ERROR, message), "detail": message}
+
+
+def _json_error(status_code: int, error_code: int, msg, default_message: str) -> Response:
+    """A JSON error response whose ``error_code`` always matches ``status_code``.
+
+    Parameters:
+        status_code: The HTTP status.
+        error_code: The ``databricks_pb2`` code for that status. It wins over one in ``msg``, so the
+            body never names a different status than the response.
+        msg: The caller's body: a dict merged over the default, a string used as the message, any
+            other value kept as ``details``, or None for the default alone.
+        default_message: The message when ``msg`` carries none.
+
+    Returns:
+        The Flask response.
+    """
+    if msg is None:
+        extra = {}
+    elif isinstance(msg, dict):
+        extra = msg
+    elif isinstance(msg, str):
+        extra = {"message": msg}
+    else:
+        extra = {"details": msg}
+    body = {**mlflow_error_body(error_code, default_message), **extra}
+    body["error_code"] = ErrorCode.Name(error_code)
+    response = make_response(jsonify(body))
     response.status_code = status_code
     return response

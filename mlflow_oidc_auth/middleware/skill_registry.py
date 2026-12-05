@@ -57,6 +57,7 @@ from starlette.routing import Match
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.middleware.registry_support import bridged_auth_context, buffer_body, can_create_in_request_workspace, rebuilt_response
+from mlflow_oidc_auth.responses.client_error import fail_closed_body
 from mlflow_oidc_auth.utils.skill_key import format_skill_key, parse_skill_key, validate_skill_identity
 
 logger = get_logger()
@@ -699,7 +700,7 @@ async def finalize_skill_response(path: str, username: str, request: Request, re
             filtered = await asyncio.to_thread(filtered_body)
         except Exception as e:
             logger.error("Failed to filter skill registry response: %s", type(e).__name__)
-            return JSONResponse(status_code=500, content={"detail": "Failed to filter response"})
+            return JSONResponse(status_code=500, content=fail_closed_body("Failed to filter response"))
         return rebuilt_response(response, filtered)
 
     if route.operation in (CREATE, REGISTER, BULK_REGISTER):

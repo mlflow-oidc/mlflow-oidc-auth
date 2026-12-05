@@ -57,6 +57,7 @@ from mlflow_oidc_auth.middleware.registry_support import bridged_auth_context as
 from mlflow_oidc_auth.middleware.registry_support import buffer_body as _buffer
 from mlflow_oidc_auth.middleware.registry_support import can_create_in_request_workspace
 from mlflow_oidc_auth.middleware.registry_support import rebuilt_response as _rebuilt
+from mlflow_oidc_auth.responses.client_error import fail_closed_body
 
 logger = get_logger()
 
@@ -420,7 +421,7 @@ async def finalize_mcp_response(path: str, username: str, request: Request, resp
                     filtered = _filter_search_body(username, body, "mcp_access_endpoints", "server_name", stamp=False)
         except Exception as e:
             logger.error("Failed to filter MCP server registry response: %s", type(e).__name__)
-            return JSONResponse(status_code=500, content={"detail": "Failed to filter response"})
+            return JSONResponse(status_code=500, content=fail_closed_body("Failed to filter response"))
         return _rebuilt(response, filtered)
 
     if route.action == READ_SERVER:

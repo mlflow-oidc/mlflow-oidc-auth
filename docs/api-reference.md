@@ -981,6 +981,21 @@ All API errors follow this format:
 }
 ```
 
+The plugin's refusals on MLflow's own routes use the same shape, so the MLflow client reports
+the real status rather than `INTERNAL_ERROR` (500):
+
+| Refusal | Body |
+|---------|------|
+| Unauthenticated call to `/api`, `/ajax-api` or a FastAPI-served MLflow route | `401`, `{"error_code": "UNAUTHENTICATED", "message": "Authentication required", "detail": "Authentication required"}` |
+| Permission check failed (Flask routes, AI Gateway, OTel, MCP server and skill registries) | `403`, `{"error_code": "PERMISSION_DENIED", "message": "Permission denied"}` (earlier releases answered the FastAPI-served routes with the plain text `Permission denied`) |
+| Ambiguous request (one field spelled two ways, or a `GET` with a body) | `400`, `{"error_code": "INVALID_PARAMETER_VALUE", "message": ...}` |
+| A response the plugin could not filter or authorize | `500`, `{"error_code": "INTERNAL_ERROR", "message": ..., "detail": ...}` |
+
+The `401` carries no `WWW-Authenticate: Basic` challenge on `/api` and `/ajax-api`, which the
+plugin's own UI calls: a browser would answer it with its native login dialog. Validation errors
+from the plugin's own endpoints (`/api/2.0/mlflow/permissions/...`, `/oidc/...`) keep FastAPI's
+`{"detail": ...}` body; the SCIM API answers with SCIM errors.
+
 Common HTTP status codes:
 
 | Status | Meaning |

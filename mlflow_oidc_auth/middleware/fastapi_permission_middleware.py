@@ -25,7 +25,7 @@ from starlette.routing import Match, Mount
 from mlflow_oidc_auth.bridge.user import clear_auth_context, set_auth_context
 from mlflow_oidc_auth.entities.auth_context import AUTH_CONTEXT_KEY, AuthContext
 from mlflow_oidc_auth.logger import get_logger
-from mlflow_oidc_auth.responses.client_error import mlflow_error_body
+from mlflow_oidc_auth.responses.client_error import fail_closed_body, mlflow_error_body
 from mlflow_oidc_auth.middleware.auth_aware_wsgi_middleware import AuthAwareWSGIMiddleware
 from mlflow_oidc_auth.middleware.mcp_server_registry import finalize_mcp_response, get_mcp_server_validator, is_mcp_server_path
 from mlflow_oidc_auth.middleware.skill_registry import (
@@ -340,7 +340,7 @@ async def _filtered_job_search_response(username: str, response: Response) -> Re
         filtered = _filter_job_search_response(username, body)
     except Exception:
         logger.error("Failed to filter job search response")
-        return JSONResponse(status_code=500, content={"detail": "Failed to filter response"})
+        return JSONResponse(status_code=500, content=fail_closed_body("Failed to filter response"))
     headers = {k: v for k, v in response.headers.items() if k.lower() != "content-length"}
     return Response(content=filtered, status_code=response.status_code, headers=headers, media_type=response.media_type)
 
@@ -394,7 +394,7 @@ async def _filtered_gateway_models_response(username: str, response: Response, a
         filtered = _filter_gateway_models_response(username, body)
     except Exception as e:
         logger.error("Failed to filter gateway model discovery response: %s", type(e).__name__)
-        return JSONResponse(status_code=500, content={"detail": "Failed to filter response"})
+        return JSONResponse(status_code=500, content=fail_closed_body("Failed to filter response"))
     finally:
         if token is not None:
             clear_auth_context(token)
@@ -544,7 +544,7 @@ def add_fastapi_permission_middleware(app: FastAPI) -> None:
                     refusal = await prepare_admin_skill_request(path, request, request.scope.get(AUTH_CONTEXT_KEY))
                 except Exception as e:
                     logger.error("Skill registry: could not prepare an admin registration: %s", type(e).__name__)
-                    return JSONResponse(status_code=500, content={"detail": "Failed to authorize the request"})
+                    return JSONResponse(status_code=500, content=fail_closed_body("Failed to authorize the request"))
                 if refusal is not None:
                     return refusal
             response = await call_next(request)

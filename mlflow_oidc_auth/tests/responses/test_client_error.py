@@ -37,7 +37,11 @@ class TestClientErrorResponses:
     def test_make_basic_auth_response(self, test_app):
         response = make_basic_auth_response()
         assert response.status_code == 401
-        assert response.data.decode() == ("You are not authenticated. Please see documentation for details" "https://github.com/mlflow-oidc/mlflow-oidc-auth")
+        # JSON with an MLflow error code, so the MLflow client reports a 401 rather than a 500.
+        assert response.get_json() == {
+            "error_code": "UNAUTHENTICATED",
+            "message": "Authentication required. See https://github.com/mlflow-oidc/mlflow-oidc-auth",
+        }
         assert response.headers["WWW-Authenticate"] == 'Basic realm="mlflow"'
 
 
@@ -55,7 +59,7 @@ class TestClientErrorResponseSecurity:
         # Verify response doesn't leak sensitive information
         response_data = response.get_json()
         assert "message" in response_data
-        assert len(response_data) == 2  # Only the expected message and its MLflow error code
+        assert set(response_data) == {"error_code", "message"}  # Only the expected message and its MLflow error code
 
         # Verify message is safe and doesn't contain sensitive data
         assert "Authentication required" in response_data["message"]
@@ -74,7 +78,7 @@ class TestClientErrorResponseSecurity:
         # Verify response doesn't leak sensitive information
         response_data = response.get_json()
         assert "message" in response_data
-        assert len(response_data) == 2  # Only the expected message and its MLflow error code
+        assert set(response_data) == {"error_code", "message"}  # Only the expected message and its MLflow error code
 
         # Verify message is safe and doesn't contain sensitive data
         assert "Permission denied" in response_data["message"]
@@ -125,7 +129,7 @@ class TestClientErrorResponseSecurity:
         """Test forbidden response with empty dictionary."""
         response = make_forbidden_response({})
         assert response.status_code == 403
-        assert response.get_json() == {"error_code": "PERMISSION_DENIED"}
+        assert response.get_json() == {"error_code": "PERMISSION_DENIED", "message": "Permission denied"}
 
 
 class TestClientErrorResponseConsistency:
@@ -173,8 +177,8 @@ class TestClientErrorResponseConsistency:
 
         assert "Authentication required" in auth_data["message"]
         assert "Permission denied" in forbidden_data["message"]
-        assert "not authenticated" in basic_text
-        assert "documentation" in basic_text
+        assert "Authentication required" in basic_text
+        assert "https://github.com/mlflow-oidc/mlflow-oidc-auth" in basic_text
 
 
 class TestClientErrorResponseSerialization:
@@ -244,8 +248,8 @@ class TestClientErrorResponseSerialization:
         assert auth_response.content_type == "application/json"
         assert forbidden_response.content_type == "application/json"
 
-        # Basic auth response should have text/html content type (Flask default for string)
-        assert basic_auth_response.content_type == "text/html; charset=utf-8"
+        # Basic auth response is JSON too, in MLflow's error shape
+        assert basic_auth_response.content_type == "application/json"
 
     def test_response_encoding(self, test_app):
         """Test that responses are properly encoded."""
@@ -281,12 +285,12 @@ class TestClientErrorResponseEdgeCases:
         # Test with list message
         response = make_forbidden_response(["item1", "item2"])
         assert response.status_code == 403
-        assert response.get_json() == {"error_code": "PERMISSION_DENIED", "message": "['item1', 'item2']"}
+        assert response.get_json() == {"error_code": "PERMISSION_DENIED", "message": "Permission denied", "details": ["item1", "item2"]}
 
         # Test with number message
         response = make_forbidden_response(42)
         assert response.status_code == 403
-        assert response.get_json() == {"error_code": "PERMISSION_DENIED", "message": "42"}
+        assert response.get_json() == {"error_code": "PERMISSION_DENIED", "message": "Permission denied", "details": 42}
 
     def test_response_immutability(self, test_app):
         """Test that responses are properly constructed and immutable."""
@@ -354,3 +358,29 @@ class TestMlflowClientReadsTheStatus:
         exc = RestException(body)
         assert exc.get_http_status_code() == status
         assert exc.message == f"{code}: refused"
+
+    @pytest.mark.parametrize(
+        ("make", "status", "code"),
+        [(make_forbidden_response, 403, "PERMISSION_DENIED"), (make_bad_request_response, 400, "INVALID_PARAMETER_VALUE")],
+    )
+    def test_the_status_decides_the_error_code(self, test_app, make, status, code):
+        """A caller's error_code cannot make the body name a different status than the response."""
+        from mlflow.exceptions import RestException
+
+        response = make({"error_code": "RESOURCE_DOES_NOT_EXIST", "message": "nope"})
+        assert response.get_json() == {"error_code": code, "message": "nope"}
+        assert RestException(response.get_json()).get_http_status_code() == status
+
+    def test_basic_auth_response_reports_401(self, test_app):
+        from mlflow.exceptions import RestException
+
+        assert RestException(make_basic_auth_response().get_json()).get_http_status_code() == 401
+
+    def test_fail_closed_body_reports_500_with_a_code(self):
+        from mlflow.exceptions import RestException
+
+        from mlflow_oidc_auth.responses.client_error import fail_closed_body
+
+        body = fail_closed_body("Failed to filter response")
+        assert body == {"error_code": "INTERNAL_ERROR", "message": "Failed to filter response", "detail": "Failed to filter response"}
+        assert RestException(body).get_http_status_code() == 500
