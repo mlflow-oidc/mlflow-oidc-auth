@@ -15,7 +15,7 @@ from mlflow_oidc_auth.validators.stuff import (
     validate_can_search_datasets,
     validate_gateway_proxy,
     validate_can_invoke_scorer,
-    validate_can_use_any_gateway_endpoint,
+    _may_use_any_gateway_endpoint,
 )
 
 # ---------------------------------------------------------------------------
@@ -168,8 +168,7 @@ class TestValidateGatewayProxy:
             patch("mlflow_oidc_auth.validators.stuff._may_use_any_gateway_endpoint", return_value=may_use_any) as mock_any,
         ):
             assert validate_gateway_proxy("alice") is may_use_any
-        # The target's endpoints are not in the tracking store, so granted names count too.
-        mock_any.assert_called_once_with("alice", include_granted_names=True)
+        mock_any.assert_called_once_with("alice")
 
 
 class TestNoDeploymentsTarget:
@@ -189,7 +188,14 @@ class TestNoDeploymentsTarget:
         If an MLflow release starts serving something here without a target, this fails and
         the shortcut in validate_gateway_proxy has to be revisited.
         """
+        import inspect
+
+        from mlflow.server import app as mlflow_app
         from mlflow.server.handlers import gateway_proxy_handler
+
+        # The route MLflow serves must still be the handler pinned here.
+        (rule,) = [rule for rule in mlflow_app.url_map.iter_rules() if str(rule) == "/ajax-api/2.0/mlflow/gateway-proxy"]
+        assert "return gateway_proxy_handler()" in inspect.getsource(mlflow_app.view_functions[rule.endpoint])
 
         for method, kwargs in (
             ("GET", {"query_string": {"gateway_path": "gateway/other/invocations"}}),
@@ -238,12 +244,10 @@ class TestNoDeploymentsTarget:
             assert validate_gateway_proxy("nobody") is False
 
 
-class TestValidateCanUseAnyGatewayEndpoint:
-    """The any-endpoint check counts every grant source, as a named endpoint does (issue #496).
+class TestMayUseAnyGatewayEndpoint:
+    """The gateway-proxy listing's check counts every grant source, as a named endpoint does (#496).
 
-    It gates the gateway discovery routes, over the tracking store's endpoints, and with a
-    deployments target set the gateway-proxy listing, which also counts granted names. Grants are
-    real rows in a SQLite auth store; the tracking store's endpoints are stubbed.
+    Grants are real rows in a SQLite auth store; the tracking store's endpoints are stubbed.
     """
 
     @pytest.fixture
@@ -257,7 +261,7 @@ class TestValidateCanUseAnyGatewayEndpoint:
     def _may_use_any(workspace="team-a") -> bool:
         scoped_grants._clear_cache()
         with scoped_grants.in_workspace(workspace):
-            return validate_can_use_any_gateway_endpoint(scoped_grants.ALICE)
+            return _may_use_any_gateway_endpoint(scoped_grants.ALICE)
 
     def test_no_grant_means_no(self, scoped_grants_store, endpoints) -> None:
         endpoints.append("chat")
@@ -276,14 +280,8 @@ class TestValidateCanUseAnyGatewayEndpoint:
             scoped_grants_store.create_group_gateway_endpoint_permission("team", "chat", "USE")
         assert self._may_use_any() is True
 
-    def test_a_grant_on_an_endpoint_that_does_not_exist_opens_no_discovery_route(self, scoped_grants_store, endpoints) -> None:
-        """A grant left behind by a deleted endpoint does not count for the discovery routes."""
-        with scoped_grants.in_workspace("team-a"):
-            scoped_grants_store.create_group_gateway_endpoint_permission("team", "old-chat", "USE")
-        assert self._may_use_any() is False
-
     @pytest.mark.parametrize("source", ["user", "group"])
-    def test_the_proxy_listing_counts_a_grant_on_an_endpoint_only_the_target_serves(self, scoped_grants_store, endpoints, monkeypatch, source) -> None:
+    def test_a_grant_on_an_endpoint_only_the_target_serves_counts(self, scoped_grants_store, endpoints, monkeypatch, source) -> None:
         """With a target set, the listing's endpoints are on that server, not in the tracking store."""
         monkeypatch.setenv("MLFLOW_DEPLOYMENTS_TARGET", "http://deployments:7000")
         with scoped_grants.in_workspace("team-a"):
@@ -291,20 +289,17 @@ class TestValidateCanUseAnyGatewayEndpoint:
                 scoped_grants_store.create_gateway_endpoint_permission("remote-chat", scoped_grants.ALICE, "USE")
             else:
                 scoped_grants_store.create_group_gateway_endpoint_permission("team", "remote-chat", "USE")
+        assert endpoints == []
+        assert self._may_use_any() is True
         scoped_grants._clear_cache()
         with scoped_grants.in_workspace("team-a"), Flask(__name__).test_request_context("/?gateway_path=api/2.0/endpoints", method="GET"):
             assert validate_gateway_proxy(scoped_grants.ALICE) is True
-        assert self._may_use_any() is False, "the discovery routes count existing endpoints only"
 
-    def test_granted_endpoints_are_tried_without_reading_the_tracking_store_for_the_listing(self, scoped_grants_store, monkeypatch) -> None:
-        from mlflow_oidc_auth.validators.stuff import _may_use_any_gateway_endpoint
-
+    def test_granted_endpoints_are_tried_without_reading_the_tracking_store(self, scoped_grants_store, monkeypatch) -> None:
         monkeypatch.setattr("mlflow_oidc_auth.validators.stuff._get_tracking_store", MagicMock(side_effect=AssertionError("read the tracking store")))
         with scoped_grants.in_workspace("team-a"):
             scoped_grants_store.create_gateway_endpoint_permission("remote-chat", scoped_grants.ALICE, "USE")
-        scoped_grants._clear_cache()
-        with scoped_grants.in_workspace("team-a"):
-            assert _may_use_any_gateway_endpoint(scoped_grants.ALICE, include_granted_names=True) is True
+        assert self._may_use_any() is True
 
     def test_probes_are_not_counted_as_default_permission_fallbacks(self, scoped_grants_store, endpoints, monkeypatch) -> None:
         """The caller named none of the probed endpoints, so the fallback counters stay put."""

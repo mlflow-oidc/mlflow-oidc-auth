@@ -68,7 +68,6 @@ from mlflow_oidc_auth.validators.stuff import (
     validate_gateway_proxy,
     validate_can_invoke_scorer,
     validate_can_create_gateway,
-    validate_can_use_any_gateway_endpoint,
 )
 
 from mlflow_oidc_auth.validators.gateway import (
@@ -196,7 +195,6 @@ __all__ = [
     "validate_can_create_gateway",
     "validate_gateway_proxy",
     "validate_can_invoke_scorer",
-    "validate_can_use_any_gateway_endpoint",
     "validate_can_read_gateway_endpoint",
     "validate_can_update_gateway_endpoint",
     "validate_can_create_gateway_endpoint",

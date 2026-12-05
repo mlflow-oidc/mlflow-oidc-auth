@@ -205,6 +205,7 @@ For non-admin users, search and list results are filtered to only include resour
 - `SearchModelVersions` — removes model versions whose parent model is unreadable
 - `SearchLoggedModels` — removes logged models whose parent experiment is unreadable
 - `ListGatewayEndpoints` — removes unreadable gateway endpoints
+- `GET gateway-proxy` (the deployments server's endpoint listing) — removes endpoints the caller cannot `USE`
 - `ListGatewaySecretInfos` — removes unreadable gateway secrets
 - `ListGatewayModelDefinitions` — removes unreadable model definitions
 - `ListWorkspaces` — removes workspaces the user has no READ permission for
@@ -403,22 +404,21 @@ be filtered is an error, never the full list. Administrators see every endpoint.
 
 Any other gateway route is refused to non-administrators.
 
-### Gateway discovery and the deployments proxy
+### The deployments proxy
 
-`gateway/supported-providers` and `gateway/supported-models` name no endpoint. They need `USE` on at
-least one existing gateway endpoint. The permission counted is the effective one, as on a named
-endpoint: user, group and pattern grants, the workspace permission and the default permission. A
-grant on an endpoint that no longer exists does not count. Until an administrator or someone else
-creates an endpoint the caller may use, these two routes refuse the caller.
+`gateway-proxy` (the MLflow deployments server proxy) forwards a `POST` to the endpoint named in
+`gateway_path` and needs `EDIT` on it. A `GET` can only be the endpoint listing, which names no
+endpoint. It needs `USE` on at least one endpoint. The permission counted is the effective one, as
+on a named endpoint: user, group and pattern grants, the workspace permission and the default
+permission. The candidates are the endpoint names the caller or one of the caller's groups holds a
+grant on (the deployments server's endpoints are not in the tracking store), then the tracking
+store's endpoints. The listing that comes back is narrowed to the endpoints the caller may `USE`;
+administrators see all of it.
 
-`gateway-proxy` (the MLflow deployments server proxy) checks the endpoint named in `gateway_path`:
-`USE` for a `GET` and `EDIT` for a `POST`. The `GET` listing, which names no endpoint, needs `USE`
-on any endpoint, as above. The deployments target's endpoints are not in the tracking store, so
-for this listing an endpoint name the caller or one of the caller's groups holds a grant on counts
-too. When `MLFLOW_DEPLOYMENTS_TARGET` is not set, MLflow answers every
-`gateway-proxy` request itself with an empty endpoint list and proxies nothing. A `GET` is then
-allowed to any authenticated user, so the MLflow runs page, which requests the listing, shows no
-permission error. A `POST` is still checked.
+When `MLFLOW_DEPLOYMENTS_TARGET` is not set, MLflow answers every `gateway-proxy` request itself
+with an empty endpoint list and proxies nothing. A `GET` is then allowed to any authenticated user,
+so the MLflow runs page, which requests the listing, shows no permission error. A `POST` is still
+checked.
 
 ## AI Gateway credentials
 
@@ -554,11 +554,12 @@ Gateway permissions are managed through:
 ### MLflow's gateway page for non-admins
 
 MLflow's own AI Gateway page (`/#/gateway` in the MLflow UI, not this plugin's admin UI) calls
-two configuration routes on load. Both are readable by any authenticated user; neither returns
-a secret value or a resource belonging to anyone else:
+the routes below on load and in its create forms. All are readable by any authenticated user;
+none returns a secret value or a resource belonging to anyone else:
 
 | Route | What MLflow returns | What a non-admin receives |
 |---|---|---|
+| `GET /ajax-api/3.0/mlflow/gateway/supported-providers`, `GET /ajax-api/3.0/mlflow/gateway/supported-models?provider=…` | MLflow's packaged provider and model catalogue, narrowed only by the server's provider allowlist. Reads no stored data and names no endpoint. | Unchanged. Needed to fill in the create-endpoint form, which anyone may submit; before #496 they needed `USE` on an existing endpoint, which refused the first endpoint's creator. |
 | `GET /ajax-api/3.0/mlflow/gateway/provider-config?provider=…` | A static catalogue for one provider: its auth modes and the *names* of the secret and config fields it needs. Built from LiteLLM metadata; reads no stored data. | Unchanged. Needed to render the create-secret form, and creating gateway resources is already open to authenticated users. |
 | `GET /ajax-api/3.0/mlflow/gateway/secrets/config` | Two server-wide flags: `secrets_available` and `using_default_passphrase`. No per-secret data. | `{"secrets_available": …}` only. `using_default_passphrase` says whether stored secrets are encrypted under MLflow's well-known default passphrase — operator information the page does not use — so it is removed, as is any field a future MLflow release adds. |
 

@@ -239,7 +239,6 @@ from mlflow_oidc_auth.validators import (
     validate_can_create_promptlab_run,
     validate_gateway_proxy,
     validate_can_invoke_scorer,
-    validate_can_use_any_gateway_endpoint,
     validate_can_read_gateway_endpoint,
     validate_can_update_gateway_endpoint,
     validate_can_create_gateway_endpoint,
@@ -320,10 +319,15 @@ def _deny_non_admin(_username: str) -> bool:
 def _allow_authenticated_gateway_config_read(_username: str) -> bool:
     """Allow any authenticated user to read MLflow's gateway configuration metadata (issue #366).
 
-    Bound only to GET on ``gateway/provider-config`` and ``gateway/secrets/config``.
-    Unauthenticated requests never reach a validator (the hook returns 401 first), so
-    returning True here means "authenticated", nothing more. Both routes are safe to
-    open:
+    Bound only to GET on ``gateway/supported-providers``, ``gateway/supported-models``,
+    ``gateway/provider-config`` and ``gateway/secrets/config``. Unauthenticated requests never
+    reach a validator (the hook returns 401 first), so returning True here means
+    "authenticated", nothing more. These routes are safe to open:
+
+    - ``supported-providers`` and ``supported-models`` list MLflow's packaged provider and
+      model catalogue, narrowed only by the server-wide provider allowlist. They read no
+      stored data and name no endpoint (issue #496). Non-admins need them to fill in the
+      create-endpoint form.
 
     - ``provider-config`` is a static catalogue built from LiteLLM's provider metadata:
       auth-mode names, descriptions, and the *names* of the secret and config fields a
@@ -627,16 +631,15 @@ BEFORE_REQUEST_VALIDATORS.update(
         # on a gateway endpoint — it never reads one (issue #288). MLflow registers this
         # route POST-only, so there is no GET entry to bind.
         (INVOKE_SCORER, "POST"): validate_can_invoke_scorer,
-        # Gateway discovery routes name no endpoint — MLflow's handlers read only ``provider``,
-        # never ``gateway_path`` — so the gate is USE on any endpoint, resolved through every
-        # grant source (issue #496). They no longer share validate_gateway_proxy, which would
-        # open them whenever no deployments target is set.
-        (GATEWAY_SUPPORTED_PROVIDERS, "GET"): validate_can_use_any_gateway_endpoint,
-        (GATEWAY_SUPPORTED_MODELS, "GET"): validate_can_use_any_gateway_endpoint,
-        # Gateway configuration reads are open to authenticated users (issue #366): the
-        # MLflow gateway page cannot render for anyone who gets a 403 here. Neither route
-        # returns a secret value or another tenant's resource; secrets/config is further
-        # reduced to an allowlist for non-admins in after_request.
+        # Gateway discovery and configuration reads are open to authenticated users (issues
+        # #366, #496): the MLflow gateway page and its create forms cannot render for anyone
+        # who gets a 403 here, and creating gateway resources is open to them. None of these
+        # routes returns a secret value or another tenant's resource; secrets/config is further
+        # reduced to an allowlist for non-admins in after_request. The discovery routes used to
+        # share validate_gateway_proxy and then needed USE on an existing endpoint, which
+        # refused the first endpoint's creator.
+        (GATEWAY_SUPPORTED_PROVIDERS, "GET"): _allow_authenticated_gateway_config_read,
+        (GATEWAY_SUPPORTED_MODELS, "GET"): _allow_authenticated_gateway_config_read,
         (GATEWAY_PROVIDER_CONFIG, "GET"): _allow_authenticated_gateway_config_read,
         (GATEWAY_SECRETS_CONFIG, "GET"): _allow_authenticated_gateway_config_read,
     }

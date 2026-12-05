@@ -1088,6 +1088,32 @@ def _redact_gateway_secrets_config(resp: Response) -> None:
     resp.set_data(json.dumps({"secrets_available": data.get("secrets_available") is True}))
 
 
+def _filter_gateway_proxy_listing(resp: Response) -> None:
+    """Narrow the deployments server's endpoint listing to the endpoints the caller may USE.
+
+    ``GET gateway-proxy`` returns what ``MLFLOW_DEPLOYMENTS_TARGET`` answers for
+    ``api/2.0/endpoints``: ``{"endpoints": [{"name": ..., ...}, ...]}`` for the whole server,
+    every tenant's endpoints included. Each endpoint is kept only if the caller may USE it, as the
+    permission on a named endpoint decides; other top-level keys pass through. A body whose
+    ``endpoints`` is not a list is replaced with an empty listing, and an entry without a string
+    ``name`` is dropped, so nothing unchecked reaches the caller. Admins receive it unchanged.
+    """
+    if get_fastapi_admin_status():
+        return
+    data = resp.get_json(silent=True)
+    endpoints = data.get("endpoints") if isinstance(data, dict) else None
+    if not isinstance(endpoints, list):
+        resp.set_data(json.dumps({"endpoints": []}))
+        return
+    ctx = _request_grant_context(get_fastapi_username())
+    visible = [
+        endpoint
+        for endpoint in endpoints
+        if isinstance(endpoint, dict) and isinstance(endpoint.get("name"), str) and resolve(ctx, GATEWAY_ENDPOINT, endpoint["name"]).permission.can_use
+    ]
+    resp.set_data(json.dumps({**data, "endpoints": visible}))
+
+
 def _filter_list_review_queues(resp: Response) -> None:
     """Narrow a ``ListReviewQueues`` response to the queues the caller may see.
 
@@ -1115,6 +1141,7 @@ def _filter_list_review_queues(resp: Response) -> None:
 
 
 GATEWAY_SECRETS_CONFIG_PATH = _get_ajax_path("/mlflow/gateway/secrets/config", version=3)
+GATEWAY_PROXY_PATH = _get_ajax_path("/mlflow/gateway-proxy")
 
 
 AFTER_REQUEST_PATH_HANDLERS = {
@@ -1177,6 +1204,8 @@ AFTER_REQUEST_HANDLERS = {
 }
 # Non-proto Flask route, so get_endpoints() above cannot map it; bound by exact path.
 AFTER_REQUEST_HANDLERS[(GATEWAY_SECRETS_CONFIG_PATH, "GET")] = _redact_gateway_secrets_config
+# Also a plain Flask route; MLflow registers it under /ajax-api only.
+AFTER_REQUEST_HANDLERS[(GATEWAY_PROXY_PATH, "GET")] = _filter_gateway_proxy_listing
 
 
 @catch_mlflow_exception
