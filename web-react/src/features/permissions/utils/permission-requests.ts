@@ -6,7 +6,10 @@
  * below names its contract path and passes its body to `apiRequest`, so a route or a body field
  * (e.g. a pattern's `priority`) that the server renames or retypes fails `tsc` here.
  *
- * Generated shape, not generated code: one block per (type, kind). Edit all blocks alike.
+
+ * A route cannot be built by one generic helper: `apiRequest` types its options per literal path,
+ * and a call through a generic path parameter is not assignable. One explicit call per route is
+ * what keeps each checked.
  */
 import { apiRequest } from "../../../core/services/typed-http";
 import type {
@@ -27,6 +30,17 @@ export interface PatternBody {
   regex: string;
   priority: number;
   permission: PermissionLevel;
+}
+
+/**
+ * A regex rule's id for the routes whose contract types `id` as an integer. (The user routes of
+ * experiment, model and prompt rules type it as a string, and take it as is.)
+ *
+ * @throws Error when the id is not an integer, rather than sending `NaN` to the server.
+ */
+export function toRuleId(id: string): number {
+  if (!/^\d+$/.test(id)) throw new Error(`Invalid regex rule id "${id}"`);
+  return Number(id);
 }
 
 interface GrantRoutes {
@@ -568,7 +582,7 @@ export const PATTERN_ROUTES: Record<
           "patch",
           "/api/2.0/mlflow/permissions/groups/{group_name}/experiment-patterns/{id}",
           {
-            path: { group_name: entity, id: Number(id) },
+            path: { group_name: entity, id: toRuleId(id) },
             body,
           },
         ),
@@ -577,7 +591,7 @@ export const PATTERN_ROUTES: Record<
           "delete",
           "/api/2.0/mlflow/permissions/groups/{group_name}/experiment-patterns/{id}",
           {
-            path: { group_name: entity, id: Number(id) },
+            path: { group_name: entity, id: toRuleId(id) },
           },
         ),
     },
@@ -626,7 +640,7 @@ export const PATTERN_ROUTES: Record<
           "patch",
           "/api/2.0/mlflow/permissions/groups/{group_name}/registered-models-patterns/{id}",
           {
-            path: { group_name: entity, id: Number(id) },
+            path: { group_name: entity, id: toRuleId(id) },
             body,
           },
         ),
@@ -635,7 +649,7 @@ export const PATTERN_ROUTES: Record<
           "delete",
           "/api/2.0/mlflow/permissions/groups/{group_name}/registered-models-patterns/{id}",
           {
-            path: { group_name: entity, id: Number(id) },
+            path: { group_name: entity, id: toRuleId(id) },
           },
         ),
     },
@@ -684,7 +698,7 @@ export const PATTERN_ROUTES: Record<
           "patch",
           "/api/2.0/mlflow/permissions/groups/{group_name}/prompts-patterns/{id}",
           {
-            path: { group_name: entity, id: Number(id) },
+            path: { group_name: entity, id: toRuleId(id) },
             body,
           },
         ),
@@ -693,7 +707,7 @@ export const PATTERN_ROUTES: Record<
           "delete",
           "/api/2.0/mlflow/permissions/groups/{group_name}/prompts-patterns/{id}",
           {
-            path: { group_name: entity, id: Number(id) },
+            path: { group_name: entity, id: toRuleId(id) },
           },
         ),
     },
@@ -714,7 +728,7 @@ export const PATTERN_ROUTES: Record<
           "patch",
           "/api/2.0/mlflow/permissions/users/{username}/gateways/endpoints-patterns/{id}",
           {
-            path: { username: entity, id: Number(id) },
+            path: { username: entity, id: toRuleId(id) },
             body,
           },
         ),
@@ -723,7 +737,7 @@ export const PATTERN_ROUTES: Record<
           "delete",
           "/api/2.0/mlflow/permissions/users/{username}/gateways/endpoints-patterns/{id}",
           {
-            path: { username: entity, id: Number(id) },
+            path: { username: entity, id: toRuleId(id) },
           },
         ),
     },
@@ -742,7 +756,7 @@ export const PATTERN_ROUTES: Record<
           "patch",
           "/api/2.0/mlflow/permissions/groups/{group_name}/gateways/endpoints-patterns/{id}",
           {
-            path: { group_name: entity, id: Number(id) },
+            path: { group_name: entity, id: toRuleId(id) },
             body,
           },
         ),
@@ -751,7 +765,7 @@ export const PATTERN_ROUTES: Record<
           "delete",
           "/api/2.0/mlflow/permissions/groups/{group_name}/gateways/endpoints-patterns/{id}",
           {
-            path: { group_name: entity, id: Number(id) },
+            path: { group_name: entity, id: toRuleId(id) },
           },
         ),
     },
@@ -772,7 +786,7 @@ export const PATTERN_ROUTES: Record<
           "patch",
           "/api/2.0/mlflow/permissions/users/{username}/gateways/secrets-patterns/{id}",
           {
-            path: { username: entity, id: Number(id) },
+            path: { username: entity, id: toRuleId(id) },
             body,
           },
         ),
@@ -781,7 +795,7 @@ export const PATTERN_ROUTES: Record<
           "delete",
           "/api/2.0/mlflow/permissions/users/{username}/gateways/secrets-patterns/{id}",
           {
-            path: { username: entity, id: Number(id) },
+            path: { username: entity, id: toRuleId(id) },
           },
         ),
     },
@@ -800,7 +814,7 @@ export const PATTERN_ROUTES: Record<
           "patch",
           "/api/2.0/mlflow/permissions/groups/{group_name}/gateways/secrets-patterns/{id}",
           {
-            path: { group_name: entity, id: Number(id) },
+            path: { group_name: entity, id: toRuleId(id) },
             body,
           },
         ),
@@ -809,7 +823,7 @@ export const PATTERN_ROUTES: Record<
           "delete",
           "/api/2.0/mlflow/permissions/groups/{group_name}/gateways/secrets-patterns/{id}",
           {
-            path: { group_name: entity, id: Number(id) },
+            path: { group_name: entity, id: toRuleId(id) },
           },
         ),
     },
@@ -830,7 +844,7 @@ export const PATTERN_ROUTES: Record<
           "patch",
           "/api/2.0/mlflow/permissions/users/{username}/gateways/model-definitions-patterns/{id}",
           {
-            path: { username: entity, id: Number(id) },
+            path: { username: entity, id: toRuleId(id) },
             body,
           },
         ),
@@ -839,7 +853,7 @@ export const PATTERN_ROUTES: Record<
           "delete",
           "/api/2.0/mlflow/permissions/users/{username}/gateways/model-definitions-patterns/{id}",
           {
-            path: { username: entity, id: Number(id) },
+            path: { username: entity, id: toRuleId(id) },
           },
         ),
     },
@@ -858,7 +872,7 @@ export const PATTERN_ROUTES: Record<
           "patch",
           "/api/2.0/mlflow/permissions/groups/{group_name}/gateways/model-definitions-patterns/{id}",
           {
-            path: { group_name: entity, id: Number(id) },
+            path: { group_name: entity, id: toRuleId(id) },
             body,
           },
         ),
@@ -867,7 +881,7 @@ export const PATTERN_ROUTES: Record<
           "delete",
           "/api/2.0/mlflow/permissions/groups/{group_name}/gateways/model-definitions-patterns/{id}",
           {
-            path: { group_name: entity, id: Number(id) },
+            path: { group_name: entity, id: toRuleId(id) },
           },
         ),
     },

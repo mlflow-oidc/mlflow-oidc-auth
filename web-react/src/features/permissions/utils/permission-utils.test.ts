@@ -127,6 +127,71 @@ describe("requestPermission", () => {
     },
   );
 
+  it("rejects an empty identifier before sending anything", async () => {
+    await expect(
+      requestPermission(
+        {
+          entityKind: "user",
+          entityName: "e",
+          type: "experiments",
+          identifier: "",
+        },
+        "delete",
+      ),
+    ).rejects.toThrow("identifier must not be empty");
+    await expect(
+      requestPermission(
+        {
+          entityKind: "user",
+          entityName: "e",
+          type: "experiments",
+          isPattern: true,
+          identifier: "",
+        },
+        "delete",
+      ),
+    ).rejects.toThrow("identifier must not be empty");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  // The contract types a regex rule's `id` as a string on the user routes of these three types
+  // and as an integer on every other route.
+  describe.each(Object.keys(PATTERN_SEGMENTS) as PermissionType[])(
+    "the id of a %s regex rule",
+    (type) => {
+      it.each(kinds)(
+        "is checked as the contract types it for a %s",
+        async (kind, seg) => {
+          const stringId =
+            kind === "user" &&
+            ["experiments", "models", "prompts"].includes(type);
+          const target = {
+            entityKind: kind,
+            entityName: "e",
+            type,
+            isPattern: true,
+            identifier: "7",
+          } as const;
+          await requestPermission(target, "delete");
+          expect(lastCall().url).toBe(
+            `${BASE}/${seg}/e/${PATTERN_SEGMENTS[type]}/7`,
+          );
+          const odd = { ...target, identifier: "a b" };
+          if (stringId) {
+            await requestPermission(odd, "delete");
+            expect(lastCall().url).toBe(
+              `${BASE}/${seg}/e/${PATTERN_SEGMENTS[type]}/a%20b`,
+            );
+          } else {
+            await expect(requestPermission(odd, "delete")).rejects.toThrow(
+              "Invalid regex rule id",
+            );
+          }
+        },
+      );
+    },
+  );
+
   it("encodes slashes in the entity and the resource", async () => {
     await requestPermission(
       {

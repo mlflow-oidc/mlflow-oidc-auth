@@ -60,6 +60,9 @@ export async function requestPermission(
   body?: GrantBody | PatternBody,
 ): Promise<unknown> {
   const { entityKind, entityName, type } = target;
+  if (target.identifier === "") {
+    throw new Error("A permission target's identifier must not be empty");
+  }
   if (target.isPattern) {
     // MCP servers and skills have user and group grants only; there is no pattern API.
     if (type === "mcp-servers" || type === "skills") {
