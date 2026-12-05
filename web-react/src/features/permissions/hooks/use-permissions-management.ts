@@ -1,7 +1,6 @@
 import { useState, useCallback } from "react";
-import { request } from "../../../core/services/api-utils";
 import { useToast } from "../../../shared/components/toast/use-toast";
-import { DYNAMIC_API_ENDPOINTS } from "../../../core/configs/api-endpoints";
+import { requestPermission } from "../utils/permission-utils";
 import type {
   EntityPermission,
   PermissionLevel,
@@ -40,101 +39,16 @@ export function usePermissionsManagement({
 
       setIsSaving(true);
       try {
-        let url = "";
-        if (resourceType === "experiments") {
-          url =
-            editingItem.kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_EXPERIMENT_PERMISSION(
-                  editingItem.name,
-                  resourceId,
-                )
-              : DYNAMIC_API_ENDPOINTS.USER_EXPERIMENT_PERMISSION(
-                  editingItem.name,
-                  resourceId,
-                );
-        } else if (resourceType === "models") {
-          url =
-            editingItem.kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_MODEL_PERMISSION(
-                  editingItem.name,
-                  resourceId,
-                )
-              : DYNAMIC_API_ENDPOINTS.USER_MODEL_PERMISSION(
-                  editingItem.name,
-                  resourceId,
-                );
-        } else if (resourceType === "prompts") {
-          url =
-            editingItem.kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_PROMPT_PERMISSION(
-                  editingItem.name,
-                  resourceId,
-                )
-              : DYNAMIC_API_ENDPOINTS.USER_PROMPT_PERMISSION(
-                  editingItem.name,
-                  resourceId,
-                );
-        } else if (resourceType === "ai-endpoints") {
-          url =
-            editingItem.kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_GATEWAY_ENDPOINT_PERMISSION(
-                  editingItem.name,
-                  resourceId,
-                )
-              : DYNAMIC_API_ENDPOINTS.USER_GATEWAY_ENDPOINT_PERMISSION(
-                  editingItem.name,
-                  resourceId,
-                );
-        } else if (resourceType === "ai-secrets") {
-          url =
-            editingItem.kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_GATEWAY_SECRET_PERMISSION(
-                  editingItem.name,
-                  resourceId,
-                )
-              : DYNAMIC_API_ENDPOINTS.USER_GATEWAY_SECRET_PERMISSION(
-                  editingItem.name,
-                  resourceId,
-                );
-        } else if (resourceType === "ai-models") {
-          url =
-            editingItem.kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_GATEWAY_MODEL_PERMISSION(
-                  editingItem.name,
-                  resourceId,
-                )
-              : DYNAMIC_API_ENDPOINTS.USER_GATEWAY_MODEL_PERMISSION(
-                  editingItem.name,
-                  resourceId,
-                );
-        } else if (resourceType === "mcp-servers") {
-          url =
-            editingItem.kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_MCP_SERVER_PERMISSION(
-                  editingItem.name,
-                  resourceId,
-                )
-              : DYNAMIC_API_ENDPOINTS.USER_MCP_SERVER_PERMISSION(
-                  editingItem.name,
-                  resourceId,
-                );
-        } else if (resourceType === "skills") {
-          url =
-            editingItem.kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_SKILL_PERMISSION(
-                  editingItem.name,
-                  resourceId,
-                )
-              : DYNAMIC_API_ENDPOINTS.USER_SKILL_PERMISSION(
-                  editingItem.name,
-                  resourceId,
-                );
-        }
-
-        await request(url, {
-          method: "PATCH",
-          body: JSON.stringify({ permission: newPermission }),
-        });
+        await requestPermission(
+          {
+            entityKind: editingItem.kind === "group" ? "group" : "user",
+            entityName: editingItem.name,
+            type: resourceType,
+            identifier: resourceId,
+          },
+          "patch",
+          { permission: newPermission },
+        );
 
         showToast(
           `Permission for ${editingItem.name} has been updated`,
@@ -155,100 +69,15 @@ export function usePermissionsManagement({
   const handleRemovePermission = useCallback(
     async (item: EntityPermission) => {
       try {
-        let url = "";
-        if (resourceType === "experiments") {
-          url =
-            item.kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_EXPERIMENT_PERMISSION(
-                  item.name,
-                  resourceId,
-                )
-              : DYNAMIC_API_ENDPOINTS.USER_EXPERIMENT_PERMISSION(
-                  item.name,
-                  resourceId,
-                );
-        } else if (resourceType === "models") {
-          url =
-            item.kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_MODEL_PERMISSION(
-                  item.name,
-                  resourceId,
-                )
-              : DYNAMIC_API_ENDPOINTS.USER_MODEL_PERMISSION(
-                  item.name,
-                  resourceId,
-                );
-        } else if (resourceType === "prompts") {
-          url =
-            item.kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_PROMPT_PERMISSION(
-                  item.name,
-                  resourceId,
-                )
-              : DYNAMIC_API_ENDPOINTS.USER_PROMPT_PERMISSION(
-                  item.name,
-                  resourceId,
-                );
-        } else if (resourceType === "ai-endpoints") {
-          url =
-            item.kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_GATEWAY_ENDPOINT_PERMISSION(
-                  item.name,
-                  resourceId,
-                )
-              : DYNAMIC_API_ENDPOINTS.USER_GATEWAY_ENDPOINT_PERMISSION(
-                  item.name,
-                  resourceId,
-                );
-        } else if (resourceType === "ai-secrets") {
-          url =
-            item.kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_GATEWAY_SECRET_PERMISSION(
-                  item.name,
-                  resourceId,
-                )
-              : DYNAMIC_API_ENDPOINTS.USER_GATEWAY_SECRET_PERMISSION(
-                  item.name,
-                  resourceId,
-                );
-        } else if (resourceType === "ai-models") {
-          url =
-            item.kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_GATEWAY_MODEL_PERMISSION(
-                  item.name,
-                  resourceId,
-                )
-              : DYNAMIC_API_ENDPOINTS.USER_GATEWAY_MODEL_PERMISSION(
-                  item.name,
-                  resourceId,
-                );
-        } else if (resourceType === "mcp-servers") {
-          url =
-            item.kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_MCP_SERVER_PERMISSION(
-                  item.name,
-                  resourceId,
-                )
-              : DYNAMIC_API_ENDPOINTS.USER_MCP_SERVER_PERMISSION(
-                  item.name,
-                  resourceId,
-                );
-        } else if (resourceType === "skills") {
-          url =
-            item.kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_SKILL_PERMISSION(
-                  item.name,
-                  resourceId,
-                )
-              : DYNAMIC_API_ENDPOINTS.USER_SKILL_PERMISSION(
-                  item.name,
-                  resourceId,
-                );
-        }
-
-        await request(url, {
-          method: "DELETE",
-        });
+        await requestPermission(
+          {
+            entityKind: item.kind === "group" ? "group" : "user",
+            entityName: item.name,
+            type: resourceType,
+            identifier: resourceId,
+          },
+          "delete",
+        );
 
         showToast(`Permission for ${item.name} has been removed`, "success");
         refresh();
@@ -272,83 +101,16 @@ export function usePermissionsManagement({
     ) => {
       setIsSaving(true);
       try {
-        let url = "";
-        if (resourceType === "experiments") {
-          url =
-            kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_EXPERIMENT_PERMISSION(
-                  name,
-                  resourceId,
-                )
-              : DYNAMIC_API_ENDPOINTS.USER_EXPERIMENT_PERMISSION(
-                  name,
-                  resourceId,
-                );
-        } else if (resourceType === "models") {
-          url =
-            kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_MODEL_PERMISSION(name, resourceId)
-              : DYNAMIC_API_ENDPOINTS.USER_MODEL_PERMISSION(name, resourceId);
-        } else if (resourceType === "prompts") {
-          url =
-            kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_PROMPT_PERMISSION(name, resourceId)
-              : DYNAMIC_API_ENDPOINTS.USER_PROMPT_PERMISSION(name, resourceId);
-        } else if (resourceType === "ai-endpoints") {
-          url =
-            kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_GATEWAY_ENDPOINT_PERMISSION(
-                  name,
-                  resourceId,
-                )
-              : DYNAMIC_API_ENDPOINTS.USER_GATEWAY_ENDPOINT_PERMISSION(
-                  name,
-                  resourceId,
-                );
-        } else if (resourceType === "ai-secrets") {
-          url =
-            kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_GATEWAY_SECRET_PERMISSION(
-                  name,
-                  resourceId,
-                )
-              : DYNAMIC_API_ENDPOINTS.USER_GATEWAY_SECRET_PERMISSION(
-                  name,
-                  resourceId,
-                );
-        } else if (resourceType === "ai-models") {
-          url =
-            kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_GATEWAY_MODEL_PERMISSION(
-                  name,
-                  resourceId,
-                )
-              : DYNAMIC_API_ENDPOINTS.USER_GATEWAY_MODEL_PERMISSION(
-                  name,
-                  resourceId,
-                );
-        } else if (resourceType === "mcp-servers") {
-          url =
-            kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_MCP_SERVER_PERMISSION(
-                  name,
-                  resourceId,
-                )
-              : DYNAMIC_API_ENDPOINTS.USER_MCP_SERVER_PERMISSION(
-                  name,
-                  resourceId,
-                );
-        } else if (resourceType === "skills") {
-          url =
-            kind === "group"
-              ? DYNAMIC_API_ENDPOINTS.GROUP_SKILL_PERMISSION(name, resourceId)
-              : DYNAMIC_API_ENDPOINTS.USER_SKILL_PERMISSION(name, resourceId);
-        }
-
-        await request(url, {
-          method: "POST",
-          body: JSON.stringify({ permission }),
-        });
+        await requestPermission(
+          {
+            entityKind: kind === "group" ? "group" : "user",
+            entityName: name,
+            type: resourceType,
+            identifier: resourceId,
+          },
+          "post",
+          { permission },
+        );
 
         showToast(`Permission for ${name} has been granted`, "success");
         refresh();
