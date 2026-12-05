@@ -57,12 +57,14 @@
         }
 
         // ── Menu anchors ────────────────────────────────────────────────
-        // Both live in MLflow's sidebar (<aside> ... <nav>), and only matches there count: page
-        // content links to mlflow.org/docs too. Settings is shown once a workspace is selected;
-        // before that, Docs is. Its URL depends on the mode (.../docs/latest/genai/ for GenAI,
-        // .../docs/latest/ml/ for model training), so only the docs prefix is matched.
+        // Both live in MLflow's sidebar, which MLflow (3.16 and later) renders as
+        // <aside> ... <nav><ul>...</ul><div><li><a>Docs</a></li><li><a>Settings</a></li></div></nav>.
+        // Only matches there count: page content links to mlflow.org/docs too. Settings is shown
+        // once a workspace is selected; before that, Docs is. Its URL depends on the mode
+        // (.../docs/latest/genai/ for GenAI, .../docs/latest/ml/ for model training), so any
+        // mlflow.org/docs/ address is matched.
         var SETTINGS_LINK = 'aside nav li > a[href^="#/settings"]';
-        var DOCS_LINK = 'aside nav li > a[href^="https://mlflow.org/docs/"]';
+        var DOCS_LINK = 'aside nav li > a[href*="mlflow.org/docs/"]';
 
         /** The menu anchor under root: Settings when shown, otherwise Docs. */
         function findMenuAnchor(root) {
@@ -87,8 +89,6 @@
         // ── Core ────────────────────────────────────────────────────────
 
         function injectMenu(username, settingsLink) {
-            var anchorLi = settingsLink.parentElement;
-            var container = anchorLi.parentElement;
             var anchors = [];
             var textSpans = [];
             var injectedLis = [];
@@ -129,56 +129,61 @@
             }
 
             function getPreferredAnchorLink() {
-                return findMenuAnchor(container);
+                return findMenuAnchor(document);
             }
 
+            /** Place the items right after the preferred anchor, moving them to its list if needed. */
             function reorderInjectedItems() {
                 if (isReordering) return;
                 var preferredAnchor = getPreferredAnchorLink();
-                if (!preferredAnchor || !preferredAnchor.parentElement || preferredAnchor.parentElement.parentElement !== container) return;
+                var anchorLi = preferredAnchor && preferredAnchor.parentElement;
+                if (!anchorLi || !anchorLi.parentElement) return;
 
                 isReordering = true;
-                var insertAfter = preferredAnchor.parentElement;
+                var container = anchorLi.parentElement;
+                var insertAfter = anchorLi;
                 injectedLis.forEach(function (li) {
                     // Elements only: a text node between items would otherwise never compare equal,
-                    // and every move would trigger the container observer into another one.
+                    // and every move would trigger the sidebar observer into another one.
                     if (insertAfter.nextElementSibling !== li) {
-                        container.insertBefore(li, insertAfter.nextSibling);
+                        container.insertBefore(li, insertAfter.nextElementSibling);
                     }
                     insertAfter = li;
                 });
                 isReordering = false;
             }
 
-            // Build items (insert before nextSibling so order stays correct)
+            // Build the items, then place them after the anchor.
             MENU_ITEMS[0].label = username;
-            var ref = anchorLi.nextSibling;
             MENU_ITEMS.forEach(function (item) {
-                container.insertBefore(
-                    createMenuItem(item.label, item.href, item.icon),
-                    ref
-                );
+                createMenuItem(item.label, item.href, item.icon);
             });
-
-            // Ensure order remains stable when sidebar entries change dynamically.
             reorderInjectedItems();
 
-            // Keep in sync with sidebar collapse / expand
-            new MutationObserver(function () {
+            /** Copy the preferred anchor's style and collapsed state onto the items. */
+            function syncStyle() {
                 var styleAnchor = getPreferredAnchorLink() || settingsLink;
                 var cls = styleAnchor.className;
                 var collapsed = !styleAnchor.textContent.trim();
-                anchors.forEach(function (a) { a.className = cls; });
+                anchors.forEach(function (a) { if (a.className !== cls) a.className = cls; });
                 textSpans.forEach(function (s) { s.style.display = collapsed ? "none" : ""; });
+            }
+
+            // Keep in sync with sidebar collapse / expand
+            new MutationObserver(function () {
+                syncStyle();
                 reorderInjectedItems();
             }).observe(settingsLink, {
                 attributes: true, attributeFilter: ["class"],
                 childList: true, characterData: true, subtree: true
             });
 
+            // The whole sidebar, so the items follow Settings when it appears in another list than Docs.
+            var sidebar = settingsLink.closest("nav") || settingsLink.parentElement.parentElement;
             new MutationObserver(function () {
                 reorderInjectedItems();
-            }).observe(container, { childList: true, subtree: true });
+                syncStyle();
+            }).observe(sidebar, { childList: true, subtree: true });
         }
 
         // ── Bootstrap ───────────────────────────────────────────────────
