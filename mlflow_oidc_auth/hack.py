@@ -41,6 +41,9 @@ def check_snippets() -> list[str]:
     """Log an error at start-up for each enabled snippet that is not installed.
 
     Without it a missing snippet is reported only when the UI is first loaded, on each worker.
+    Start-up is not refused: the snippets only improve the browser experience. The server still
+    rejects an expired session on every request whether ``reauth.html`` is injected or not; the
+    snippet only sends the page to the login flow instead of showing the failed call.
 
     Returns:
         The names of the missing snippets.

@@ -123,9 +123,10 @@ oidc-auth = "mlflow_oidc_auth.app:app"
 [tool.setuptools.package-data]
 mlflow_oidc_auth = [
   "db/migrations/alembic.ini",
-  # Every file under hack/: listing snippets one by one dropped redirect.html (#523), as it once
-  # dropped reauth.html (#255). scripts/ci/check_wheel_contents.py checks the built wheel.
-  "hack/**/*",
+  # Every snippet: listing them one by one dropped redirect.html (#523), as it once dropped
+  # reauth.html (#255). A glob that wide would also ship untracked junk (.DS_Store), so it stays
+  # *.html; scripts/ci/check_wheel_contents.py fails the build if a tracked file of another type is missed.
+  "hack/*.html",
   "ui/**/*",
 ]
 

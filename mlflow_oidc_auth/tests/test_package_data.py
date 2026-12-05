@@ -13,6 +13,7 @@ against an installed package.
 
 import ast
 import shutil
+import subprocess
 import importlib.util
 import tomllib
 import zipfile
@@ -28,8 +29,16 @@ _PACKAGE_DIR = Path(mlflow_oidc_auth.__file__).parent
 _PYPROJECT = _PACKAGE_DIR.parent / "pyproject.toml"
 _CHECKER = _PACKAGE_DIR.parent / "scripts" / "ci" / "check_wheel_contents.py"
 
-if not (_PYPROJECT.exists() and _CHECKER.exists() and shutil.which("git")):
-    pytest.skip("needs a git checkout: pyproject.toml and scripts/ are not installed", allow_module_level=True)
+
+def _in_git_work_tree() -> bool:
+    if not shutil.which("git"):
+        return False
+    result = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=_PACKAGE_DIR, capture_output=True, text=True)
+    return result.returncode == 0 and result.stdout.strip() == "true"
+
+
+if not (_PYPROJECT.exists() and _CHECKER.exists() and _in_git_work_tree()):
+    pytest.skip("needs a git checkout: pyproject.toml and scripts/ are not installed, or git cannot read the tree", allow_module_level=True)
 
 
 def _load_checker():
@@ -107,12 +116,13 @@ def test_checker_requires_the_ui_only_when_asked(tmp_path):
 
 def test_checker_ignores_untracked_files(tmp_path):
     """Untracked files such as .DS_Store are never shipped and must not be required."""
-    junk = _PACKAGE_DIR / "hack" / ".DS_Store_test_package_data"
-    junk.write_text("")
-    try:
-        assert "hack/.DS_Store_test_package_data" not in checker.required_data_files(_PACKAGE_DIR)
-    finally:
-        junk.unlink()
+    package_dir = tmp_path / "mlflow_oidc_auth"
+    (package_dir / "hack").mkdir(parents=True)
+    (package_dir / "hack" / "tracked.html").write_text("")
+    (package_dir / "hack" / ".DS_Store").write_text("")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "mlflow_oidc_auth/hack/tracked.html"], check=True)
+    assert checker.required_data_files(package_dir) == {"hack/tracked.html"}
 
 
 def test_only_the_top_level_tests_and_ui_are_excluded(monkeypatch):
