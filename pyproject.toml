@@ -123,8 +123,8 @@ oidc-auth = "mlflow_oidc_auth.app:app"
 [tool.setuptools.package-data]
 mlflow_oidc_auth = [
   "db/migrations/alembic.ini",
-  "hack/menu.html",
-  "hack/reauth.html",
+  # Every snippet hack.py may inject: listing them one by one dropped redirect.html (#523), as it once dropped reauth.html (#255).
+  "hack/*.html",
   "ui/**/*",
 ]
 
