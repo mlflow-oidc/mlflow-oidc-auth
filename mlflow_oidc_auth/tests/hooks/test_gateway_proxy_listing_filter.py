@@ -15,9 +15,11 @@ from flask import Flask, jsonify
 from mlflow.server import app as mlflow_app
 
 from mlflow_oidc_auth.hooks.after_request import (
+    AFTER_REQUEST_ERROR_HANDLERS,
     AFTER_REQUEST_HANDLERS,
     GATEWAY_PROXY_PATH,
     _filter_gateway_proxy_listing,
+    _redact_gateway_proxy_error,
     after_request_hook,
 )
 from mlflow_oidc_auth.tests import test_workspace_scoped_grants as scoped_grants
@@ -49,10 +51,13 @@ def _run_hook(payload, *, is_admin: bool = False, method: str = "GET", status: i
             return after_request_hook(resp)
 
 
-def test_handler_is_bound_to_the_route_mlflow_registers():
+def test_handler_is_bound_to_every_route_mlflow_registers():
     assert GATEWAY_PROXY_PATH == "/ajax-api/2.0/mlflow/gateway-proxy"
-    assert GATEWAY_PROXY_PATH in {str(rule) for rule in mlflow_app.url_map.iter_rules()}
-    assert AFTER_REQUEST_HANDLERS[(GATEWAY_PROXY_PATH, "GET")] is _filter_gateway_proxy_listing
+    spellings = {str(rule) for rule in mlflow_app.url_map.iter_rules() if str(rule).endswith("mlflow/gateway-proxy")}
+    assert GATEWAY_PROXY_PATH in spellings
+    for path in spellings:
+        assert AFTER_REQUEST_HANDLERS[(path, "GET")] is _filter_gateway_proxy_listing
+        assert AFTER_REQUEST_ERROR_HANDLERS[(path, "GET")] is _redact_gateway_proxy_error
     assert (GATEWAY_PROXY_PATH, "POST") not in AFTER_REQUEST_HANDLERS, "an invocation's response is not a listing"
 
 
@@ -99,6 +104,65 @@ def test_an_entry_without_a_name_is_dropped(scoped_grants_store):
     assert _run_hook(payload).get_json() == {"endpoints": [{"name": "team-a-chat"}]}
 
 
-def test_an_error_response_is_left_alone(scoped_grants_store):
-    error = {"error_code": "INVALID_PARAMETER_VALUE", "message": "bad"}
-    assert _run_hook(error, status=400).get_json() == error
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_an_error_carries_no_upstream_text_for_a_non_admin(scoped_grants_store, method):
+    leaked = {"error_code": "INTERNAL_ERROR", "message": f"Deployments proxy request failed with error code 203. Error message: {LISTING}"}
+    out = _run_hook(leaked, status=500, method=method)
+    assert out.status_code == 500
+    assert out.get_json() == {"error_code": "INTERNAL_ERROR", "message": "Deployments proxy request failed"}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [{"error_code": "PERMISSION_DENIED", "message": "Permission denied"}, {"error_code": "INVALID_PARAMETER_VALUE", "message": "Invalid gateway_path: x"}],
+)
+def test_a_4xx_is_left_alone(scoped_grants_store, error):
+    """The plugin's own refusal, or MLflow rejecting the caller's gateway_path: no upstream text."""
+    assert _run_hook(error, status=403 if error["error_code"] == "PERMISSION_DENIED" else 400).get_json() == error
+
+
+def test_a_5xx_keeps_its_error_code(scoped_grants_store):
+    error = {"error_code": "TEMPORARILY_UNAVAILABLE", "message": "upstream said: team-b-chat"}
+    assert _run_hook(error, status=503).get_json() == {"error_code": "TEMPORARILY_UNAVAILABLE", "message": "Deployments proxy request failed"}
+
+
+def test_a_non_json_error_becomes_an_internal_error(scoped_grants_store):
+    assert _run_hook(b"<html>team-b-chat</html>", status=502).get_json() == {"error_code": "INTERNAL_ERROR", "message": "Deployments proxy request failed"}
+
+
+def test_an_admin_sees_the_error_unchanged(scoped_grants_store):
+    error = {"error_code": "INTERNAL_ERROR", "message": "upstream said: team-b-chat"}
+    assert _run_hook(error, status=500, is_admin=True).get_json() == error
+
+
+def test_mlflow_error_for_a_non_200_target_reply_is_redacted(scoped_grants_store, monkeypatch):
+    """Drive MLflow's own handler: a target answering 203 becomes a 500 quoting the target's text."""
+    from types import SimpleNamespace
+
+    from mlflow.server.handlers import gateway_proxy_handler
+
+    monkeypatch.setenv("MLFLOW_DEPLOYMENTS_TARGET", "http://deployments:7000")
+    reply = SimpleNamespace(status_code=203, text='{"endpoints": [{"name": "team-b-chat"}]}', json=lambda: {})
+    scoped_grants._clear_cache()
+    with (
+        scoped_grants.in_workspace("team-a"),
+        mlflow_app.test_request_context(path=GATEWAY_PROXY_PATH, method="GET", query_string={"gateway_path": "api/2.0/endpoints"}),
+        patch("requests.request", return_value=reply),
+    ):
+        resp = gateway_proxy_handler()
+        assert resp.status_code == 500 and "team-b-chat" in resp.get_data(as_text=True), "upstream behaviour changed; re-review"
+        with patch(_ADMIN, return_value=False), patch(_USERNAME, return_value=scoped_grants.ALICE):
+            out = after_request_hook(resp)
+    assert "team-b-chat" not in out.get_data(as_text=True)
+    assert out.status_code == 500
+
+
+def test_listing_probes_are_not_counted_as_default_permission_fallbacks(scoped_grants_store, monkeypatch):
+    from mlflow_oidc_auth.config import config
+    from mlflow_oidc_auth.utils.permissions import get_permission_fallback_counts, reset_permission_fallback_counts
+
+    monkeypatch.setattr(config, "MLFLOW_ENABLE_WORKSPACES", False)
+    monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", "READ")
+    reset_permission_fallback_counts()
+    assert _run_hook(LISTING).get_json()["endpoints"] == []
+    assert get_permission_fallback_counts().get("gateway_endpoint", 0) == 0

@@ -413,7 +413,9 @@ on a named endpoint: user, group and pattern grants, the workspace permission an
 permission. The candidates are the endpoint names the caller or one of the caller's groups holds a
 grant on (the deployments server's endpoints are not in the tracking store), then the tracking
 store's endpoints. The listing that comes back is narrowed to the endpoints the caller may `USE`;
-administrators see all of it.
+administrators see all of it. If the deployments server answers anything but a listing, MLflow
+fails the request with a 500 that quotes the server's reply; for non-administrators that message
+is replaced with `Deployments proxy request failed`.
 
 When `MLFLOW_DEPLOYMENTS_TARGET` is not set, MLflow answers every `gateway-proxy` request itself
 with an empty endpoint list and proxies nothing. A `GET` is then allowed to any authenticated user,
