@@ -406,14 +406,16 @@ Any other gateway route is refused to non-administrators.
 ### Gateway discovery and the deployments proxy
 
 `gateway/supported-providers` and `gateway/supported-models` name no endpoint. They need `USE` on at
-least one gateway endpoint. The permission counted is the effective one, as on a named endpoint:
-user, group and pattern grants, the workspace permission and the default permission. It is
-checked against every endpoint in the tracking store and every endpoint name the caller or one of
-the caller's groups holds a grant on.
+least one existing gateway endpoint. The permission counted is the effective one, as on a named
+endpoint: user, group and pattern grants, the workspace permission and the default permission. A
+grant on an endpoint that no longer exists does not count. Until an administrator or someone else
+creates an endpoint the caller may use, these two routes refuse the caller.
 
 `gateway-proxy` (the MLflow deployments server proxy) checks the endpoint named in `gateway_path`:
 `USE` for a `GET` and `EDIT` for a `POST`. The `GET` listing, which names no endpoint, needs `USE`
-on any endpoint, as above. When `MLFLOW_DEPLOYMENTS_TARGET` is not set, MLflow answers every
+on any endpoint, as above. The deployments target's endpoints are not in the tracking store, so
+for this listing an endpoint name the caller or one of the caller's groups holds a grant on counts
+too. When `MLFLOW_DEPLOYMENTS_TARGET` is not set, MLflow answers every
 `gateway-proxy` request itself with an empty endpoint list and proxies nothing. A `GET` is then
 allowed to any authenticated user, so the MLflow runs page, which requests the listing, shows no
 permission error. A `POST` is still checked.

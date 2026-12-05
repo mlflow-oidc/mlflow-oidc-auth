@@ -870,7 +870,15 @@ def _in_request_workspace(resource_id: str, resource_workspace: str | None, requ
     return permissions._experiment_in_request_workspace(resource_id)
 
 
-def resolve(ctx: GrantContext, resource_type: str, resource_id: str, *, name: str | None = None, resource_workspace: str | None = None) -> PermissionResult:
+def resolve(
+    ctx: GrantContext,
+    resource_type: str,
+    resource_id: str,
+    *,
+    name: str | None = None,
+    resource_workspace: str | None = None,
+    record_fallback: bool = True,
+) -> PermissionResult:
     """The user's effective permission on one resource, resolved in memory against ``ctx``.
 
     ``PERMISSION_SOURCE_ORDER`` first match (user, group, regex, group-regex by default), the
@@ -889,6 +897,10 @@ def resolve(ctx: GrantContext, resource_type: str, resource_id: str, *, name: st
             patterns scoped to it and its workspace permission as the fallback — never with the
             request workspace's patterns or permission. Omitted, the workspace fallback asks
             MLflow whether the experiment is in the request's workspace.
+        record_fallback: Whether a decision made by ``DEFAULT_MLFLOW_PERMISSION`` is counted
+            (``record_permission_fallback``). False for a probe over many resources the caller did
+            not name, such as "may the caller use any gateway endpoint", which would otherwise count
+            and warn once per resource on every such request.
 
     Returns:
         The decision and the source it came from.
@@ -918,7 +930,7 @@ def resolve(ctx: GrantContext, resource_type: str, resource_id: str, *, name: st
     # Recorded after the workspace fallback, which may already have replaced it with a real
     # decision. A scorer's fallback is not final: effective_scorer_permission hands it to the
     # experiment, whose own resolution records a fallback if the default does decide.
-    if result.kind == "fallback" and resource_type != SCORER:
+    if record_fallback and result.kind == "fallback" and resource_type != SCORER:
         from mlflow_oidc_auth.utils.permissions import record_permission_fallback
 
         record_permission_fallback(resource_type, str(resource_id), ctx.username, result.permission)

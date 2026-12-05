@@ -119,31 +119,54 @@ def _endpoint_from_gateway_path(gateway_path) -> str | None:
     return match.group(1) if match else None
 
 
-def validate_can_use_any_gateway_endpoint(username: str) -> bool:
-    """Allow a caller who may USE at least one gateway endpoint.
-
-    Gates the gateway discovery routes (supported providers and models) and the gateway-proxy
-    listing when a deployments target is set. None of them names an endpoint: the discovery
-    handlers read only ``provider`` and never ``gateway_path``, so there is no named endpoint
-    to authorize instead.
+def _may_use_any_gateway_endpoint(username: str, *, include_granted_names: bool) -> bool:
+    """Whether the caller may USE at least one gateway endpoint (issue #496).
 
     The permission counted is the effective one, as on a named endpoint: user, group, regex and
-    group-regex grants, the workspace fallback and the default permission (issue #496). The
-    candidates are the endpoints in the tracking store and every endpoint name the user or one
-    of the user's groups holds a grant on, which covers endpoints served by a deployments target.
+    group-regex grants, the workspace permission and the default permission. The candidates are
+    the endpoints in the tracking store, those the caller holds a grant on first. Probes are not
+    counted as default-permission fallbacks: the caller named none of these endpoints.
 
     Parameters:
         username: The caller.
+        include_granted_names: Also count endpoint names the caller or one of the caller's groups
+            holds a grant on that are not in the tracking store. Only for the gateway-proxy listing
+            with a deployments target set, whose endpoints live on that server; a grant left behind
+            by a deleted endpoint then counts too.
 
     Returns:
-        True when the caller may USE one of the candidate endpoints.
+        True when one of the candidates allows USE.
     """
     from mlflow_oidc_auth.utils.grant_context import GATEWAY_ENDPOINT, load_grant_context, resolve
 
     ctx = load_grant_context(username, bulk=True)
     direct = ctx.direct(GATEWAY_ENDPOINT)
-    candidates = dict.fromkeys([*direct.user, *direct.group, *(endpoint.name for endpoint in _get_tracking_store().list_gateway_endpoints())])
-    return any(resolve(ctx, GATEWAY_ENDPOINT, str(name)).permission.can_use for name in candidates)
+    granted = dict.fromkeys(str(name) for name in (*direct.user, *direct.group))
+
+    def can_use(name: str) -> bool:
+        return resolve(ctx, GATEWAY_ENDPOINT, name, record_fallback=False).permission.can_use
+
+    # Granted names are resolved in memory, so they are tried before the tracking store is read.
+    if include_granted_names and any(can_use(name) for name in granted):
+        return True
+    existing = dict.fromkeys(str(endpoint.name) for endpoint in _get_tracking_store().list_gateway_endpoints())
+    return any(can_use(name) for name in sorted(existing, key=lambda name: name not in granted))
+
+
+def validate_can_use_any_gateway_endpoint(username: str) -> bool:
+    """Allow a caller who may USE at least one of the tracking store's gateway endpoints.
+
+    Gates the gateway discovery routes (supported providers and models). They name no endpoint:
+    MLflow's handlers read only ``provider``, never ``gateway_path``, so there is no named
+    endpoint to authorize instead. See :func:`_may_use_any_gateway_endpoint`.
+
+    Parameters:
+        username: The caller.
+
+    Returns:
+        True when the caller may USE an existing gateway endpoint.
+    """
+    return _may_use_any_gateway_endpoint(username, include_granted_names=False)
 
 
 def validate_gateway_proxy(username: str) -> bool:
@@ -213,7 +236,8 @@ def validate_gateway_proxy(username: str) -> bool:
         if gateway_name:
             allowed = check(str(gateway_name), username)
         else:
-            allowed = validate_can_use_any_gateway_endpoint(username)
+            # The target's endpoints are not in the tracking store, so granted names count too.
+            allowed = _may_use_any_gateway_endpoint(username, include_granted_names=True)
     elif gateway_name:
         # POST -> UPDATE required
         allowed = check(str(gateway_name), username)
