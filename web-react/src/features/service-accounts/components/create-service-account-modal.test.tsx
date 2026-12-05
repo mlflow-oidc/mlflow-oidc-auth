@@ -147,7 +147,9 @@ describe("CreateServiceAccountModal", () => {
 
     await waitFor(() => expect(failing).toHaveBeenCalled());
     expect(onClose).not.toHaveBeenCalled();
-    expect(screen.getByLabelText(/Service Account Name/i)).toHaveValue("ci-bot");
+    expect(screen.getByLabelText(/Service Account Name/i)).toHaveValue(
+      "ci-bot",
+    );
   });
 
   it("allows manual display name change", () => {

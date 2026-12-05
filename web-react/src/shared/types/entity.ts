@@ -19,6 +19,8 @@ export type GroupDetails = {
   group_name: string;
   external_id: string | null;
   member_count: number;
+  /** The group, or any membership of it, is owned by a source other than manual. */
+  directory_managed?: boolean;
 };
 
 export type PermissionLevel =

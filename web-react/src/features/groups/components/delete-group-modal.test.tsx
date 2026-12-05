@@ -31,12 +31,12 @@ describe("DeleteGroupModal", () => {
 
   it("shows that a directory manages the group", () => {
     renderModal(vi.fn(), true);
-    expect(screen.getByText("Managed by SCIM")).toBeInTheDocument();
+    expect(screen.getByText(/directory-managed/)).toBeInTheDocument();
   });
 
-  it("does not claim SCIM management for a manual group", () => {
+  it("does not claim directory management for a manual group", () => {
     renderModal();
-    expect(screen.queryByText("Managed by SCIM")).not.toBeInTheDocument();
+    expect(screen.queryByText(/directory-managed/)).not.toBeInTheDocument();
   });
 
   it("deletes without the override by default", async () => {

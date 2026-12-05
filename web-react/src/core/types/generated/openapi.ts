@@ -4406,6 +4406,12 @@ export interface components {
          */
         GroupDetail: {
             /**
+             * Directory Managed
+             * @description The group, or any of its memberships, is owned by a source other than manual (SCIM or a login)
+             * @default false
+             */
+            directory_managed: boolean;
+            /**
              * External Id
              * @description Directory id, when provisioned
              */

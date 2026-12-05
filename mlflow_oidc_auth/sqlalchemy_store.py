@@ -2084,10 +2084,12 @@ class SqlAlchemyStore:
         return self.group_repo.delete_directory_group(group_name, **kwargs)
 
     def list_group_details(self) -> List[dict]:
-        """Every group with its external id and member count, in two column-only statements.
+        """Every group with its external id, member count and whether a directory owns any of it.
 
-        Groups carry no ``managed_by`` of their own — ownership is recorded per membership on
-        ``user_groups`` — so none is reported here.
+        Three column-only statements, none per row. ``directory_managed`` is true when the group's
+        own ``managed_by``, or that of any of its memberships, is not ``manual``: exactly what the
+        ownership guard looks at, so it says whether deleting the group needs ``admin_override``
+        under ``enforce``.
         """
         from sqlalchemy import func
 
@@ -2095,8 +2097,17 @@ class SqlAlchemyStore:
 
         with self.ManagedSessionMaker() as session:
             counts = dict(session.query(SqlUserGroup.group_id, func.count(SqlUserGroup.id)).group_by(SqlUserGroup.group_id).all())
-            rows = session.query(SqlGroup.id, SqlGroup.group_name, SqlGroup.external_id).order_by(SqlGroup.group_name).all()
-            return [{"group_name": r.group_name, "external_id": r.external_id, "member_count": int(counts.get(r.id, 0))} for r in rows]
+            foreign_members = {gid for (gid,) in session.query(SqlUserGroup.group_id).filter(SqlUserGroup.managed_by != "manual").distinct().all()}
+            rows = session.query(SqlGroup.id, SqlGroup.group_name, SqlGroup.external_id, SqlGroup.managed_by).order_by(SqlGroup.group_name).all()
+            return [
+                {
+                    "group_name": r.group_name,
+                    "external_id": r.external_id,
+                    "member_count": int(counts.get(r.id, 0)),
+                    "directory_managed": r.managed_by != "manual" or r.id in foreign_members,
+                }
+                for r in rows
+            ]
 
 
 # ---------------------------------------------------------------------------

@@ -211,7 +211,7 @@ function AdminGroupsView() {
             refresh();
           }}
           groupName={deletingGroup.group_name}
-          directoryManaged={deletingGroup.external_id !== null}
+          directoryManaged={deletingGroup.directory_managed === true}
         />
       )}
 

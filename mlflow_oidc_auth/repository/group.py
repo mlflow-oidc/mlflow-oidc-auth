@@ -103,11 +103,11 @@ def audit_membership_conflicts(
     Called only once the write has committed (or, for a refused targeted write, once nothing was
     written): the record must not claim a removal a rollback undid.
     """
-    from mlflow_oidc_auth.audit import emit_audit_event
+    from mlflow_oidc_auth.audit import emit_audit_event_after_commit
 
     for conflict in outcome.conflicts:
         decision = conflict.decision
-        emit_audit_event(
+        emit_audit_event_after_commit(
             "user.ownership_conflict",
             actor=actor or written_by or MANUAL,
             resource_type="user",
@@ -185,9 +185,9 @@ class GroupWriteRefused(MlflowException):
 
 def audit_group_conflict(group_name: str, decision: OwnershipDecision, written_by: Optional[str], *, actor: Optional[str], operation: str) -> None:
     """Record a write to a group owned by another source as ``group.ownership_conflict``."""
-    from mlflow_oidc_auth.audit import emit_audit_event
+    from mlflow_oidc_auth.audit import emit_audit_event_after_commit
 
-    emit_audit_event(
+    emit_audit_event_after_commit(
         "group.ownership_conflict",
         actor=actor or written_by or MANUAL,
         resource_type="group",

@@ -161,3 +161,24 @@ def emit_audit_event_after_commit(
             ),
             exc_info=True,
         )
+
+
+MAX_AUDITED_MEMBERS = 100
+"""How many usernames a group-delete audit record lists before it is truncated."""
+
+
+def members_removed_detail(usernames: list) -> Dict[str, Any]:
+    """The ``members_removed`` fields of a group-delete audit record, capped.
+
+    Parameters:
+        usernames: Every username the delete removed from the group.
+
+    Returns:
+        ``members_removed`` (at most :data:`MAX_AUDITED_MEMBERS` names), ``members_removed_count``
+        (the real total) and ``members_truncated`` (true when names were left out).
+    """
+    return {
+        "members_removed": list(usernames[:MAX_AUDITED_MEMBERS]),
+        "members_removed_count": len(usernames),
+        "members_truncated": len(usernames) > MAX_AUDITED_MEMBERS,
+    }

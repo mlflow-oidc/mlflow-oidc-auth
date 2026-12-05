@@ -44,7 +44,7 @@ from mlflow.protos.databricks_pb2 import (
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from mlflow_oidc_auth.audit import emit_audit_event, emit_audit_event_after_commit
+from mlflow_oidc_auth.audit import emit_audit_event, emit_audit_event_after_commit, members_removed_detail
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.dependencies import ScimRateLimiter, check_admin_permission, require_scim_token
 from mlflow_oidc_auth.logger import get_logger
@@ -1283,7 +1283,7 @@ async def scim_delete_group(group_id: str, request: Request) -> Response:
         actor=_actor(request),
         resource_type="group",
         resource_id=name,
-        detail={"source": SCIM_SOURCE, "members_removed": [username for username, _ in removed], "grants_removed": grants},
+        detail={"source": SCIM_SOURCE, **members_removed_detail([username for username, _ in removed]), "grants_removed": grants},
     )
     return Response(status_code=204)
 

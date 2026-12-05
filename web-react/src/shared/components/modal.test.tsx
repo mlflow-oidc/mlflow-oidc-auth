@@ -60,7 +60,9 @@ describe("Modal", () => {
       </Modal>,
     );
 
-    const inner = screen.getByText("Inner content").closest("dialog") as HTMLElement;
+    const inner = screen
+      .getByText("Inner content")
+      .closest("dialog") as HTMLElement;
     fireEvent(inner, new Event("cancel", { cancelable: true }));
 
     expect(closeInner).toHaveBeenCalledTimes(1);

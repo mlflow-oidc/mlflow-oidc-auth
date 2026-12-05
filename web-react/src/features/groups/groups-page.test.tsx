@@ -376,6 +376,7 @@ describe("GroupsPage", () => {
       group_name: "platform",
       external_id: "okta-123",
       member_count: 7,
+      directory_managed: true,
     };
 
     it("does not call the legacy string-list hook", () => {
@@ -495,6 +496,21 @@ describe("GroupsPage", () => {
         error: null,
         refresh: vi.fn(),
         groups: [scimGroup],
+      });
+      renderPage();
+      fireEvent.click(screen.getByRole("button", { name: "Delete group" }));
+      expect(screen.getByTestId("delete-group-modal")).toHaveAttribute(
+        "data-managed",
+        "true",
+      );
+    });
+
+    it("uses the server's ownership signal, not the external id", () => {
+      mockGroupDetails.mockReturnValue({
+        isLoading: false,
+        error: null,
+        refresh: vi.fn(),
+        groups: [{ ...manualGroup, directory_managed: true }],
       });
       renderPage();
       fireEvent.click(screen.getByRole("button", { name: "Delete group" }));

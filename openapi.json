@@ -946,6 +946,12 @@
       "GroupDetail": {
         "description": "A group with its external id and member count (``GET /permissions/groups/details``).",
         "properties": {
+          "directory_managed": {
+            "default": false,
+            "description": "The group, or any of its memberships, is owned by a source other than manual (SCIM or a login)",
+            "title": "Directory Managed",
+            "type": "boolean"
+          },
           "external_id": {
             "anyOf": [
               {
@@ -972,7 +978,8 @@
         "required": [
           "group_name",
           "external_id",
-          "member_count"
+          "member_count",
+          "directory_managed"
         ],
         "title": "GroupDetail",
         "type": "object"

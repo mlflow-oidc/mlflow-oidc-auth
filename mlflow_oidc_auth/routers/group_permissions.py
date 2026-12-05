@@ -14,7 +14,7 @@ from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import RESOURCE_DOES_NOT_EXIST
 from mlflow.server.handlers import _get_tracking_store
 
-from mlflow_oidc_auth.audit import emit_audit_event, emit_audit_event_after_commit
+from mlflow_oidc_auth.audit import emit_audit_event, emit_audit_event_after_commit, members_removed_detail
 from mlflow_oidc_auth.dependencies import (
     check_admin_permission,
     check_experiment_manage_permission,
@@ -371,7 +371,7 @@ async def delete_group(
             detail={
                 "source": MANUAL,
                 "admin_override": override,
-                "members_removed": [username for username, _ in removed],
+                **members_removed_detail([username for username, _ in removed]),
                 "grants_removed": grants,
             },
         )
@@ -402,7 +402,7 @@ async def list_group_details(admin_username: str = Depends(check_admin_permissio
             ``utils/pagination.py``). The total is returned in ``X-Total-Count``.
 
     Returns:
-        JSONResponse: ``[{"group_name", "external_id", "member_count"}]``, ordered by name.
+        JSONResponse: ``[{"group_name", "external_id", "member_count", "directory_managed"}]``, ordered by name.
 
     Raises:
         HTTPException: 500 when the groups cannot be read.

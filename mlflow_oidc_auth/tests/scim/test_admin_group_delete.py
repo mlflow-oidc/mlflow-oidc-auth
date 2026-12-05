@@ -60,6 +60,7 @@ def test_admin_deletes_group_memberships_and_grants(client, admin, members, boun
     [event] = [e for e in audit_events if e["event"] == "group.delete"]
     assert event["actor"] == "root-admin@example.com"
     assert event["detail"]["members_removed"] == [ALICE, BOB]
+    assert event["detail"]["members_removed_count"] == 2
     assert event["detail"]["grants_removed"] == {"experiment_group_permissions": 1, "experiment_group_regex_permissions": 1}
     assert event["detail"]["admin_override"] is False
 
@@ -190,6 +191,46 @@ def test_a_failing_audit_emitter_does_not_turn_a_committed_delete_into_a_500(cli
     assert '"event": "group.delete"' in record.getMessage()
     assert '"resource_id": "eng"' in record.getMessage()
     assert ALICE in record.getMessage()
+
+
+def test_report_mode_delete_with_conflicts_survives_a_failing_audit_sink(client, admin, bound_store, monkeypatch, caplog):
+    _seed(bound_store)
+    bound_store.create_user("carol@example.com", "Carol")
+    bound_store.add_user_to_group("carol@example.com", "eng", written_by="scim")
+    monkeypatch.setattr("mlflow_oidc_auth.audit.emit_audit_event", _broken)
+
+    with caplog.at_level("ERROR"):
+        response = client.delete(f"{GROUPS}/eng", headers=admin)
+
+    assert response.status_code == 200
+    assert bound_store.get_group_detail("eng") is None
+    messages = [r.getMessage() for r in caplog.records if "could not be emitted" in r.getMessage()]
+    assert any('"event": "user.ownership_conflict"' in m and "carol@example.com" in m and "group.delete" in m for m in messages)
+    assert any('"event": "group.delete"' in m for m in messages)
+
+
+def test_members_removed_is_capped_with_a_count():
+    from mlflow_oidc_auth.audit import MAX_AUDITED_MEMBERS, members_removed_detail
+
+    names = [f"u{i}" for i in range(MAX_AUDITED_MEMBERS + 5)]
+    detail = members_removed_detail(names)
+
+    assert len(detail["members_removed"]) == MAX_AUDITED_MEMBERS
+    assert detail["members_removed_count"] == MAX_AUDITED_MEMBERS + 5
+    assert detail["members_truncated"] is True
+    assert members_removed_detail(["a"]) == {"members_removed": ["a"], "members_removed_count": 1, "members_truncated": False}
+
+
+def test_group_details_report_directory_ownership(client, admin, bound_store):
+    _seed(bound_store, "mine")
+    _seed(bound_store, "mixed")
+    bound_store.create_user("carol@example.com", "Carol")
+    bound_store.add_user_to_group("carol@example.com", "mixed", written_by="scim")
+    bound_store.populate_groups(["synced"], written_by="scim")
+
+    rows = {r["group_name"]: r for r in client.get(f"{GROUPS}/details", headers=admin).json()}
+
+    assert [rows[n]["directory_managed"] for n in ("mine", "mixed", "synced")] == [False, True, True]
 
 
 def test_scim_group_delete_survives_a_failing_audit_emitter_the_same_way(client, scim, bound_store, monkeypatch, caplog):

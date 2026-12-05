@@ -24,9 +24,7 @@ describe("LifecycleBadge", () => {
   });
 
   it("renders 'OIDC · <provider>' for managed_by 'oidc:<provider>'", () => {
-    render(
-      <LifecycleBadge variant="managed_by" managedBy="oidc:okta-prod" />,
-    );
+    render(<LifecycleBadge variant="managed_by" managedBy="oidc:okta-prod" />);
     expect(screen.getByText("OIDC · okta-prod")).toBeInTheDocument();
   });
 
@@ -36,9 +34,7 @@ describe("LifecycleBadge", () => {
   });
 
   it("renders 'SAML · <provider>' for managed_by 'saml:<provider>'", () => {
-    render(
-      <LifecycleBadge variant="managed_by" managedBy="saml:corp-idp" />,
-    );
+    render(<LifecycleBadge variant="managed_by" managedBy="saml:corp-idp" />);
     expect(screen.getByText("SAML · corp-idp")).toBeInTheDocument();
   });
 });
