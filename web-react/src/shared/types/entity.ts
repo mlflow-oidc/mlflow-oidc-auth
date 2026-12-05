@@ -89,16 +89,19 @@ export type PermissionItem = ExperimentPermission | ModelPermission;
 export type AnyPermissionItem = PermissionItem | PatternPermissionItem;
 
 // Pattern permission types for Regex Mode
-export type BasePatternPermission = {
-  id: number;
-  permission: PermissionLevel;
-  priority: number;
-  regex: string;
-  user_id?: number;
-  group_id?: number;
-  /** The workspace the pattern applies in, or "*" for every workspace (absent from older servers). */
-  workspace?: string;
-};
+// Pattern permission types for Regex Mode. A pattern's `id` is a number, except on a user's
+// experiment patterns, where the server sends it as a string.
+export type BasePatternPermission = Granted<
+  Pick<
+    Schemas["GroupGatewayRegexPermissionItem"],
+    "permission" | "priority" | "regex" | "workspace" | "group_id"
+  > &
+    Pick<Schemas["UserGatewayRegexPermissionItem"], "user_id"> & {
+      id:
+        | Schemas["GroupGatewayRegexPermissionItem"]["id"]
+        | Schemas["ExperimentRegexPermission"]["id"];
+    }
+>;
 
 export type ExperimentPatternPermission = BasePatternPermission;
 
@@ -143,22 +146,11 @@ export type WebhookListResponse = Narrow<
 >;
 
 // Gateway types
-export type GatewayEndpointListItem = {
-  name: string;
-  type: string;
-  description: string;
-  route_type: string;
-  auth_type: string;
-};
+export type GatewayEndpointListItem = Schemas["GatewayEndpointListItem"];
 
-export type GatewaySecretListItem = {
-  key: string;
-};
+export type GatewaySecretListItem = Schemas["GatewaySecretListItem"];
 
-export type GatewayModelListItem = {
-  name: string;
-  source: string;
-};
+export type GatewayModelListItem = Schemas["GatewayModelDefinitionListItem"];
 
 // MCP server registry types
 export type McpServerListItem = components["schemas"]["McpServerListItem"];

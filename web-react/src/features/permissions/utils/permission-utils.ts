@@ -274,6 +274,8 @@ export const getPermissionUrl = ({
 };
 
 /** How a pattern's workspace reads in a list: "*" (or an older server's none) is every workspace. */
-export function patternWorkspaceLabel(workspace: string | undefined): string {
+export function patternWorkspaceLabel(
+  workspace: string | null | undefined,
+): string {
   return !workspace || workspace === "*" ? "All workspaces" : workspace;
 }

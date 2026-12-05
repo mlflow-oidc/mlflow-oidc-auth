@@ -4,9 +4,6 @@ import { DYNAMIC_API_ENDPOINTS, STATIC_API_ENDPOINTS } from "./api-endpoints";
 describe("API Endpoints", () => {
   it("static endpoints are defined", () => {
     expect(STATIC_API_ENDPOINTS.ALL_GROUPS).toBeDefined();
-    expect(STATIC_API_ENDPOINTS.ALL_GATEWAY_ENDPOINTS).toBeDefined();
-    expect(STATIC_API_ENDPOINTS.ALL_GATEWAY_SECRETS).toBeDefined();
-    expect(STATIC_API_ENDPOINTS.ALL_GATEWAY_MODELS).toBeDefined();
     expect(STATIC_API_ENDPOINTS.ALL_WORKSPACES).toBe(
       "/api/3.0/mlflow/workspaces",
     );
@@ -138,34 +135,6 @@ describe("API Endpoints", () => {
       expect(
         DYNAMIC_API_ENDPOINTS.GROUP_SKILL_PERMISSION("g1", "@acme/reviewer"),
       ).toBe("/api/2.0/mlflow/permissions/groups/g1/skills/%40acme%2Freviewer");
-    });
-
-    it("returns correct gateway user permissions URLs", () => {
-      expect(
-        DYNAMIC_API_ENDPOINTS.GATEWAY_ENDPOINT_USER_PERMISSIONS("endpoint1"),
-      ).toBe("/api/2.0/mlflow/permissions/gateways/endpoints/endpoint1/users");
-      expect(
-        DYNAMIC_API_ENDPOINTS.GATEWAY_SECRET_USER_PERMISSIONS("secret1"),
-      ).toBe("/api/2.0/mlflow/permissions/gateways/secrets/secret1/users");
-      expect(
-        DYNAMIC_API_ENDPOINTS.GATEWAY_MODEL_USER_PERMISSIONS("model1"),
-      ).toBe(
-        "/api/2.0/mlflow/permissions/gateways/model-definitions/model1/users",
-      );
-    });
-
-    it("returns correct gateway group permissions URLs", () => {
-      expect(
-        DYNAMIC_API_ENDPOINTS.GATEWAY_ENDPOINT_GROUP_PERMISSIONS("endpoint1"),
-      ).toBe("/api/2.0/mlflow/permissions/gateways/endpoints/endpoint1/groups");
-      expect(
-        DYNAMIC_API_ENDPOINTS.GATEWAY_SECRET_GROUP_PERMISSIONS("secret1"),
-      ).toBe("/api/2.0/mlflow/permissions/gateways/secrets/secret1/groups");
-      expect(
-        DYNAMIC_API_ENDPOINTS.GATEWAY_MODEL_GROUP_PERMISSIONS("model1"),
-      ).toBe(
-        "/api/2.0/mlflow/permissions/gateways/model-definitions/model1/groups",
-      );
     });
 
     it("returns correct group gateway permissions URLs", () => {

@@ -5,11 +5,6 @@ export const STATIC_API_ENDPOINTS = {
   ALL_MODELS: "/api/2.0/mlflow/permissions/registered-models",
   ALL_PROMPTS: "/api/2.0/mlflow/permissions/prompts",
 
-  // Gateway management
-  ALL_GATEWAY_ENDPOINTS: "/api/2.0/mlflow/permissions/gateways/endpoints",
-  ALL_GATEWAY_SECRETS: "/api/2.0/mlflow/permissions/gateways/secrets",
-  ALL_GATEWAY_MODELS: "/api/2.0/mlflow/permissions/gateways/model-definitions",
-
   // Workspace management
   ALL_WORKSPACES: "/api/3.0/mlflow/workspaces",
 } as const;
@@ -85,22 +80,6 @@ export const DYNAMIC_API_ENDPOINTS = {
     `/api/2.0/mlflow/permissions/registered-models/${encodeURIComponent(String(modelName))}/groups`,
   PROMPT_GROUP_PERMISSIONS: (promptName: string) =>
     `/api/2.0/mlflow/permissions/prompts/${encodeURIComponent(String(promptName))}/groups`,
-
-  // Gateway Resource user permissions
-  GATEWAY_ENDPOINT_USER_PERMISSIONS: (name: string) =>
-    `/api/2.0/mlflow/permissions/gateways/endpoints/${encodeURIComponent(String(name))}/users`,
-  GATEWAY_SECRET_USER_PERMISSIONS: (name: string) =>
-    `/api/2.0/mlflow/permissions/gateways/secrets/${encodeURIComponent(String(name))}/users`,
-  GATEWAY_MODEL_USER_PERMISSIONS: (name: string) =>
-    `/api/2.0/mlflow/permissions/gateways/model-definitions/${encodeURIComponent(String(name))}/users`,
-
-  // Gateway Resource group permissions
-  GATEWAY_ENDPOINT_GROUP_PERMISSIONS: (name: string) =>
-    `/api/2.0/mlflow/permissions/gateways/endpoints/${encodeURIComponent(String(name))}/groups`,
-  GATEWAY_SECRET_GROUP_PERMISSIONS: (name: string) =>
-    `/api/2.0/mlflow/permissions/gateways/secrets/${encodeURIComponent(String(name))}/groups`,
-  GATEWAY_MODEL_GROUP_PERMISSIONS: (name: string) =>
-    `/api/2.0/mlflow/permissions/gateways/model-definitions/${encodeURIComponent(String(name))}/groups`,
 
   // Gateway Group permissions for resources
   GROUP_GATEWAY_ENDPOINT_PERMISSIONS: (groupName: string) =>
