@@ -12,9 +12,6 @@ import type {
 
 export type { WebhookListResponse };
 
-// The contract types a webhook's `status` as a plain string; the server only ever sends the
-// values `WebhookStatus` names.
-
 /** Paginated webhooks; searched on the webhook name. */
 export const fetchWebhooksPage = createListFetcher("/oidc/webhook", {
   extract: (body) => narrowTo<Webhook[]>()(body?.webhooks ?? []),
