@@ -5,7 +5,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBasic, HTTPBasicC
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE, UNAUTHENTICATED
 
-from mlflow_oidc_auth.auth import validate_token
+from mlflow_oidc_auth.auth import validate_token, validate_token_async
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.store import store
 from mlflow_oidc_auth.utils.oidc_field_extraction import extract_username, BEARER_TOKEN_SOURCE
@@ -113,7 +113,7 @@ async def get_username_from_bearer_token(credentials: Optional[HTTPAuthorization
         return None
 
     try:
-        token_data = validate_token(credentials.credentials)
+        token_data = await validate_token_async(credentials.credentials, validate_token)
         username, error_msg = extract_username(token_data, source=BEARER_TOKEN_SOURCE)
         if username:
             logger.debug(f"Username from bearer token: {username}")

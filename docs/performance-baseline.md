@@ -65,7 +65,7 @@ On a miss the fetch is single-flight per key: one IdP request however many reque
 A refresh after a bad signature only accepts keys from a fetch that began after it asked, a burst
 of them shares one fetch, and at most one refresh fetch per key starts every 5 seconds, so a
 token with a valid issuer and a bad signature cannot make the server hit the IdP on every request
-(it is rejected against the keys fetched moments ago). The database lookups in the bearer path
+(it is rejected against the keys fetched moments ago). Only a *successful* refresh starts that window, so an IdP blip does not lock new keys out; the trade-off is that a key rotation within 5 seconds after a previous successful refresh waits at most 5 seconds before tokens signed with the new key validate. After a failed fetch, callers fail fast with its error for up to 5 seconds (capped by `OIDC_HTTP_TIMEOUT_SECONDS`) rather than each starting another fetch against an IdP that is down. At most 64 validations may queue for the 8 pool threads; beyond that a bearer token is refused (denied, like any validation failure), never admitted unvalidated. The FastAPI bearer dependency uses the same helper, `validate_token_async`. The database lookups in the bearer path
 (`_bearer_identity`, `_get_user_auth_facts`, provisioning) deliberately stay on the loop: they
 share the request task's context variables (`_BEARER_IDENTITY`, `_WORKLOAD_BEARER`), which a
 worker thread cannot write back, and the statement budget above is unchanged.

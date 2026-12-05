@@ -2,10 +2,12 @@ import base64
 import copy
 import hashlib
 import json
+import asyncio
 import contextlib
 import contextvars
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import requests
 from cachetools import TTLCache
@@ -74,7 +76,8 @@ class JwksNeedsFetch(Exception):
     """Raised in offline mode (:func:`jwks_offline`) when validating needs the network.
 
     Not an authentication result: the caller is expected to retry on a thread where blocking is
-    acceptable. Nothing is granted on it.
+    acceptable (see :func:`validate_token_async`). Nothing is granted on it, and an uncaught one
+    is a refusal like any other validation error.
     """
 
 
@@ -87,6 +90,12 @@ def jwks_offline():
 
     Lets the ASGI event loop validate a token whose keys are cached without ever blocking, and
     hand only the tokens that need I/O to a worker thread.
+
+    Returns:
+        A context manager; it yields nothing.
+
+    Raises:
+        JwksNeedsFetch: From code run inside the block, when it needs a fetch or a wait.
     """
     marker = _jwks_offline.set(True)
     try:
@@ -101,12 +110,30 @@ def jwks_offline():
 # fails against keys fetched this recently is simply rejected.
 _JWKS_REFRESH_COOLDOWN_SECONDS = 5.0
 
+# After a fetch fails, callers fail fast with its error for this long (capped by the HTTP timeout)
+# instead of each starting another fetch against an IdP that is down or slow. Fails closed.
+_JWKS_FAILURE_BACKOFF_SECONDS = 5.0
+
+# Bearer validations that need the network run here, bounded so a slow IdP can occupy at most
+# these threads; at most ``_BEARER_AUTH_MAX_QUEUED`` more may wait for one before further ones
+# are refused outright (a refusal is a denial, never a grant).
+_BEARER_AUTH_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="mlflow-oidc-bearer-auth")
+_BEARER_AUTH_MAX_QUEUED = 64
+_bearer_pending = 0
+_bearer_pending_lock = threading.Lock()
+
+
+class BearerAuthSaturated(Exception):
+    """The pool for network-bound bearer validation is full; the token is refused (fail closed)."""
+
+
 # In-flight fetches and per-key history, keyed by ``(scope, cache_key)``, where ``scope`` names
 # the cache the caller uses (stable; not ``id()``, which can be reused). Guarded by
 # ``_jwks_flights_lock``, held only for memory operations and never across I/O. It may take a
 # cache lock inside it; no cache lock holder ever takes it.
 _jwks_flights: dict = {}
-# ``{"start": ns a successful fetch began, "refresh_start": ns the last refresh fetch began}``.
+# ``{"start": ns a successful fetch began, "refresh_start": ns the last successful refresh fetch
+# began, "failure": (ns it failed, the error) of the last failed fetch since the last success}``.
 _jwks_history: dict = {}
 _jwks_flights_lock = threading.Lock()
 
@@ -122,15 +149,20 @@ def _get_oidc_jwks(force_refresh: bool = False) -> dict:
     """Fetch JWKS from OIDC provider, with TTL-based caching.
 
     Results are cached for ``OIDC_JWKS_CACHE_TTL_SECONDS`` (default 300s) to
-    avoid hitting the OIDC provider on every token validation.  When
-    ``force_refresh`` is True the cache is cleared first — this is used on
-    ``BadSignatureError`` to handle key rotation.
+    avoid hitting the OIDC provider on every token validation. ``force_refresh`` is used on
+    ``BadSignatureError`` to handle key rotation; see :func:`_load_jwks` for what it guarantees.
 
     Parameters:
-        force_refresh: If True, bypass the cache and fetch fresh JWKS.
+        force_refresh: If True, return keys from a fetch that began after this call, unless a
+            refresh succeeded within the last few seconds, in which case those keys are returned.
 
     Returns:
         The JWKS payload as a JSON-decoded dictionary.
+
+    Raises:
+        ValueError: If ``OIDC_DISCOVERY_URL`` is not set.
+        JwksNeedsFetch: In offline mode, when the keys would have to be fetched.
+        requests.exceptions.RequestException: If the fetch fails.
     """
     if config.OIDC_DISCOVERY_URL is None:
         raise ValueError("OIDC_DISCOVERY_URL is not set in the configuration")
@@ -166,9 +198,36 @@ def _load_jwks(
     names a key source — so two implementations would mean a fix applied to the branch under
     test having no effect on the branch a real deployment runs.
 
-    Concurrent misses for one cache key share a single fetch (#244). The fetch itself still runs
-    outside ``lock``, so HTTP I/O never blocks threads that only need a cache hit; ``lock`` is
-    held only to read/write the cache and the in-flight table.
+    Concurrent misses for one cache key share a single fetch (#244). The fetch itself runs outside
+    every lock, so HTTP I/O never blocks threads that only need a cache hit.
+
+    ``force_refresh`` (a rotation retry after a bad signature) does not clear the cache: the old
+    keys stay until a fetch replaces them, and a failed refresh leaves them in place. A refresh
+    caller accepts only keys from a fetch that began after it asked (a burst shares one), except
+    that within ``_JWKS_REFRESH_COOLDOWN_SECONDS`` of the last successful refresh the cached keys
+    are returned and the caller's token is simply rejected against them. After a failed fetch,
+    callers fail fast with its error for ``_JWKS_FAILURE_BACKOFF_SECONDS``.
+
+    Parameters:
+        url: The discovery document URL, or the key set itself when ``direct``.
+        cache: The cache the result lands in.
+        lock: The lock guarding ``cache``.
+        cache_key: The key within ``cache``.
+        force_refresh: Ask for fresh keys, as described above.
+        label: Names the source in logs.
+        direct: ``url`` is the key set, not a discovery document.
+        verify: TLS verification setting; the configured default when None.
+        auth_token: A credential to present to the key endpoint, or None.
+        scope: A stable name for ``cache``. Flights and history are keyed ``(scope, cache_key)``;
+            two caches must not share a scope.
+
+    Returns:
+        The JWKS payload.
+
+    Raises:
+        JwksNeedsFetch: In offline mode, when a fetch or a wait would be needed.
+        TimeoutError: Waiting for another caller's fetch took longer than the HTTP timeouts allow.
+        requests.exceptions.RequestException: The fetch failed (or failed moments ago).
     """
     flight_key = (scope, cache_key)
     asked_at = time.monotonic_ns()
@@ -190,11 +249,18 @@ def _load_jwks(
                 return cached
             flight = _jwks_flights.get(flight_key)
             leader = flight is None
+            recent_failure = None
             if leader:
-                if offline:
+                failure = history.get("failure")
+                if failure is not None and asked_at - failure[0] < min(_JWKS_FAILURE_BACKOFF_SECONDS, float(config.OIDC_HTTP_TIMEOUT_SECONDS)) * 1e9:
+                    recent_failure = failure[1]
+                elif offline:
                     raise JwksNeedsFetch("JWKS fetch needed")
-                flight = _JwksFlight(refresh=force_refresh)
-                _jwks_flights[flight_key] = flight
+                else:
+                    flight = _JwksFlight(refresh=force_refresh)
+                    _jwks_flights[flight_key] = flight
+        if recent_failure is not None:
+            raise _copy_error(recent_failure) from recent_failure
         if leader:
             break
         if offline:
@@ -224,11 +290,26 @@ def _load_jwks(
             record = _jwks_history.setdefault(flight_key, {})
             if flight.error is None:
                 record["start"] = flight.started
-            if flight.refresh:
-                record["refresh_start"] = flight.started
+                record.pop("failure", None)
+                # Only a refresh that worked starts the cooldown: a failed one must not suppress
+                # the next, or an IdP blip during a rotation would lock the new keys out.
+                if flight.refresh:
+                    record["refresh_start"] = flight.started
+            else:
+                record["failure"] = (time.monotonic_ns(), _copy_error(flight.error))
             if _jwks_flights.get(flight_key) is flight:
                 del _jwks_flights[flight_key]
         flight.done.set()
+
+
+def _copy_error(error: BaseException) -> BaseException:
+    """A fresh instance of ``error`` (same type, no traceback), so no two raisers share one."""
+    try:
+        fresh = copy.copy(error)
+        fresh.__traceback__ = None
+        return fresh
+    except Exception:
+        return RuntimeError(f"JWKS fetch failed: {type(error).__name__}")
 
 
 def _await_jwks_flight(flight: _JwksFlight, ignore_error: bool = False) -> Optional[dict]:
@@ -237,6 +318,19 @@ def _await_jwks_flight(flight: _JwksFlight, ignore_error: bool = False) -> Optio
     Each waiter raises its own copy of the leader's exception, chained to it: the type survives
     for callers that branch on it, and waiters do not mutate one shared traceback. A wait that
     times out denies — it never yields empty or stale keys.
+
+    Parameters:
+        flight: The fetch to wait for.
+        ignore_error: Return None instead of raising when the fetch failed or timed out. Used
+            to wait out an older fetch whose result is not wanted anyway.
+
+    Returns:
+        The fetched key set; None only when ``ignore_error`` and the fetch did not succeed.
+
+    Raises:
+        TimeoutError: The wait exceeded ``2 * OIDC_HTTP_TIMEOUT_SECONDS + 5`` seconds.
+        BaseException: A copy, of the same type, of the error the fetch failed with.
+        RuntimeError: The fetch ended with neither keys nor an error.
     """
     # Discovery then JWKS, each bounded by the HTTP timeout, plus slack for scheduling.
     limit = 2 * config.OIDC_HTTP_TIMEOUT_SECONDS + 5
@@ -247,22 +341,31 @@ def _await_jwks_flight(flight: _JwksFlight, ignore_error: bool = False) -> Optio
     if flight.error is not None:
         if ignore_error:
             return None
-        try:
-            err = copy.copy(flight.error)
-            err.__traceback__ = None
-        except Exception:
-            err = RuntimeError(f"JWKS fetch failed: {type(flight.error).__name__}")
-        raise err from flight.error
+        raise _copy_error(flight.error) from flight.error
     if flight.result is None:
         raise RuntimeError("JWKS fetch finished without a key set")
     return flight.result
 
 
 def _fetch_jwks(url: str, *, label: str, direct: bool, verify, auth_token: Optional[str]) -> dict:
-    """The network half of :func:`_load_jwks`. Never called with a cache lock held.
+    """The network half of :func:`_load_jwks`. Never called with a lock held.
 
     Timeouts are essential: without them a hung IdP holds request threads until the OS-level TCP
     timeout (~2 minutes), and authentication failures cascade.
+
+    Parameters:
+        url: The discovery document URL, or the key set itself when ``direct``.
+        label: Names the source in logs.
+        direct: ``url`` is the key set, not a discovery document.
+        verify: TLS verification setting; the configured default when None.
+        auth_token: A credential to present, or None.
+
+    Returns:
+        The decoded JWKS payload.
+
+    Raises:
+        ValueError: The discovery document names no ``jwks_uri``.
+        requests.exceptions.RequestException: A request failed.
     """
     timeout = config.OIDC_HTTP_TIMEOUT_SECONDS
     if verify is None:
@@ -300,11 +403,17 @@ def _get_provider_jwks(provider, force_refresh: bool = False) -> dict:
 
     Parameters:
         provider: The resolved :class:`ProviderConfig`.
-        force_refresh: Drop this provider's cached keys first. Used on ``BadSignatureError`` to
-            pick up a rotated key — and only ever for the provider whose signature failed.
+        force_refresh: Return keys fetched after this call (see :func:`_load_jwks`; the cached
+            keys are kept until then, and returned if a refresh succeeded moments ago). Used on
+            ``BadSignatureError`` to pick up a rotated key — and only ever for the provider whose
+            signature failed.
 
     Returns:
         The JWKS payload.
+
+    Raises:
+        JwksNeedsFetch: In offline mode, when the keys would have to be fetched.
+        requests.exceptions.RequestException: If the fetch fails.
     """
     # A cluster's keys may be written into configuration rather than fetched (#314): the only
     # mode that works when the API server is unreachable from wherever MLflow runs, and the only
@@ -738,9 +847,16 @@ def validate_token(token: str):
         payload.validate()
         return payload
     except BadSignatureError as e:
+        # Refresh *this* provider's keys and retry once, for key rotation. Logged once, by the pass
+        # that decides: an offline pass that has to hand over to the pool raises first, silently.
+        try:
+            jwks = _get_provider_jwks(provider, force_refresh=True)
+        except JwksNeedsFetch:
+            raise
+        except Exception:
+            logger.error("Token validation failed with bad signature for provider %s: %s", provider.id, str(e))
+            raise
         logger.error("Token validation failed with bad signature for provider %s: %s", provider.id, str(e))
-        # Refresh *this* provider's keys and retry once, for key rotation.
-        jwks = _get_provider_jwks(provider, force_refresh=True)
         payload = decoder.decode(token, jwks, claims_options=claims_options)
         payload.validate()
         return payload
@@ -749,3 +865,43 @@ def validate_token(token: str):
     except Exception as e:
         logger.error("Unexpected error during token validation: %s", str(e))
         raise
+
+
+async def validate_token_async(token: str, validator=None):
+    """Validate a bearer token without ever blocking the event loop.
+
+    A token whose keys are cached is validated inline (CPU only). One that needs the IdP — a
+    cache miss, a fetch already in flight, a key-rotation refresh — is validated on a bounded
+    thread pool. When that pool and its queue are full the token is refused.
+
+    The single place both the auth middleware and the FastAPI dependencies go through, so neither
+    can call :func:`validate_token` synchronously on the loop.
+
+    Parameters:
+        token: The raw bearer token.
+        validator: The function that validates a token; :func:`validate_token` when None. Callers
+            pass the name they imported, so a patched one is honoured.
+
+    Returns:
+        The validated claims.
+
+    Raises:
+        BearerAuthSaturated: The network-bound pool is full.
+        Exception: Whatever :func:`validate_token` raises for a token that does not validate.
+    """
+    global _bearer_pending
+    validator = validator or validate_token
+    try:
+        with jwks_offline():
+            return validator(token)
+    except JwksNeedsFetch:
+        pass
+    with _bearer_pending_lock:
+        if _bearer_pending >= _BEARER_AUTH_MAX_QUEUED + _BEARER_AUTH_EXECUTOR._max_workers:
+            raise BearerAuthSaturated("too many bearer validations are waiting on the identity provider")
+        _bearer_pending += 1
+    try:
+        return await asyncio.get_running_loop().run_in_executor(_BEARER_AUTH_EXECUTOR, validator, token)
+    finally:
+        with _bearer_pending_lock:
+            _bearer_pending -= 1

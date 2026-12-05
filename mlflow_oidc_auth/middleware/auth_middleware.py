@@ -10,6 +10,7 @@ from typing import Optional, Tuple
 import asyncio
 import base64
 import threading
+from collections import OrderedDict
 import time
 from contextvars import ContextVar
 from concurrent.futures import ThreadPoolExecutor
@@ -38,7 +39,7 @@ from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import RESOURCE_DOES_NOT_EXIST, ErrorCode
 
 from mlflow_oidc_auth.audit import emit_audit_event
-from mlflow_oidc_auth.auth import JwksNeedsFetch, jwks_offline, validate_token
+from mlflow_oidc_auth.auth import validate_token, validate_token_async
 from mlflow_oidc_auth.store import store
 from mlflow_oidc_auth.repository.user_token import TokenCheck
 from mlflow_oidc_auth.middleware.proxy_headers_middleware import client_address
@@ -62,15 +63,6 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 # scrypt hashes are CPU-intensive, and an unauthenticated caller must not be able to fan out
 # enough concurrent verifications to exhaust the database pool.
 _BASIC_AUTH_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlflow-oidc-basic-auth")
-
-
-# Bearer validation that needs the IdP (a JWKS fetch, or waiting for one) runs here (#244). Its
-# own bounded pool, so a slow IdP can occupy at most these threads and never starves the default
-# executor; tokens whose keys are cached never reach it.
-# ``validate_token`` reads only module/config state — no ContextVars — so running it through
-# ``run_in_executor`` (which does not copy the context) is safe; the ContextVar writes stay in
-# the request task.
-_BEARER_AUTH_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="mlflow-oidc-bearer-auth")
 
 
 def _authenticate_basic_auth_sync(username: str, password: str) -> TokenCheck:
@@ -153,14 +145,17 @@ _denial_audit_lock = threading.Lock()
 # and an unbounded stream of distinct names would otherwise flood the audit log.
 BAD_CREDENTIALS_AUDIT_BUDGET = 30  # events per window across all names
 BAD_CREDENTIALS_SUPPRESSED_EVENT = "auth.denied_bad_credentials_suppressed"
-_bad_credentials_seen: TTLCache = TTLCache(maxsize=1024, ttl=DENIAL_AUDIT_WINDOW_SECONDS)
+_BAD_CREDENTIALS_SEEN_MAX = 1024
+# (claimed username, reason) -> [monotonic time of the last emitted event, repeats suppressed since]. Bounded,
+# oldest evicted first; an entry older than the window is replaced by the next event, which reports its repeats.
+_bad_credentials_seen: "OrderedDict[tuple, list]" = OrderedDict()
 _bad_credentials_lock = threading.Lock()
 # ``suppressed`` counts events dropped for want of budget; ``marked`` is set once the window's
 # "budget exceeded" marker has been emitted, so the loss is visible without being another flood.
 _bad_credentials_window = {"start": 0.0, "count": 0, "suppressed": 0, "marked": False}
 
 
-def _should_audit_bad_credentials(claimed: str, reason: str) -> Tuple[bool, list]:
+def _should_audit_bad_credentials(claimed: str, reason: str) -> Tuple[bool, list, int]:
     """Decide whether to write an audit event for a failed credential.
 
     Parameters:
@@ -168,11 +163,13 @@ def _should_audit_bad_credentials(claimed: str, reason: str) -> Tuple[bool, list
         reason: The ``TokenCheck`` value, or ``"invalid"``.
 
     Returns:
-        ``(emit, notices)``. ``emit`` is True for the first failure per (claimed username, reason)
-        per window, within the global budget. ``notices`` lists ``detail`` dicts for suppression
-        markers to emit: one when the budget is first exceeded in a window, and one summarising the
-        count when a window that dropped events closes. Without them a flood of fake usernames
-        could exhaust the budget and hide a real brute force.
+        ``(emit, notices, repeats)``. ``emit`` is True for the first failure per (claimed username,
+        reason) per window, within the global budget. ``repeats`` is how many failures for that key
+        were suppressed since its previous event, so a long brute force against one account shows
+        its volume on the next event. ``notices`` lists ``detail`` dicts for suppression markers to
+        emit: one when the budget is first exceeded in a window, and one summarising the count,
+        emitted by the first failure after a window that dropped events (there is no timer). Without
+        them a flood of fake usernames could exhaust the budget and hide a real brute force.
     """
     key = (claimed, reason)
     now = time.monotonic()
@@ -183,17 +180,25 @@ def _should_audit_bad_credentials(claimed: str, reason: str) -> Tuple[bool, list
             if window["suppressed"]:
                 notices.append({"state": "window_closed", "suppressed": window["suppressed"], "budget": BAD_CREDENTIALS_AUDIT_BUDGET})
             window.update(start=now, count=0, suppressed=0, marked=False)
-        if key in _bad_credentials_seen:
-            return False, notices
+        entry = _bad_credentials_seen.get(key)
+        if entry is not None and now - entry[0] < DENIAL_AUDIT_WINDOW_SECONDS:
+            entry[1] += 1
+            return False, notices, 0
         if window["count"] >= BAD_CREDENTIALS_AUDIT_BUDGET:
             window["suppressed"] += 1
+            if entry is not None:
+                entry[1] += 1
             if not window["marked"]:
                 window["marked"] = True
                 notices.append({"state": "budget_exceeded", "budget": BAD_CREDENTIALS_AUDIT_BUDGET})
-            return False, notices
+            return False, notices, 0
         window["count"] += 1
-        _bad_credentials_seen[key] = True
-        return True, notices
+        repeats = entry[1] if entry is not None else 0
+        _bad_credentials_seen[key] = [now, 0]
+        _bad_credentials_seen.move_to_end(key)
+        while len(_bad_credentials_seen) > _BAD_CREDENTIALS_SEEN_MAX:
+            _bad_credentials_seen.popitem(last=False)
+        return True, notices, repeats
 
 
 def _should_audit_denial(username: str, reason: str) -> bool:
@@ -589,7 +594,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         """
         reason = getattr(outcome, "value", None) or "invalid"
         claimed = username[:_CLAIMED_USERNAME_MAX]
-        emit, notices = _should_audit_bad_credentials(claimed, reason)
+        emit, notices, repeats = _should_audit_bad_credentials(claimed, reason)
         for notice in notices:
             logger.warning(
                 "Failed basic-auth credentials exceeded the audit budget (%s per %ss); further events are suppressed (%s)",
@@ -601,6 +606,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if emit:
             logger.info("Basic auth credentials rejected for %r (%s)", claimed, reason)
             detail = {"reason": reason, "method": AUTH_METHOD_BASIC, "claimed_username": claimed}
+            if repeats:
+                detail["repeats"] = repeats
             if client:
                 detail["client"] = client
             emit_audit_event(
@@ -881,11 +888,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             # synchronous HTTP cannot block the event loop (#244). Only validation moves; the
             # ContextVar writes and DB lookups below must stay in this task so the markers reach
             # ``dispatch``.
-            try:
-                with jwks_offline():
-                    payload = validate_token(token)
-            except JwksNeedsFetch:
-                payload = await asyncio.get_running_loop().run_in_executor(_BEARER_AUTH_EXECUTOR, validate_token, token)
+            payload = await validate_token_async(token, validate_token)
 
             provider = self._provider_for(token)
             if provider is not None and not getattr(provider, "interactive", True):

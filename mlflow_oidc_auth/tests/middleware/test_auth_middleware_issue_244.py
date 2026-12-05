@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from mlflow_oidc_auth import auth as auth_module
 from mlflow_oidc_auth.middleware import auth_middleware as mw
 from mlflow_oidc_auth.middleware import AuthMiddleware
 from mlflow_oidc_auth.repository.user_token import TokenCheck
@@ -61,13 +62,13 @@ class TestBearerValidationOffTheLoop:
             ok, _, _ = await middleware._authenticate_bearer_token("Bearer tok")
         assert ok is False
         assert names[0].startswith("mlflow-oidc-bearer-auth")
-        assert mw._BEARER_AUTH_EXECUTOR._max_workers == 8
+        assert auth_module._BEARER_AUTH_EXECUTOR._max_workers == 8
 
     @pytest.mark.asyncio
     async def test_cached_keys_validate_inline_even_with_the_pool_saturated(self, middleware):
         release = threading.Event()
         loop = asyncio.get_running_loop()
-        blockers = [loop.run_in_executor(mw._BEARER_AUTH_EXECUTOR, release.wait, 10) for _ in range(8)]
+        blockers = [loop.run_in_executor(auth_module._BEARER_AUTH_EXECUTOR, release.wait, 10) for _ in range(8)]
         calls = []
 
         def cached(token):
@@ -221,3 +222,16 @@ class TestFailedBasicAuthCredentials:
         with patch.object(mw, "store", store), patch.object(mw, "emit_audit_event") as emit:
             await middleware._authenticate_user(request)
         assert emit.call_args.kwargs["detail"]["client"] == "198.51.100.7"
+
+    @pytest.mark.asyncio
+    async def test_suppressed_repeats_are_counted_on_the_next_event_for_that_key(self, middleware):
+        store = MagicMock()
+        store.check_user_token.return_value = TokenCheck.MISMATCH
+        with patch.object(mw, "store", store), patch.object(mw, "emit_audit_event") as emit:
+            for _ in range(5):  # one event, four suppressed repeats
+                await middleware._authenticate_basic_auth(_basic("victim@example.com", "x"))
+            mw._bad_credentials_seen[("victim@example.com", "hash_mismatch")][0] -= mw.DENIAL_AUDIT_WINDOW_SECONDS + 1
+            await middleware._authenticate_basic_auth(_basic("victim@example.com", "x"))
+        details = [c.kwargs["detail"] for c in emit.call_args_list]
+        assert "repeats" not in details[0]
+        assert details[1]["repeats"] == 4

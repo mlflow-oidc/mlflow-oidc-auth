@@ -121,15 +121,16 @@ resource. `detail.client` carries the caller's address when known: the address f
 Audit events are rate-limited, separately from the other `auth.denied_*` events
 (`auth.denied_unknown_user`, `auth.denied_inactive`, `auth.denied_lookup_error`,
 `auth.denied_service_account_source`) so that rotating usernames cannot push those out: at most
-one event per (claimed username, reason) per 60 seconds, and at most 30 events per 60 seconds in
+one event per (claimed username, reason) per 60 seconds (the next event for that key carries `detail.repeats`, the number of failures suppressed since the previous one, so the volume of a guessing run against one account stays visible), and at most 30 events per 60 seconds in
 total across all names. The INFO log line is written only when an event is emitted; suppressed
 repeats are logged at DEBUG.
 
 The total cap exists so that rotating through made-up usernames cannot flood the log, but it could
 also hide a real brute force among them. So when the cap is first exceeded in a window, one
 `auth.denied_bad_credentials_suppressed` event (`detail.state` = `budget_exceeded`) is written with a
-WARNING, and when that window closes a second one (`detail.state` = `window_closed`,
-`detail.suppressed` = how many events were dropped). Seeing either means failed credentials
+WARNING, and a second one (`detail.state` = `window_closed`, `detail.suppressed` = how many events were
+dropped) is written by the first failed credential *after* that window has closed (there is no
+timer, so on a quiet system it appears only when the next failure does). Seeing either means failed credentials
 exceeded the budget: check the request log and the identity of the client addresses, not just the
 audit trail.
 

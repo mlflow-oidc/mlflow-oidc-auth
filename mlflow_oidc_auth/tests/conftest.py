@@ -137,3 +137,15 @@ def _enforce_response_contract(monkeypatch):
 
     monkeypatch.setattr(TestClient, "request", request)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _reset_jwks_fetch_state():
+    """The JWKS single-flight table and fetch history are process-wide; one test's failed fetch must not back off the next."""
+    from mlflow_oidc_auth import auth as _auth
+
+    _auth._jwks_flights.clear()
+    _auth._jwks_history.clear()
+    yield
+    _auth._jwks_flights.clear()
+    _auth._jwks_history.clear()
