@@ -62,6 +62,14 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 _BASIC_AUTH_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlflow-oidc-basic-auth")
 
 
+# Bearer validation may do synchronous JWKS HTTP (#244). Its own bounded pool, so a slow IdP can
+# occupy at most these threads and never starves the default executor other code relies on.
+# ``validate_token`` reads only module/config state — no ContextVars — so running it through
+# ``run_in_executor`` (which does not copy the context) is safe; the ContextVar writes stay in
+# the request task.
+_BEARER_AUTH_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="mlflow-oidc-bearer-auth")
+
+
 def _authenticate_basic_auth_sync(username: str, password: str):
     """Resolve the lazy store and verify one basic-auth credential in a worker thread.
 
@@ -129,6 +137,33 @@ _CLAIMED_USERNAME_MAX = 256
 DENIAL_AUDIT_WINDOW_SECONDS = 60
 _denial_audit_seen: TTLCache = TTLCache(maxsize=1024, ttl=DENIAL_AUDIT_WINDOW_SECONDS)
 _denial_audit_lock = threading.Lock()
+
+
+# Failed basic-auth credentials (#244) get their own bounded cache and a global budget. The claimed
+# username is attacker-chosen, so sharing ``_denial_audit_seen`` would let someone rotating names
+# evict the entries that suppress repeats of real denials (revoked sessions, deactivated users),
+# and an unbounded stream of distinct names would otherwise flood the audit log.
+BAD_CREDENTIALS_AUDIT_BUDGET = 30  # events per window across all names
+_bad_credentials_seen: TTLCache = TTLCache(maxsize=1024, ttl=DENIAL_AUDIT_WINDOW_SECONDS)
+_bad_credentials_lock = threading.Lock()
+_bad_credentials_window = {"start": 0.0, "count": 0}
+
+
+def _should_audit_bad_credentials(claimed: str, reason: str) -> bool:
+    """Whether to write an audit event: first per (claimed name, reason) per window, within the global budget."""
+    key = (claimed, reason)
+    now = time.monotonic()
+    with _bad_credentials_lock:
+        if key in _bad_credentials_seen:
+            return False
+        if now - _bad_credentials_window["start"] >= DENIAL_AUDIT_WINDOW_SECONDS:
+            _bad_credentials_window["start"] = now
+            _bad_credentials_window["count"] = 0
+        if _bad_credentials_window["count"] >= BAD_CREDENTIALS_AUDIT_BUDGET:
+            return False
+        _bad_credentials_window["count"] += 1
+        _bad_credentials_seen[key] = True
+        return True
 
 
 def _should_audit_denial(username: str, reason: str) -> bool:
@@ -465,12 +500,13 @@ class AuthMiddleware(BaseHTTPMiddleware):
         """
         return is_unprotected_route(path)
 
-    async def _authenticate_basic_auth(self, auth_header: str) -> Tuple[bool, Optional[str], str]:
+    async def _authenticate_basic_auth(self, auth_header: str, client: Optional[str] = None) -> Tuple[bool, Optional[str], str]:
         """
         Authenticate using basic auth.
 
         Args:
             auth_header: Authorization header value
+            client: Address of the caller, recorded in the audit event of a failed credential
 
         Returns:
             Tuple of (success, username, error_message)
@@ -494,7 +530,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 logger.debug(f"User {username} authenticated via basic auth")
                 return True, username.lower(), ""
             else:
-                self._record_bad_credentials(username.lower(), outcome)
+                self._record_bad_credentials(username.lower(), outcome, client)
                 # The same generic answer whatever the reason: telling "no such token" from
                 # "wrong secret" from "expired" would let a caller enumerate accounts.
                 return False, None, "Invalid basic auth credentials"
@@ -504,24 +540,30 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return False, None, "Invalid basic auth format"
 
     @staticmethod
-    def _record_bad_credentials(username: str, outcome) -> None:
+    def _record_bad_credentials(username: str, outcome, client: Optional[str] = None) -> None:
         """Log and (rate-limited) audit a rejected basic-auth credential, with the reason.
 
         Operator-only: the reason is never part of the response. The presented secret is never
-        logged; ``username`` is the name the caller claimed, which may not exist.
+        logged. ``username`` is whatever the caller typed and may not exist or may belong to
+        someone else, so it is recorded as data in ``detail`` and never as the audit actor or
+        resource — otherwise anyone could write audit events attributed to any user.
         """
         reason = getattr(outcome, "value", None) or "invalid"
         claimed = username[:_CLAIMED_USERNAME_MAX]
-        logger.info("Basic auth credentials rejected for %r (%s)", claimed, reason)
-        if _should_audit_denial(claimed, DENIAL_BAD_CREDENTIALS):
+        if _should_audit_bad_credentials(claimed, reason):
+            logger.info("Basic auth credentials rejected for %r (%s)", claimed, reason)
+            detail = {"reason": reason, "method": AUTH_METHOD_BASIC, "claimed_username": claimed}
+            if client:
+                detail["client"] = client
             emit_audit_event(
                 DENIAL_AUDIT_EVENTS[DENIAL_BAD_CREDENTIALS],
-                actor=claimed,
+                actor="anonymous",
                 resource_type="user",
-                resource_id=claimed,
-                detail={"reason": reason, "method": AUTH_METHOD_BASIC},
+                detail=detail,
                 status="denied",
             )
+        else:
+            logger.debug("Basic auth credentials rejected for %r (%s)", claimed, reason)
 
     def _maybe_provision_bearer_user(self, username: str, token: str, payload) -> None:
         """Issue #262 (Layer 2): create a permission-DB record on first bearer authentication.
@@ -787,8 +829,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
             # Validate token and extract user info
             # Off the event loop: a JWKS cache miss does synchronous HTTP to the IdP (#244). Only this
             # pure-compute/network step moves; the ContextVar writes and DB lookups below must stay
-            # in this task so the markers reach ``dispatch``. ``to_thread`` copies the context.
-            payload = await asyncio.to_thread(validate_token, token)
+            # in this task so the markers reach ``dispatch``.
+            payload = await asyncio.get_running_loop().run_in_executor(_BEARER_AUTH_EXECUTOR, validate_token, token)
 
             provider = self._provider_for(token)
             if provider is not None and not getattr(provider, "interactive", True):
@@ -955,7 +997,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # Try basic authentication first
         auth_header = request.headers.get("authorization")
         if auth_header and auth_header.startswith("Basic "):
-            return await self._authenticate_basic_auth(auth_header)
+            host = getattr(getattr(request, "client", None), "host", None)
+            return await self._authenticate_basic_auth(auth_header, host if isinstance(host, str) else None)
 
         # Try bearer token authentication
         if auth_header and auth_header.startswith("Bearer "):

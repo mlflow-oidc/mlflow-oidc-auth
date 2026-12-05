@@ -1,4 +1,5 @@
 import base64
+import copy
 import hashlib
 import json
 import threading
@@ -53,17 +54,21 @@ _JWKS_CACHE_KEY = "jwks"
 class _JwksFlight:
     """One JWKS fetch in progress; concurrent callers for the same key wait on it (#244)."""
 
-    __slots__ = ("done", "result", "error")
+    __slots__ = ("done", "result", "error", "refresh")
 
-    def __init__(self) -> None:
+    def __init__(self, refresh: bool = False) -> None:
+        # Started by a caller that had just dropped the cached keys (key rotation).
+        self.refresh = refresh
         self.done = threading.Event()
         self.result: Optional[dict] = None
         self.error: Optional[BaseException] = None
 
 
-# In-flight fetches keyed by ``(id(cache), cache_key)``. Guarded by the cache lock passed to
-# ``_load_jwks`` (the two caches use different locks, and their keys never collide).
+# In-flight fetches keyed by ``(scope, cache_key)``, where ``scope`` names the cache the caller
+# uses (stable; not ``id()``, which can be reused). Guarded by its own lock, which is held only
+# to read or change this table and never across I/O or while a cache lock is taken.
 _jwks_flights: dict = {}
+_jwks_flights_lock = threading.Lock()
 
 # Per-provider JWKS, keyed by provider id (#313). Separate from the cache above so a rotation
 # retry for one issuer cannot evict another's keys: sharing one entry across issuers would mean
@@ -97,6 +102,7 @@ def _get_oidc_jwks(force_refresh: bool = False) -> dict:
         cache_key=_JWKS_CACHE_KEY,
         force_refresh=force_refresh,
         label="the configured OIDC provider",
+        scope="oidc",
     )
 
 
@@ -111,6 +117,7 @@ def _load_jwks(
     direct: bool = False,
     verify=None,
     auth_token: Optional[str] = None,
+    scope: str = "default",
 ) -> dict:
     """Discovery-then-JWKS fetch, cached in ``cache`` under ``cache_key``.
 
@@ -123,27 +130,34 @@ def _load_jwks(
     outside ``lock``, so HTTP I/O never blocks threads that only need a cache hit; ``lock`` is
     held only to read/write the cache and the in-flight table.
     """
-    flight_key = (id(cache), cache_key)
-    with lock:
-        if force_refresh:
-            cache.pop(cache_key, None)
-        cached = cache.get(cache_key)
-        if cached is not None:
-            return cached
-        flight = _jwks_flights.get(flight_key)
-        leader = flight is None
+    flight_key = (scope, cache_key)
+    waited_for_older = False
+    while True:
+        with lock:
+            if force_refresh and not waited_for_older:
+                cache.pop(cache_key, None)
+            # A refresh caller never reads the cache: whatever is there was fetched before it
+            # asked, and may be exactly the pre-rotation key set it is trying to replace.
+            cached = None if force_refresh else cache.get(cache_key)
+            if cached is not None:
+                return cached
+        with _jwks_flights_lock:
+            flight = _jwks_flights.get(flight_key)
+            leader = flight is None
+            if leader:
+                flight = _JwksFlight(refresh=force_refresh)
+                _jwks_flights[flight_key] = flight
         if leader:
-            flight = _JwksFlight()
-            _jwks_flights[flight_key] = flight
-
-    if not leader:
+            break
+        if force_refresh and not waited_for_older:
+            # This flight began before the caller asked for fresh keys, so its result may be the
+            # pre-rotation set. Let it finish, then join (or start) one that began afterwards.
+            _await_jwks_flight(flight, ignore_error=True)
+            waited_for_older = True
+            continue
         # Single flight (#244): one fetch per key is already under way, so wait for it instead of
-        # sending the IdP another. Nothing is granted on the strength of a failed fetch — the
-        # leader's exception is re-raised here, and no failure is ever cached.
-        flight.done.wait()
-        if flight.error is not None:
-            raise flight.error
-        return flight.result
+        # sending the IdP another. Nothing is granted on the strength of a failed fetch.
+        return _await_jwks_flight(flight)
 
     try:
         jwks = _fetch_jwks(url, label=label, direct=direct, verify=verify, auth_token=auth_token)
@@ -155,11 +169,39 @@ def _load_jwks(
         flight.error = e
         raise
     finally:
-        # Removed under the lock before waiters are released, so a call arriving after a failure
-        # starts a fresh fetch rather than inheriting the failed flight.
-        with lock:
-            _jwks_flights.pop(flight_key, None)
+        # Removed before waiters are released, so a call arriving after a failure starts a fresh
+        # fetch rather than inheriting the failed flight.
+        with _jwks_flights_lock:
+            if _jwks_flights.get(flight_key) is flight:
+                del _jwks_flights[flight_key]
         flight.done.set()
+
+
+def _await_jwks_flight(flight: _JwksFlight, ignore_error: bool = False) -> Optional[dict]:
+    """Wait (bounded) for another caller's fetch and return its keys, or raise.
+
+    Each waiter raises its own copy of the leader's exception, chained to it: the type survives
+    for callers that branch on it, and waiters do not mutate one shared traceback. A wait that
+    times out denies — it never yields empty or stale keys.
+    """
+    # Discovery then JWKS, each bounded by the HTTP timeout, plus slack for scheduling.
+    limit = 2 * config.OIDC_HTTP_TIMEOUT_SECONDS + 5
+    if not flight.done.wait(limit):
+        if ignore_error:
+            return None
+        raise TimeoutError(f"timed out after {limit}s waiting for a JWKS fetch already in progress")
+    if flight.error is not None:
+        if ignore_error:
+            return None
+        try:
+            err = copy.copy(flight.error)
+            err.__traceback__ = None
+        except Exception:
+            err = RuntimeError(f"JWKS fetch failed: {type(flight.error).__name__}")
+        raise err from flight.error
+    if flight.result is None:
+        raise RuntimeError("JWKS fetch finished without a key set")
+    return flight.result
 
 
 def _fetch_jwks(url: str, *, label: str, direct: bool, verify, auth_token: Optional[str]) -> dict:
@@ -239,6 +281,7 @@ def _get_provider_jwks(provider, force_refresh: bool = False) -> dict:
             cache=_provider_jwks_cache,
             lock=_provider_jwks_lock,
             cache_key=(provider.id, provider.jwks_uri),
+            scope="provider",
             force_refresh=force_refresh,
             label=f"provider {provider.id}",
             direct=True,
@@ -262,6 +305,7 @@ def _get_provider_jwks(provider, force_refresh: bool = False) -> dict:
         cache=_provider_jwks_cache,
         lock=_provider_jwks_lock,
         cache_key=(provider.id, provider.discovery_url),
+        scope="provider",
         force_refresh=force_refresh,
         label=f"provider {provider.id}",
         verify=_verify_for(provider),

@@ -113,11 +113,16 @@ logged at INFO (`Basic auth credentials rejected for '<username>' (<reason>)`) a
 | `expired` | The token matched but has expired |
 | `malformed` | An empty or non-string secret |
 
-The username is the one the caller claimed; it may not exist. The secret is never logged. Audit
-events are rate-limited to one per claimed username per 60 seconds, like the other
-`auth.denied_*` events (`auth.denied_unknown_user`, `auth.denied_inactive`,
-`auth.denied_lookup_error`, `auth.denied_service_account_source`), so a client retrying with a bad
-secret does not flood the log; the INFO line is written every time.
+The username is the one the caller claimed; it may not exist or may belong to someone else, so
+it is recorded as `detail.claimed_username`, never as the event's actor (which is `anonymous`) or
+resource. `detail.client` carries the caller's address when known. The secret is never logged.
+
+Audit events are rate-limited, separately from the other `auth.denied_*` events
+(`auth.denied_unknown_user`, `auth.denied_inactive`, `auth.denied_lookup_error`,
+`auth.denied_service_account_source`) so that rotating usernames cannot push those out: at most
+one event per (claimed username, reason) per 60 seconds, and at most 30 events per 60 seconds in
+total across all names. The INFO log line is written only when an event is emitted; suppressed
+repeats are logged at DEBUG.
 
 ## Artifact downloads are slow
 
