@@ -28,8 +28,6 @@ export const STATIC_API_ENDPOINTS = {
 export const DYNAMIC_API_ENDPOINTS = {
   USER_SERVICE_ACCOUNT_SOURCE: (userName: string) =>
     `/api/2.0/mlflow/users/${encodeURIComponent(userName)}/service-account-source`,
-  USER_IDENTITIES: (userName: string) =>
-    `/api/2.0/mlflow/users/${encodeURIComponent(userName)}/identities`,
   CURRENT_USER_TOKEN: (tokenId: number | string) =>
     `/api/2.0/mlflow/users/current/tokens/${encodeURIComponent(String(tokenId))}`,
   // Admin: another user's (or service account's) API tokens
