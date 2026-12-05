@@ -627,7 +627,10 @@ BEFORE_REQUEST_VALIDATORS.update(
         # on a gateway endpoint — it never reads one (issue #288). MLflow registers this
         # route POST-only, so there is no GET entry to bind.
         (INVOKE_SCORER, "POST"): validate_can_invoke_scorer,
-        # Gateway discovery routes name no endpoint: USE on any endpoint
+        # Gateway discovery routes name no endpoint — MLflow's handlers read only ``provider``,
+        # never ``gateway_path`` — so the gate is USE on any endpoint, resolved through every
+        # grant source (issue #496). They no longer share validate_gateway_proxy, which would
+        # open them whenever no deployments target is set.
         (GATEWAY_SUPPORTED_PROVIDERS, "GET"): validate_can_use_any_gateway_endpoint,
         (GATEWAY_SUPPORTED_MODELS, "GET"): validate_can_use_any_gateway_endpoint,
         # Gateway configuration reads are open to authenticated users (issue #366): the

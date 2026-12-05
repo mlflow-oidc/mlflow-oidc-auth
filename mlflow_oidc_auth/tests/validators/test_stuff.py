@@ -7,6 +7,7 @@ import pytest
 from flask import Flask
 
 from mlflow_oidc_auth.permissions import get_permission
+from mlflow_oidc_auth.tests import test_workspace_scoped_grants as scoped_grants
 from mlflow_oidc_auth.validators.stuff import (
     validate_can_create_gateway,
     validate_can_create_promptlab_run,
@@ -20,6 +21,10 @@ from mlflow_oidc_auth.validators.stuff import (
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
+
+# Fixture: a SQLite auth store installed as the store singleton, with alice in group "team".
+scoped_grants_store = scoped_grants.store
 
 
 @pytest.fixture
@@ -64,7 +69,14 @@ class TestValidateGatewayProxy:
     The previous tests here asserted extraction from ``name``/``gateway``/``target``
     query params, none of which MLflow ever reads — they codified the bypass rather
     than a requirement.
+
+    A deployments target is set for every test here unless the test removes it: without one
+    MLflow answers a GET itself (issue #496), which ``TestNoDeploymentsTarget`` covers.
     """
+
+    @pytest.fixture(autouse=True)
+    def _deployments_target(self, monkeypatch) -> None:
+        monkeypatch.setenv("MLFLOW_DEPLOYMENTS_TARGET", "http://deployments:7000")
 
     def test_post_resolves_the_endpoint_from_gateway_path(self, flask_app: Flask) -> None:
         """POST authorizes the endpoint named inside gateway_path."""
@@ -147,62 +159,69 @@ class TestValidateGatewayProxy:
             mock_store.list_gateway_endpoint_permissions.return_value = [perm]
             assert validate_gateway_proxy("alice") is False
 
-    def test_get_names_no_endpoint_and_falls_back_to_any_use(self, flask_app: Flask, monkeypatch) -> None:
+    @pytest.mark.parametrize("query", ["?gateway_path=api/2.0/endpoints", "?gateway_path=api/2.0/endpoints/", ""])
+    @pytest.mark.parametrize("may_use_any", [True, False])
+    def test_get_names_no_endpoint_and_needs_use_on_any(self, flask_app: Flask, query: str, may_use_any: bool) -> None:
         """A GET is the endpoint listing; _validate_gateway_path forbids naming one."""
-        monkeypatch.setenv("MLFLOW_DEPLOYMENTS_TARGET", "http://deployments:7000")
-        perm = MagicMock()
-        perm.permission = "EDIT"
-        with (
-            flask_app.test_request_context("/?gateway_path=api/2.0/endpoints", method="GET"),
-            patch("mlflow_oidc_auth.store.store") as mock_store,
-        ):
-            mock_store.list_gateway_endpoint_permissions.return_value = [perm]
-            assert validate_gateway_proxy("alice") is True
-        mock_store.list_gateway_endpoint_permissions.assert_called_once_with("alice")
-
-    def test_get_fallback_any_gateway_with_use(self, flask_app: Flask, monkeypatch) -> None:
-        """GET without explicit name falls back to listing all endpoint permissions."""
-        monkeypatch.setenv("MLFLOW_DEPLOYMENTS_TARGET", "http://deployments:7000")
-        perm = MagicMock()
-        perm.permission = "EDIT"
-
-        with (
-            flask_app.test_request_context("/", method="GET"),
-            patch("mlflow_oidc_auth.store.store") as mock_store,
-        ):
-            mock_store.list_gateway_endpoint_permissions.return_value = [perm]
-            result = validate_gateway_proxy("alice")
-
-        assert result is True
-        mock_store.list_gateway_endpoint_permissions.assert_called_once_with("alice")
-
-    def test_get_fallback_no_permissions(self, flask_app: Flask, monkeypatch) -> None:
-        """GET without explicit name returns False when user has no endpoint permissions."""
-        monkeypatch.setenv("MLFLOW_DEPLOYMENTS_TARGET", "http://deployments:7000")
-        with (
-            flask_app.test_request_context("/", method="GET"),
-            patch("mlflow_oidc_auth.store.store") as mock_store,
-        ):
-            mock_store.list_gateway_endpoint_permissions.return_value = []
-            result = validate_gateway_proxy("nobody")
-
-        assert result is False
-
-    @pytest.mark.parametrize("gateway_path", ["api/2.0/endpoints", "api/2.0/endpoints/", None])
-    def test_get_listing_is_allowed_without_a_deployments_target(self, flask_app: Flask, monkeypatch, gateway_path) -> None:
-        """Without a target MLflow answers the listing with an empty list, so no grant is needed (#496)."""
-        monkeypatch.delenv("MLFLOW_DEPLOYMENTS_TARGET", raising=False)
-        query = "" if gateway_path is None else f"?gateway_path={gateway_path}"
         with (
             flask_app.test_request_context(f"/{query}", method="GET"),
-            patch("mlflow_oidc_auth.store.store") as mock_store,
+            patch("mlflow_oidc_auth.validators.stuff.validate_can_use_any_gateway_endpoint", return_value=may_use_any) as mock_any,
         ):
-            mock_store.list_gateway_endpoint_permissions.return_value = []
+            assert validate_gateway_proxy("alice") is may_use_any
+        mock_any.assert_called_once_with("alice")
+
+
+class TestNoDeploymentsTarget:
+    """Without MLFLOW_DEPLOYMENTS_TARGET MLflow answers gateway-proxy itself (issue #496)."""
+
+    @pytest.fixture(autouse=True, params=["unset", "empty"])
+    def _no_target(self, request, monkeypatch) -> None:
+        # MLflow treats an empty value as no target, like an unset one.
+        if request.param == "unset":
+            monkeypatch.delenv("MLFLOW_DEPLOYMENTS_TARGET", raising=False)
+        else:
+            monkeypatch.setenv("MLFLOW_DEPLOYMENTS_TARGET", "")
+
+    def test_mlflow_answers_every_request_with_an_empty_list(self, flask_app: Flask) -> None:
+        """Pins the MLflow behaviour the GET shortcut relies on: no proxying, no endpoint names.
+
+        If an MLflow release starts serving something here without a target, this fails and
+        the shortcut in validate_gateway_proxy has to be revisited.
+        """
+        from mlflow.server.handlers import gateway_proxy_handler
+
+        for method, kwargs in (
+            ("GET", {"query_string": {"gateway_path": "gateway/other/invocations"}}),
+            ("GET", {"query_string": {"gateway_path": "api/2.0/endpoints"}}),
+            ("POST", {"json": {"gateway_path": "gateway/other/invocations"}}),
+        ):
+            with (
+                flask_app.test_request_context("/", method=method, **kwargs),
+                patch("requests.request", side_effect=AssertionError("proxied without a target")),
+            ):
+                assert gateway_proxy_handler() == {"endpoints": []}, method
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "?gateway_path=api/2.0/endpoints",
+            "?gateway_path=api/2.0/endpoints/",
+            "",
+            # MLflow ignores gateway_path without a target, so naming an endpoint changes nothing.
+            "?gateway_path=gateway/other/invocations",
+            "?gateway_path=api/2.0/endpoints&gateway_path=gateway/other/invocations",
+        ],
+    )
+    def test_a_get_needs_no_grant(self, flask_app: Flask, query: str) -> None:
+        with (
+            flask_app.test_request_context(f"/{query}", method="GET"),
+            patch("mlflow_oidc_auth.validators.stuff.validate_can_use_any_gateway_endpoint", side_effect=AssertionError("checked")),
+            patch("mlflow_oidc_auth.utils.permissions.can_use_gateway_endpoint", side_effect=AssertionError("checked")),
+        ):
             assert validate_gateway_proxy("nobody") is True
 
-    def test_post_still_needs_update_without_a_deployments_target(self, flask_app: Flask, monkeypatch) -> None:
-        """Only the listing is opened; an invocation is still checked."""
-        monkeypatch.delenv("MLFLOW_DEPLOYMENTS_TARGET", raising=False)
+    def test_a_post_is_still_checked(self, flask_app: Flask) -> None:
+        """Only GETs are opened; an invocation still needs UPDATE on the endpoint it names."""
         with (
             flask_app.test_request_context("/", method="POST", json={"gateway_path": "gateway/secret/invocations"}),
             patch("mlflow_oidc_auth.utils.permissions.can_update_gateway_endpoint", return_value=False) as mock_upd,
@@ -210,21 +229,105 @@ class TestValidateGatewayProxy:
             assert validate_gateway_proxy("nobody") is False
         mock_upd.assert_called_once_with("secret", "nobody")
 
+    def test_a_post_naming_no_endpoint_is_still_refused(self, flask_app: Flask) -> None:
+        with flask_app.test_request_context("/", method="POST", json={}):
+            assert validate_gateway_proxy("nobody") is False
+
 
 class TestValidateCanUseAnyGatewayEndpoint:
-    """The gateway discovery routes' check, which no deployments target changes."""
+    """The any-endpoint check counts every grant source, as a named endpoint does (issue #496).
+
+    It gates the gateway discovery routes and, with a deployments target set, the gateway-proxy
+    listing. Grants are real rows in a SQLite auth store; the tracking store's endpoints are stubbed.
+    """
+
+    @pytest.fixture
+    def endpoints(self, monkeypatch):
+        names: list[str] = []
+        tracking_store = SimpleNamespace(list_gateway_endpoints=lambda: [SimpleNamespace(name=n) for n in names])
+        monkeypatch.setattr("mlflow_oidc_auth.validators.stuff._get_tracking_store", lambda: tracking_store)
+        return names
+
+    @staticmethod
+    def _may_use_any(workspace="team-a") -> bool:
+        scoped_grants._clear_cache()
+        with scoped_grants.in_workspace(workspace):
+            return validate_can_use_any_gateway_endpoint(scoped_grants.ALICE)
+
+    def test_no_grant_means_no(self, scoped_grants_store, endpoints) -> None:
+        endpoints.append("chat")
+        assert self._may_use_any() is False
+
+    @pytest.mark.parametrize(("permission", "expected"), [("READ", False), ("USE", True), ("MANAGE", True), ("NO_PERMISSIONS", False)])
+    def test_a_direct_grant(self, scoped_grants_store, endpoints, permission, expected) -> None:
+        with scoped_grants.in_workspace("team-a"):
+            scoped_grants_store.create_gateway_endpoint_permission("chat", scoped_grants.ALICE, permission)
+        assert self._may_use_any() is expected
+
+    def test_a_group_grant_counts(self, scoped_grants_store, endpoints) -> None:
+        with scoped_grants.in_workspace("team-a"):
+            scoped_grants_store.create_group_gateway_endpoint_permission("team", "chat", "USE")
+        assert self._may_use_any() is True
+
+    def test_a_group_grant_on_an_endpoint_only_a_deployments_target_serves_counts(self, scoped_grants_store, endpoints) -> None:
+        """The candidates include every name the user's groups hold a grant on, not only tracked endpoints."""
+        with scoped_grants.in_workspace("team-a"):
+            scoped_grants_store.create_group_gateway_endpoint_permission("team", "remote-chat", "USE")
+        assert endpoints == []
+        assert self._may_use_any() is True
+
+    def test_a_user_regex_grant_counts_for_an_existing_endpoint(self, scoped_grants_store, endpoints) -> None:
+        with scoped_grants.in_workspace("team-a"):
+            scoped_grants_store.create_gateway_endpoint_regex_permission("^chat", 1, "USE", scoped_grants.ALICE)
+        assert self._may_use_any() is False, "a pattern alone names no endpoint"
+        endpoints.append("chat-gpt")
+        assert self._may_use_any() is True
+
+    def test_a_group_regex_grant_counts(self, scoped_grants_store, endpoints) -> None:
+        endpoints.append("chat-gpt")
+        with scoped_grants.in_workspace("team-a"):
+            scoped_grants_store.create_group_gateway_endpoint_regex_permission("team", "^chat", 1, "USE")
+        assert self._may_use_any() is True
+
+    def test_a_direct_deny_beats_a_group_use(self, scoped_grants_store, endpoints) -> None:
+        """The effective permission decides, so a user-level NO_PERMISSIONS still wins (user before group)."""
+        with scoped_grants.in_workspace("team-a"):
+            scoped_grants_store.create_gateway_endpoint_permission("chat", scoped_grants.ALICE, "NO_PERMISSIONS")
+            scoped_grants_store.create_group_gateway_endpoint_permission("team", "chat", "USE")
+        assert self._may_use_any() is False
+
+    def test_the_default_permission_counts_for_an_existing_endpoint(self, scoped_grants_store, endpoints, monkeypatch) -> None:
+        from mlflow_oidc_auth.config import config
+
+        # With workspaces enabled the workspace permission stands in for the default instead.
+        monkeypatch.setattr(config, "MLFLOW_ENABLE_WORKSPACES", False)
+        monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", "USE")
+        assert self._may_use_any(None) is False, "no endpoint, nothing to use"
+        endpoints.append("chat")
+        assert self._may_use_any(None) is True
+
+    def test_the_workspace_permission_counts_for_an_endpoint_in_it(self, scoped_grants_store, endpoints) -> None:
+        endpoints.append("chat")
+        scoped_grants_store.create_workspace_permission("team-a", scoped_grants.ALICE, "USE")
+        assert self._may_use_any("team-a") is True
+
+    def test_a_grant_in_another_workspace_does_not_count(self, scoped_grants_store, endpoints) -> None:
+        endpoints.append("chat")
+        with scoped_grants.in_workspace("team-b"):
+            scoped_grants_store.create_group_gateway_endpoint_permission("team", "chat", "USE")
+        assert self._may_use_any("team-a") is False
+        assert self._may_use_any("team-b") is True
 
     @pytest.mark.parametrize("target", ["http://deployments:7000", None])
-    @pytest.mark.parametrize(("permissions", "expected"), [([], False), (["READ"], False), (["USE"], True), (["READ", "MANAGE"], True)])
-    def test_needs_use_on_an_endpoint(self, monkeypatch, target, permissions, expected) -> None:
+    def test_a_deployments_target_changes_nothing(self, scoped_grants_store, endpoints, monkeypatch, target) -> None:
         if target is None:
             monkeypatch.delenv("MLFLOW_DEPLOYMENTS_TARGET", raising=False)
         else:
             monkeypatch.setenv("MLFLOW_DEPLOYMENTS_TARGET", target)
-        with patch("mlflow_oidc_auth.store.store") as mock_store:
-            mock_store.list_gateway_endpoint_permissions.return_value = [SimpleNamespace(permission=p) for p in permissions]
-            assert validate_can_use_any_gateway_endpoint("alice") is expected
-        mock_store.list_gateway_endpoint_permissions.assert_called_once_with("alice")
+        assert self._may_use_any() is False
+        with scoped_grants.in_workspace("team-a"):
+            scoped_grants_store.create_group_gateway_endpoint_permission("team", "chat", "USE")
+        assert self._may_use_any() is True
 
 
 # ---------------------------------------------------------------------------
