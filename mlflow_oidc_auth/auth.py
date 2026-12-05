@@ -49,6 +49,22 @@ _jwks_cache_lock = threading.Lock()
 
 _JWKS_CACHE_KEY = "jwks"
 
+
+class _JwksFlight:
+    """One JWKS fetch in progress; concurrent callers for the same key wait on it (#244)."""
+
+    __slots__ = ("done", "result", "error")
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.result: Optional[dict] = None
+        self.error: Optional[BaseException] = None
+
+
+# In-flight fetches keyed by ``(id(cache), cache_key)``. Guarded by the cache lock passed to
+# ``_load_jwks`` (the two caches use different locks, and their keys never collide).
+_jwks_flights: dict = {}
+
 # Per-provider JWKS, keyed by provider id (#313). Separate from the cache above so a rotation
 # retry for one issuer cannot evict another's keys: sharing one entry across issuers would mean
 # every failed signature refetched whichever provider happened to be there, and two issuers with
@@ -102,17 +118,56 @@ def _load_jwks(
     lands in, and a deployment silently takes one or the other depending on whether its provider
     names a key source — so two implementations would mean a fix applied to the branch under
     test having no effect on the branch a real deployment runs.
+
+    Concurrent misses for one cache key share a single fetch (#244). The fetch itself still runs
+    outside ``lock``, so HTTP I/O never blocks threads that only need a cache hit; ``lock`` is
+    held only to read/write the cache and the in-flight table.
     """
+    flight_key = (id(cache), cache_key)
     with lock:
         if force_refresh:
             cache.pop(cache_key, None)
         cached = cache.get(cache_key)
         if cached is not None:
             return cached
+        flight = _jwks_flights.get(flight_key)
+        leader = flight is None
+        if leader:
+            flight = _JwksFlight()
+            _jwks_flights[flight_key] = flight
 
-    # Fetched outside the lock, so HTTP I/O does not block other threads. Timeouts are
-    # essential: without them a hung IdP holds request threads until the OS-level TCP timeout
-    # (~2 minutes), and authentication failures cascade.
+    if not leader:
+        # Single flight (#244): one fetch per key is already under way, so wait for it instead of
+        # sending the IdP another. Nothing is granted on the strength of a failed fetch — the
+        # leader's exception is re-raised here, and no failure is ever cached.
+        flight.done.wait()
+        if flight.error is not None:
+            raise flight.error
+        return flight.result
+
+    try:
+        jwks = _fetch_jwks(url, label=label, direct=direct, verify=verify, auth_token=auth_token)
+        with lock:
+            cache[cache_key] = jwks
+        flight.result = jwks
+        return jwks
+    except BaseException as e:
+        flight.error = e
+        raise
+    finally:
+        # Removed under the lock before waiters are released, so a call arriving after a failure
+        # starts a fresh fetch rather than inheriting the failed flight.
+        with lock:
+            _jwks_flights.pop(flight_key, None)
+        flight.done.set()
+
+
+def _fetch_jwks(url: str, *, label: str, direct: bool, verify, auth_token: Optional[str]) -> dict:
+    """The network half of :func:`_load_jwks`. Never called with a cache lock held.
+
+    Timeouts are essential: without them a hung IdP holds request threads until the OS-level TCP
+    timeout (~2 minutes), and authentication failures cascade.
+    """
     timeout = config.OIDC_HTTP_TIMEOUT_SECONDS
     if verify is None:
         verify = config.OIDC_VERIFY_SSL
@@ -134,15 +189,10 @@ def _load_jwks(
         logger.debug("Fetching JWKS from %s", jwks_uri)
         # Redirects are not followed on either fetch: this decides which signatures are valid,
         # so a 302 must be a visible configuration error rather than a silent change of source.
-        jwks = http_client.get(jwks_uri, timeout=timeout, verify=verify, allow_redirects=False, **extra).json()
+        return http_client.get(jwks_uri, timeout=timeout, verify=verify, allow_redirects=False, **extra).json()
     except requests.exceptions.RequestException as e:
         logger.error("Failed to fetch JWKS for %s: %s", label, e)
         raise
-
-    with lock:
-        cache[cache_key] = jwks
-
-    return jwks
 
 
 def _get_provider_jwks(provider, force_refresh: bool = False) -> dict:
