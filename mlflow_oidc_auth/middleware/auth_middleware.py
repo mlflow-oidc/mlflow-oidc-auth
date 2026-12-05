@@ -38,8 +38,10 @@ from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import RESOURCE_DOES_NOT_EXIST, ErrorCode
 
 from mlflow_oidc_auth.audit import emit_audit_event
-from mlflow_oidc_auth.auth import validate_token
+from mlflow_oidc_auth.auth import JwksNeedsFetch, jwks_offline, validate_token
 from mlflow_oidc_auth.store import store
+from mlflow_oidc_auth.repository.user_token import TokenCheck
+from mlflow_oidc_auth.middleware.proxy_headers_middleware import client_address
 from mlflow_oidc_auth.utils.group_detection import call_group_detection_plugin
 from mlflow_oidc_auth.group_patterns import BY_PATTERN, admitting_rule, normalize_group_values
 from mlflow_oidc_auth.utils.oidc_field_extraction import extract_username, extract_display_name, BEARER_TOKEN_SOURCE
@@ -62,18 +64,24 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 _BASIC_AUTH_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlflow-oidc-basic-auth")
 
 
-# Bearer validation may do synchronous JWKS HTTP (#244). Its own bounded pool, so a slow IdP can
-# occupy at most these threads and never starves the default executor other code relies on.
+# Bearer validation that needs the IdP (a JWKS fetch, or waiting for one) runs here (#244). Its
+# own bounded pool, so a slow IdP can occupy at most these threads and never starves the default
+# executor; tokens whose keys are cached never reach it.
 # ``validate_token`` reads only module/config state — no ContextVars — so running it through
 # ``run_in_executor`` (which does not copy the context) is safe; the ContextVar writes stay in
 # the request task.
 _BEARER_AUTH_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="mlflow-oidc-bearer-auth")
 
 
-def _authenticate_basic_auth_sync(username: str, password: str):
+def _authenticate_basic_auth_sync(username: str, password: str) -> TokenCheck:
     """Resolve the lazy store and verify one basic-auth credential in a worker thread.
 
-    Returns a ``TokenCheck`` (truthy only when valid).
+    Parameters:
+        username: The normalised username.
+        password: The presented access token (never logged).
+
+    Returns:
+        A ``TokenCheck``: truthy only when the credential is valid, otherwise the reason it was not.
     """
     return store.check_user_token(username, password)
 
@@ -144,26 +152,48 @@ _denial_audit_lock = threading.Lock()
 # evict the entries that suppress repeats of real denials (revoked sessions, deactivated users),
 # and an unbounded stream of distinct names would otherwise flood the audit log.
 BAD_CREDENTIALS_AUDIT_BUDGET = 30  # events per window across all names
+BAD_CREDENTIALS_SUPPRESSED_EVENT = "auth.denied_bad_credentials_suppressed"
 _bad_credentials_seen: TTLCache = TTLCache(maxsize=1024, ttl=DENIAL_AUDIT_WINDOW_SECONDS)
 _bad_credentials_lock = threading.Lock()
-_bad_credentials_window = {"start": 0.0, "count": 0}
+# ``suppressed`` counts events dropped for want of budget; ``marked`` is set once the window's
+# "budget exceeded" marker has been emitted, so the loss is visible without being another flood.
+_bad_credentials_window = {"start": 0.0, "count": 0, "suppressed": 0, "marked": False}
 
 
-def _should_audit_bad_credentials(claimed: str, reason: str) -> bool:
-    """Whether to write an audit event: first per (claimed name, reason) per window, within the global budget."""
+def _should_audit_bad_credentials(claimed: str, reason: str) -> Tuple[bool, list]:
+    """Decide whether to write an audit event for a failed credential.
+
+    Parameters:
+        claimed: The username the caller claimed (untrusted).
+        reason: The ``TokenCheck`` value, or ``"invalid"``.
+
+    Returns:
+        ``(emit, notices)``. ``emit`` is True for the first failure per (claimed username, reason)
+        per window, within the global budget. ``notices`` lists ``detail`` dicts for suppression
+        markers to emit: one when the budget is first exceeded in a window, and one summarising the
+        count when a window that dropped events closes. Without them a flood of fake usernames
+        could exhaust the budget and hide a real brute force.
+    """
     key = (claimed, reason)
     now = time.monotonic()
+    notices: list = []
     with _bad_credentials_lock:
+        window = _bad_credentials_window
+        if now - window["start"] >= DENIAL_AUDIT_WINDOW_SECONDS:
+            if window["suppressed"]:
+                notices.append({"state": "window_closed", "suppressed": window["suppressed"], "budget": BAD_CREDENTIALS_AUDIT_BUDGET})
+            window.update(start=now, count=0, suppressed=0, marked=False)
         if key in _bad_credentials_seen:
-            return False
-        if now - _bad_credentials_window["start"] >= DENIAL_AUDIT_WINDOW_SECONDS:
-            _bad_credentials_window["start"] = now
-            _bad_credentials_window["count"] = 0
-        if _bad_credentials_window["count"] >= BAD_CREDENTIALS_AUDIT_BUDGET:
-            return False
-        _bad_credentials_window["count"] += 1
+            return False, notices
+        if window["count"] >= BAD_CREDENTIALS_AUDIT_BUDGET:
+            window["suppressed"] += 1
+            if not window["marked"]:
+                window["marked"] = True
+                notices.append({"state": "budget_exceeded", "budget": BAD_CREDENTIALS_AUDIT_BUDGET})
+            return False, notices
+        window["count"] += 1
         _bad_credentials_seen[key] = True
-        return True
+        return True, notices
 
 
 def _should_audit_denial(username: str, reason: str) -> bool:
@@ -540,17 +570,35 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return False, None, "Invalid basic auth format"
 
     @staticmethod
-    def _record_bad_credentials(username: str, outcome, client: Optional[str] = None) -> None:
+    def _record_bad_credentials(username: str, outcome: object, client: Optional[str] = None) -> None:
         """Log and (rate-limited) audit a rejected basic-auth credential, with the reason.
 
         Operator-only: the reason is never part of the response. The presented secret is never
         logged. ``username`` is whatever the caller typed and may not exist or may belong to
         someone else, so it is recorded as data in ``detail`` and never as the audit actor or
         resource — otherwise anyone could write audit events attributed to any user.
+
+        Parameters:
+            username: The claimed, lower-cased username.
+            outcome: The ``TokenCheck`` the store returned. A value without one (a store that
+                returns a plain bool) is reported with the reason ``"invalid"``.
+            client: The caller's address (see :func:`client_address`), or None.
+
+        Returns:
+            None.
         """
         reason = getattr(outcome, "value", None) or "invalid"
         claimed = username[:_CLAIMED_USERNAME_MAX]
-        if _should_audit_bad_credentials(claimed, reason):
+        emit, notices = _should_audit_bad_credentials(claimed, reason)
+        for notice in notices:
+            logger.warning(
+                "Failed basic-auth credentials exceeded the audit budget (%s per %ss); further events are suppressed (%s)",
+                BAD_CREDENTIALS_AUDIT_BUDGET,
+                DENIAL_AUDIT_WINDOW_SECONDS,
+                notice["state"],
+            )
+            emit_audit_event(BAD_CREDENTIALS_SUPPRESSED_EVENT, actor="anonymous", resource_type="user", detail=notice, status="denied")
+        if emit:
             logger.info("Basic auth credentials rejected for %r (%s)", claimed, reason)
             detail = {"reason": reason, "method": AUTH_METHOD_BASIC, "claimed_username": claimed}
             if client:
@@ -827,10 +875,17 @@ class AuthMiddleware(BaseHTTPMiddleware):
         try:
             token = auth_header.split(" ", 1)[1]
             # Validate token and extract user info
-            # Off the event loop: a JWKS cache miss does synchronous HTTP to the IdP (#244). Only this
-            # pure-compute/network step moves; the ContextVar writes and DB lookups below must stay
-            # in this task so the markers reach ``dispatch``.
-            payload = await asyncio.get_running_loop().run_in_executor(_BEARER_AUTH_EXECUTOR, validate_token, token)
+            # A token whose keys are cached is validated right here: that is CPU only, so it neither
+            # waits for nor occupies a pool thread. Only one that needs the IdP (a cache miss, a
+            # fetch already in flight, or a key rotation) goes to the bounded pool, where the
+            # synchronous HTTP cannot block the event loop (#244). Only validation moves; the
+            # ContextVar writes and DB lookups below must stay in this task so the markers reach
+            # ``dispatch``.
+            try:
+                with jwks_offline():
+                    payload = validate_token(token)
+            except JwksNeedsFetch:
+                payload = await asyncio.get_running_loop().run_in_executor(_BEARER_AUTH_EXECUTOR, validate_token, token)
 
             provider = self._provider_for(token)
             if provider is not None and not getattr(provider, "interactive", True):
@@ -997,7 +1052,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # Try basic authentication first
         auth_header = request.headers.get("authorization")
         if auth_header and auth_header.startswith("Basic "):
-            host = getattr(getattr(request, "client", None), "host", None)
+            # Trusted-proxy aware: the forwarded address when TRUSTED_PROXIES vouches for one,
+            # otherwise the direct peer.
+            try:
+                host = client_address(request.scope)
+            except Exception:
+                host = None
             return await self._authenticate_basic_auth(auth_header, host if isinstance(host, str) else None)
 
         # Try bearer token authentication

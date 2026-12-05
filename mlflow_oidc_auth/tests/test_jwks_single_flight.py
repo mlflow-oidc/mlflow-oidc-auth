@@ -64,6 +64,15 @@ def _run_concurrently(fn, n=N):
     return results, errors
 
 
+@pytest.fixture(autouse=True)
+def _clean_flight_state():
+    auth._jwks_flights.clear()
+    auth._jwks_history.clear()
+    yield
+    auth._jwks_flights.clear()
+    auth._jwks_history.clear()
+
+
 @pytest.fixture
 def cache():
     return TTLCache(maxsize=4, ttl=300), threading.Lock()
@@ -173,12 +182,94 @@ def test_refresh_caller_never_accepts_a_fetch_that_began_before_it(cache):
     assert refreshed["keys"][0]["kid"] == "v1", "the refresh joined a fetch that began before it asked"
 
 
-def test_concurrent_refreshes_share_at_most_one_new_fetch(cache):
+def test_a_burst_of_refreshes_shares_exactly_one_fetch(cache):
     idp = FakeIdP()
     with patch.object(auth.http_client, "get", idp.get):
         results, errors = _run_concurrently(lambda: _load(*cache, force_refresh=True))
     assert not errors and results == [JWKS] * N
-    assert idp.calls <= 4  # a leader, plus at most one follow-up flight (2 requests each)
+    assert idp.calls == 2  # one discovery + one JWKS for the whole burst
+
+
+def test_late_refresh_callers_accept_the_fetch_that_began_after_they_asked(cache):
+    idp = FakeIdP(delay=0.3)
+    results = []
+    with patch.object(auth.http_client, "get", idp.get):
+        leader = threading.Thread(target=lambda: results.append(_load(*cache, force_refresh=True)))
+        leader.start()
+        time.sleep(0.1)
+        results.append(_load(*cache, force_refresh=True))  # arrives mid-flight, after the leader began
+        leader.join(10)
+    assert results == [JWKS, JWKS]
+    assert idp.calls == 2
+
+
+def test_refreshes_are_rate_limited_per_key(cache):
+    """A bad-signature token cannot make every request hit the IdP."""
+    idp = FakeIdP(delay=0)
+    with patch.object(auth.http_client, "get", idp.get):
+        _load(*cache, force_refresh=True)
+        assert idp.calls == 2
+        for _ in range(5):
+            assert _load(*cache, force_refresh=True) == JWKS
+        assert idp.calls == 2, "a refresh inside the cooldown must reuse the keys fetched moments ago"
+        auth._jwks_history[("test", "k")]["refresh_start"] -= int((auth._JWKS_REFRESH_COOLDOWN_SECONDS + 1) * 1e9)
+        auth._jwks_history[("test", "k")]["start"] = 0
+        _load(*cache, force_refresh=True)
+        assert idp.calls == 4
+
+
+def test_a_leader_rechecks_the_cache_before_fetching(cache):
+    """A flight that finished between this caller's cache miss and its registration is not repeated."""
+    idp = FakeIdP(delay=0)
+    real = auth._jwks_flights_lock
+
+    class FillsCacheOnFirstEntry:
+        done = False
+
+        def __enter__(self):
+            real.acquire()
+            if not self.done:
+                FillsCacheOnFirstEntry.done = True
+                cache[0]["k"] = JWKS  # the previous leader finished just now
+
+        def __exit__(self, *exc):
+            real.release()
+
+    with patch.object(auth, "_jwks_flights_lock", FillsCacheOnFirstEntry()), patch.object(auth.http_client, "get", idp.get):
+        assert _load(*cache) == JWKS
+    assert idp.calls == 0
+
+
+def test_offline_mode_serves_cached_keys_while_a_fetch_hangs_and_refuses_to_block(cache):
+    release = threading.Event()
+
+    class HungIdP(FakeIdP):
+        def get(self, url, **kwargs):
+            release.wait(10)
+            return super().get(url, **kwargs)
+
+    idp = HungIdP(delay=0)
+    cache[0]["k"] = JWKS
+    leader = threading.Thread(target=_load, args=cache, kwargs={"force_refresh": True})
+    with patch.object(auth.http_client, "get", idp.get):
+        leader.start()
+        time.sleep(0.1)  # a refresh fetch is hanging
+        start = time.monotonic()
+        with auth.jwks_offline():
+            assert _load(*cache) == JWKS  # cached keys: no waiting
+            with pytest.raises(auth.JwksNeedsFetch):
+                _load(*cache, force_refresh=True)  # would have to wait for the hung fetch
+        assert time.monotonic() - start < 0.5
+        release.set()
+        leader.join(10)
+
+
+def test_offline_mode_never_fetches(cache):
+    idp = FakeIdP(delay=0)
+    with patch.object(auth.http_client, "get", idp.get), auth.jwks_offline():
+        with pytest.raises(auth.JwksNeedsFetch):
+            _load(*cache)
+    assert idp.calls == 0
 
 
 def test_waiters_get_their_own_exception_of_the_same_type_chained_to_the_leaders(cache):
@@ -187,9 +278,10 @@ def test_waiters_get_their_own_exception_of_the_same_type_chained_to_the_leaders
         results, errors = _run_concurrently(lambda: _load(*cache))
     assert len(errors) == N
     assert all(type(e) is requests.exceptions.ConnectionError for e in errors)
-    assert len({id(e) for e in errors}) == N or len({id(e) for e in errors}) > 1
+    # The leader raises the original; each of the other N-1 raises its own copy.
+    assert len({id(e) for e in errors}) == N
     causes = [e.__cause__ for e in errors if e.__cause__ is not None]
-    assert causes, "waiters must chain to the leader's error"
+    assert len(causes) == N - 1, "every waiter must chain to the leader's error"
     assert all(type(c) is requests.exceptions.ConnectionError for c in causes)
 
 

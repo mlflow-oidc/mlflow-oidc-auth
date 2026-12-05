@@ -24,7 +24,7 @@ def _fresh_denial_cache():
     def reset():
         mw._denial_audit_seen.clear()
         mw._bad_credentials_seen.clear()
-        mw._bad_credentials_window.update(start=0.0, count=0)
+        mw._bad_credentials_window.update(start=0.0, count=0, suppressed=0, marked=False)
 
     reset()
     yield
@@ -35,36 +35,56 @@ def _basic(username, secret):
     return "Basic " + base64.b64encode(f"{username}:{secret}".encode()).decode()
 
 
+def _needs_fetch_once(inner):
+    """A validate_token double: refuses offline (as a cache miss does), then validates for real."""
+
+    def validate(token):
+        from mlflow_oidc_auth.auth import _jwks_offline, JwksNeedsFetch
+
+        if _jwks_offline.get():
+            raise JwksNeedsFetch("miss")
+        return inner(token)
+
+    return validate
+
+
 class TestBearerValidationOffTheLoop:
     @pytest.mark.asyncio
-    async def test_validation_runs_in_a_worker_thread(self, middleware):
-        threads = []
-
-        def validate(token):
-            threads.append(threading.current_thread())
-            raise ValueError("stop here")
-
-        with patch.object(mw, "validate_token", validate):
-            ok, _, _ = await middleware._authenticate_bearer_token("Bearer tok")
-        assert ok is False
-        assert threads and threads[0] is not threading.current_thread()
-
-    @pytest.mark.asyncio
-    async def test_validation_uses_the_dedicated_bounded_pool(self, middleware):
+    async def test_a_cache_miss_is_validated_in_the_bearer_pool(self, middleware):
         names = []
 
-        def validate(token):
+        def inner(token):
             names.append(threading.current_thread().name)
             raise ValueError("stop here")
 
-        with patch.object(mw, "validate_token", validate):
-            await middleware._authenticate_bearer_token("Bearer tok")
+        with patch.object(mw, "validate_token", _needs_fetch_once(inner)):
+            ok, _, _ = await middleware._authenticate_bearer_token("Bearer tok")
+        assert ok is False
         assert names[0].startswith("mlflow-oidc-bearer-auth")
         assert mw._BEARER_AUTH_EXECUTOR._max_workers == 8
 
     @pytest.mark.asyncio
+    async def test_cached_keys_validate_inline_even_with_the_pool_saturated(self, middleware):
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+        blockers = [loop.run_in_executor(mw._BEARER_AUTH_EXECUTOR, release.wait, 10) for _ in range(8)]
+        calls = []
+
+        def cached(token):
+            calls.append(threading.current_thread())
+            raise ValueError("stop here")  # a cache hit: no JwksNeedsFetch
+
+        try:
+            with patch.object(mw, "validate_token", cached):
+                await asyncio.wait_for(middleware._authenticate_bearer_token("Bearer tok"), timeout=2)
+        finally:
+            release.set()
+            await asyncio.gather(*blockers)
+        assert calls == [threading.current_thread()]
+
+    @pytest.mark.asyncio
     async def test_a_slow_jwks_fetch_does_not_block_the_loop(self, middleware):
-        def slow_validate(token):
+        def slow(token):
             time.sleep(0.5)  # stands in for a synchronous JWKS fetch
             raise ValueError("stop here")
 
@@ -77,7 +97,7 @@ class TestBearerValidationOffTheLoop:
                 ticks += 1
 
         task = asyncio.create_task(ticker())
-        with patch.object(mw, "validate_token", slow_validate):
+        with patch.object(mw, "validate_token", _needs_fetch_once(slow)):
             await middleware._authenticate_bearer_token("Bearer tok")
         task.cancel()
         assert ticks >= 10, "the event loop stalled while the token was being validated"
@@ -151,7 +171,8 @@ class TestFailedBasicAuthCredentials:
         with patch.object(mw, "store", store), patch.object(mw, "emit_audit_event") as emit:
             for i in range(mw.BAD_CREDENTIALS_AUDIT_BUDGET + 50):
                 await middleware._authenticate_basic_auth(_basic(f"user{i}@example.com", "x"))
-        assert emit.call_count == mw.BAD_CREDENTIALS_AUDIT_BUDGET
+        events = [c for c in emit.call_args_list if c.args[0] == "auth.denied_bad_credentials"]
+        assert len(events) == mw.BAD_CREDENTIALS_AUDIT_BUDGET
         assert ("victim", "inactive") in mw._denial_audit_seen
         assert len(mw._denial_audit_seen) == 1
 
@@ -164,3 +185,39 @@ class TestFailedBasicAuthCredentials:
                 await middleware._authenticate_basic_auth(_basic("a@example.com", "x"))
         rejected = [r for r in caplog.records if "credentials rejected" in r.getMessage()]
         assert [r.levelno for r in rejected] == [logging.INFO, logging.DEBUG, logging.DEBUG]
+
+    @pytest.mark.asyncio
+    async def test_exhausting_the_budget_leaves_a_visible_marker_once_and_a_summary_later(self, middleware, caplog):
+        store = MagicMock()
+        store.check_user_token.return_value = TokenCheck.UNKNOWN
+        with caplog.at_level(logging.WARNING, logger="uvicorn"), patch.object(mw, "store", store), patch.object(mw, "emit_audit_event") as emit:
+            for i in range(mw.BAD_CREDENTIALS_AUDIT_BUDGET + 20):
+                await middleware._authenticate_basic_auth(_basic(f"user{i}@example.com", "x"))
+            markers = [c for c in emit.call_args_list if c.args[0] == mw.BAD_CREDENTIALS_SUPPRESSED_EVENT]
+            assert len(markers) == 1 and markers[0].kwargs["detail"]["state"] == "budget_exceeded"
+            assert "exceeded the audit budget" in caplog.text
+            mw._bad_credentials_window["start"] -= mw.DENIAL_AUDIT_WINDOW_SECONDS + 1  # the window closes
+            await middleware._authenticate_basic_auth(_basic("late@example.com", "x"))
+        closed = [c.kwargs["detail"] for c in emit.call_args_list if c.args[0] == mw.BAD_CREDENTIALS_SUPPRESSED_EVENT][1:]
+        assert closed == [{"state": "window_closed", "suppressed": 20, "budget": mw.BAD_CREDENTIALS_AUDIT_BUDGET}]
+
+    @pytest.mark.asyncio
+    async def test_a_store_returning_a_plain_bool_is_reported_as_invalid(self, middleware):
+        store = MagicMock()
+        store.check_user_token.return_value = False
+        with patch.object(mw, "store", store), patch.object(mw, "emit_audit_event") as emit:
+            await middleware._authenticate_basic_auth(_basic("a@example.com", "x"))
+        assert emit.call_args.kwargs["detail"]["reason"] == "invalid"
+
+    @pytest.mark.asyncio
+    async def test_the_audited_client_is_the_trusted_proxy_aware_address(self, middleware):
+        from mlflow_oidc_auth.middleware.proxy_headers_middleware import FORWARDED_CLIENT_SCOPE_KEY
+
+        store = MagicMock()
+        store.check_user_token.return_value = TokenCheck.MISMATCH
+        request = MagicMock()
+        request.headers = {"authorization": _basic("a@example.com", "x")}
+        request.scope = {"client": ("10.0.0.1", 1234), FORWARDED_CLIENT_SCOPE_KEY: "198.51.100.7"}
+        with patch.object(mw, "store", store), patch.object(mw, "emit_audit_event") as emit:
+            await middleware._authenticate_user(request)
+        assert emit.call_args.kwargs["detail"]["client"] == "198.51.100.7"

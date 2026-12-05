@@ -85,6 +85,7 @@ from mlflow_oidc_auth.repository.workspace_group_regex_permission import (
     WorkspaceGroupRegexPermissionRepository,
 )
 from mlflow_oidc_auth.repository.workspace_rule import WorkspaceGroupRuleRepository
+from mlflow_oidc_auth.repository.user_token import TokenCheck
 
 
 class SqlAlchemyStore:
@@ -442,8 +443,17 @@ class SqlAlchemyStore:
         """Whether ``password`` is a live access token of ``username`` (issue #189)."""
         return self.user_token_repo.authenticate(username, password)
 
-    def check_user_token(self, username: str, password: str):
-        """Like :meth:`authenticate_user`, but returns a ``TokenCheck``: truthy when valid, else the operator-only reason (#244)."""
+    def check_user_token(self, username: str, password: str) -> TokenCheck:
+        """Like :meth:`authenticate_user`, but says why a credential failed (#244).
+
+        Parameters:
+            username: The normalised username.
+            password: The presented access token.
+
+        Returns:
+            ``TokenCheck.OK`` (truthy) when valid, otherwise the failure reason. The reason is for
+            the operator's audit trail and must never reach the client.
+        """
         return self.user_token_repo.check(username, password)
 
     def create_user_token(self, username: str, name: str, expires_at: datetime, created_by: Optional[str]):

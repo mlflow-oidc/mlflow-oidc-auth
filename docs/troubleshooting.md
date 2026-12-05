@@ -112,10 +112,11 @@ logged at INFO (`Basic auth credentials rejected for '<username>' (<reason>)`) a
 | `hash_mismatch` | The prefix matched a token of that user, but the secret is wrong |
 | `expired` | The token matched but has expired |
 | `malformed` | An empty or non-string secret |
+| `invalid` | The store returned a plain failure with no reason (a store that predates the reasons) |
 
 The username is the one the caller claimed; it may not exist or may belong to someone else, so
 it is recorded as `detail.claimed_username`, never as the event's actor (which is `anonymous`) or
-resource. `detail.client` carries the caller's address when known. The secret is never logged.
+resource. `detail.client` carries the caller's address when known: the address forwarded by a trusted proxy when `TRUSTED_PROXIES` is configured and the connection comes from one, otherwise the direct peer (which behind a proxy is the proxy itself). The secret is never logged.
 
 Audit events are rate-limited, separately from the other `auth.denied_*` events
 (`auth.denied_unknown_user`, `auth.denied_inactive`, `auth.denied_lookup_error`,
@@ -123,6 +124,14 @@ Audit events are rate-limited, separately from the other `auth.denied_*` events
 one event per (claimed username, reason) per 60 seconds, and at most 30 events per 60 seconds in
 total across all names. The INFO log line is written only when an event is emitted; suppressed
 repeats are logged at DEBUG.
+
+The total cap exists so that rotating through made-up usernames cannot flood the log, but it could
+also hide a real brute force among them. So when the cap is first exceeded in a window, one
+`auth.denied_bad_credentials_suppressed` event (`detail.state` = `budget_exceeded`) is written with a
+WARNING, and when that window closes a second one (`detail.state` = `window_closed`,
+`detail.suppressed` = how many events were dropped). Seeing either means failed credentials
+exceeded the budget: check the request log and the identity of the client addresses, not just the
+audit trail.
 
 ## Artifact downloads are slow
 

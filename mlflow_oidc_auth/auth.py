@@ -2,7 +2,10 @@ import base64
 import copy
 import hashlib
 import json
+import contextlib
+import contextvars
 import threading
+import time
 
 import requests
 from cachetools import TTLCache
@@ -54,20 +57,57 @@ _JWKS_CACHE_KEY = "jwks"
 class _JwksFlight:
     """One JWKS fetch in progress; concurrent callers for the same key wait on it (#244)."""
 
-    __slots__ = ("done", "result", "error", "refresh")
+    __slots__ = ("done", "result", "error", "refresh", "started")
 
     def __init__(self, refresh: bool = False) -> None:
-        # Started by a caller that had just dropped the cached keys (key rotation).
+        # Started by a caller whose signature check failed (key rotation), not by a TTL miss.
         self.refresh = refresh
+        # Monotonic ns at which this fetch began; a refresh caller only accepts a fetch that began
+        # after it asked.
+        self.started = time.monotonic_ns()
         self.done = threading.Event()
         self.result: Optional[dict] = None
         self.error: Optional[BaseException] = None
 
 
-# In-flight fetches keyed by ``(scope, cache_key)``, where ``scope`` names the cache the caller
-# uses (stable; not ``id()``, which can be reused). Guarded by its own lock, which is held only
-# to read or change this table and never across I/O or while a cache lock is taken.
+class JwksNeedsFetch(Exception):
+    """Raised in offline mode (:func:`jwks_offline`) when validating needs the network.
+
+    Not an authentication result: the caller is expected to retry on a thread where blocking is
+    acceptable. Nothing is granted on it.
+    """
+
+
+_jwks_offline: contextvars.ContextVar = contextvars.ContextVar("mlflow_oidc_auth_jwks_offline", default=False)
+
+
+@contextlib.contextmanager
+def jwks_offline():
+    """Within this block, a JWKS fetch (or a wait for one) raises :class:`JwksNeedsFetch` instead.
+
+    Lets the ASGI event loop validate a token whose keys are cached without ever blocking, and
+    hand only the tokens that need I/O to a worker thread.
+    """
+    marker = _jwks_offline.set(True)
+    try:
+        yield
+    finally:
+        _jwks_offline.reset(marker)
+
+
+# A caller whose signature check failed asks for a refresh. At most one refresh fetch per key is
+# started in this window: an unauthenticated caller holding a token with a valid issuer and a bad
+# signature must not be able to make the server hit the IdP on every request. A token that still
+# fails against keys fetched this recently is simply rejected.
+_JWKS_REFRESH_COOLDOWN_SECONDS = 5.0
+
+# In-flight fetches and per-key history, keyed by ``(scope, cache_key)``, where ``scope`` names
+# the cache the caller uses (stable; not ``id()``, which can be reused). Guarded by
+# ``_jwks_flights_lock``, held only for memory operations and never across I/O. It may take a
+# cache lock inside it; no cache lock holder ever takes it.
 _jwks_flights: dict = {}
+# ``{"start": ns a successful fetch began, "refresh_start": ns the last refresh fetch began}``.
+_jwks_history: dict = {}
 _jwks_flights_lock = threading.Lock()
 
 # Per-provider JWKS, keyed by provider id (#313). Separate from the cache above so a rotation
@@ -131,29 +171,38 @@ def _load_jwks(
     held only to read/write the cache and the in-flight table.
     """
     flight_key = (scope, cache_key)
-    waited_for_older = False
+    asked_at = time.monotonic_ns()
+    offline = _jwks_offline.get()
     while True:
-        with lock:
-            if force_refresh and not waited_for_older:
-                cache.pop(cache_key, None)
-            # A refresh caller never reads the cache: whatever is there was fetched before it
-            # asked, and may be exactly the pre-rotation key set it is trying to replace.
-            cached = None if force_refresh else cache.get(cache_key)
-            if cached is not None:
-                return cached
         with _jwks_flights_lock:
+            history = _jwks_history.get(flight_key, {})
+            with lock:
+                cached = cache.get(cache_key)
+            if force_refresh:
+                # Fresh keys are wanted: whatever is cached is accepted only if it came from a
+                # fetch that began after this caller asked (a burst of refreshes shares one), or
+                # if a refresh was started so recently that another would be a free amplifier.
+                if cached is not None and (
+                    history.get("start", 0) > asked_at or asked_at - history.get("refresh_start", -(10**18)) < _JWKS_REFRESH_COOLDOWN_SECONDS * 1e9
+                ):
+                    return cached
+            elif cached is not None:
+                return cached
             flight = _jwks_flights.get(flight_key)
             leader = flight is None
             if leader:
+                if offline:
+                    raise JwksNeedsFetch("JWKS fetch needed")
                 flight = _JwksFlight(refresh=force_refresh)
                 _jwks_flights[flight_key] = flight
         if leader:
             break
-        if force_refresh and not waited_for_older:
+        if offline:
+            raise JwksNeedsFetch("JWKS fetch in progress")
+        if force_refresh and flight.started <= asked_at:
             # This flight began before the caller asked for fresh keys, so its result may be the
-            # pre-rotation set. Let it finish, then join (or start) one that began afterwards.
+            # pre-rotation set. Let it finish, then re-evaluate against what it left behind.
             _await_jwks_flight(flight, ignore_error=True)
-            waited_for_older = True
             continue
         # Single flight (#244): one fetch per key is already under way, so wait for it instead of
         # sending the IdP another. Nothing is granted on the strength of a failed fetch.
@@ -169,9 +218,14 @@ def _load_jwks(
         flight.error = e
         raise
     finally:
-        # Removed before waiters are released, so a call arriving after a failure starts a fresh
-        # fetch rather than inheriting the failed flight.
+        # Recorded and removed before waiters are released, so a call arriving after a failure
+        # starts a fresh fetch rather than inheriting the failed flight.
         with _jwks_flights_lock:
+            record = _jwks_history.setdefault(flight_key, {})
+            if flight.error is None:
+                record["start"] = flight.started
+            if flight.refresh:
+                record["refresh_start"] = flight.started
             if _jwks_flights.get(flight_key) is flight:
                 del _jwks_flights[flight_key]
         flight.done.set()
@@ -690,6 +744,8 @@ def validate_token(token: str):
         payload = decoder.decode(token, jwks, claims_options=claims_options)
         payload.validate()
         return payload
+    except JwksNeedsFetch:
+        raise
     except Exception as e:
         logger.error("Unexpected error during token validation: %s", str(e))
         raise
