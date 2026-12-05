@@ -1,0 +1,431 @@
+"""``RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS`` keeps a resource's grants inside the resource's workspace (#527).
+
+Real store, real permission resolution and the real grant routes (generated, MCP server and skill),
+with the caller's workspace set the way the middleware sets it. A non-admin holding MANAGE on a
+resource may grant it, with the setting on, only to a user or group holding READ on the resource's
+workspace; a refusal is a 403 with an MLflow error body and writes nothing.
+"""
+
+from contextlib import contextmanager
+from unittest.mock import MagicMock
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import mlflow_oidc_auth.store as store_module
+from mlflow_oidc_auth.bridge.user import clear_auth_context, set_auth_context
+from mlflow_oidc_auth.config import config
+from mlflow_oidc_auth.entities.auth_context import AuthContext
+from mlflow_oidc_auth.exceptions import register_exception_handlers
+from mlflow_oidc_auth.routers import group_permissions, mcp_server_permissions, skill_permissions, user_permissions
+from mlflow_oidc_auth.routers._prefix import GROUP_PERMISSIONS_ROUTER_PREFIX, USER_PERMISSIONS_ROUTER_PREFIX
+from mlflow_oidc_auth.utils import get_is_admin, get_username
+
+OWNER = "owner@example.com"
+INSIDER = "insider@example.com"  # READ on workspace "a" through a direct grant
+VIA_GROUP = "via-group@example.com"  # READ on "a" through a group grant
+VIA_REGEX = "via-regex@example.com"  # READ on "a" through a user workspace pattern
+OUTSIDER = "outsider@example.com"  # holds nothing on "a"
+REVOKED = "revoked@example.com"
+DENIED = "denied@example.com"  # explicit NO_PERMISSIONS on "a"
+ADMIN = "admin@example.com"
+
+MEMBERS = ["insider-team", "regex-team", "outsider-team", "plain-team"]
+GRANT = {"permission": "READ"}
+WS = "a"
+
+
+@pytest.fixture
+def store(tmp_path, monkeypatch):
+    from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
+    from mlflow_oidc_auth.utils import permissions, workspace_cache
+
+    monkeypatch.setattr(config, "MLFLOW_ENABLE_WORKSPACES", True)
+    monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", "NO_PERMISSIONS")
+    monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", True)
+    s = SqlAlchemyStore()
+    s.init_db(f"sqlite:///{tmp_path / 'auth.db'}")
+    for name in (OWNER, INSIDER, VIA_GROUP, VIA_REGEX, OUTSIDER, REVOKED, DENIED):
+        s.create_user(name, name)
+    s.create_user(ADMIN, "Admin", is_admin=True)
+    s.populate_groups(["insider-team", "regex-team", "outsider-team", "plain-team", "owners"])
+    s.set_user_groups(VIA_GROUP, ["insider-team"])
+    s.create_workspace_permission(WS, INSIDER, "READ")
+    s.create_workspace_permission(WS, DENIED, "NO_PERMISSIONS")
+    s.create_workspace_permission(WS, REVOKED, "EDIT")
+    s.create_workspace_group_permission(WS, "insider-team", "USE")
+    s.create_workspace_regex_permission("^a$", 1, "READ", VIA_REGEX)
+    s.create_workspace_group_regex_permission("regex-team", "^a$", 1, "EDIT")
+    s.create_workspace_permission("b", OUTSIDER, "MANAGE")
+    s.create_workspace_group_permission("b", "outsider-team", "MANAGE")
+    previous = object.__getattribute__(store_module.store, "_instance")
+    object.__setattr__(store_module.store, "_instance", s)
+    permissions._get_permission_cache().clear()
+    workspace_cache.flush_workspace_cache()
+    yield s
+    permissions._get_permission_cache().clear()
+    workspace_cache.flush_workspace_cache()
+    object.__setattr__(store_module.store, "_instance", previous)
+    s.engine.dispose()
+
+
+@contextmanager
+def in_workspace(workspace, username=OWNER):
+    token = set_auth_context(AuthContext(username=username, is_admin=False, workspace=workspace))
+    try:
+        yield
+    finally:
+        clear_auth_context(token)
+
+
+@pytest.fixture
+def tracking(monkeypatch):
+    """A tracking store that knows experiment 7 as living in workspace ``a`` — and only for requests naming ``a``."""
+    import mlflow.server.handlers as handlers
+    from mlflow.exceptions import MlflowException
+    from mlflow.protos.databricks_pb2 import RESOURCE_DOES_NOT_EXIST
+
+    def get_experiment(experiment_id):
+        from mlflow_oidc_auth.utils.grant_workspace import current_grant_workspace
+
+        if str(experiment_id) == "7" and current_grant_workspace() == WS:
+            return MagicMock(workspace=WS)
+        raise MlflowException("no such experiment", error_code=RESOURCE_DOES_NOT_EXIST)
+
+    fake = MagicMock()
+    fake.get_experiment.side_effect = get_experiment
+    monkeypatch.setattr(handlers, "_get_tracking_store", lambda: fake)
+    import mlflow_oidc_auth.orphans as orphans
+
+    monkeypatch.setattr(orphans, "_experiment_locations", lambda ids: {i: ("exp", WS) for i in ids if str(i) == "7"})
+    monkeypatch.setattr(skill_permissions, "_require_existing_skill", lambda name: None)
+    # MLflow before 3.18 has no skill registry to validate a key with.
+    monkeypatch.setattr("mlflow_oidc_auth.utils.skill_key.validate_skill_identity", lambda organization, name: None)
+    return fake
+
+
+class Caller:
+    """The test client's identity, changed per test."""
+
+    def __init__(self):
+        self.username = OWNER
+        self.is_admin = False
+
+
+@pytest.fixture
+def caller():
+    return Caller()
+
+
+@pytest.fixture
+def client(store, tracking, caller):
+    app = FastAPI()
+    register_exception_handlers(app)
+    for router in (
+        user_permissions.user_permissions_router,
+        group_permissions.group_permissions_router,
+        mcp_server_permissions.user_mcp_server_permissions_router,
+        mcp_server_permissions.group_mcp_server_permissions_router,
+        skill_permissions.user_skill_permissions_router,
+        skill_permissions.group_skill_permissions_router,
+    ):
+        app.include_router(router)
+
+    @app.middleware("http")
+    async def auth_context(request, call_next):
+        token = set_auth_context(AuthContext(username=caller.username, is_admin=caller.is_admin, workspace=request.headers.get("x-mlflow-workspace")))
+        try:
+            return await call_next(request)
+        finally:
+            clear_auth_context(token)
+
+    app.dependency_overrides[get_username] = lambda: caller.username
+    app.dependency_overrides[get_is_admin] = lambda: caller.is_admin
+    return TestClient(app)
+
+
+def exists(read):
+    try:
+        return bool(read())
+    except Exception:
+        return False
+
+
+# kind -> (url below the grantee, give the owner MANAGE, user grant exists, group grant exists)
+RESOURCES = {
+    "experiment": (
+        "experiments/7",
+        lambda s: s.create_experiment_permission("7", OWNER, "MANAGE"),
+        lambda s, u: s.get_experiment_permission("7", u),
+        lambda s, g: any(p.experiment_id == "7" for p in s.list_group_experiment_permissions(g)),
+    ),
+    "registered_model": (
+        "registered-models/churn",
+        lambda s: s.create_registered_model_permission("churn", OWNER, "MANAGE"),
+        lambda s, u: s.get_registered_model_permission("churn", u),
+        lambda s, g: any(p.name == "churn" for p in s.get_group_models(g)),
+    ),
+    "prompt": (
+        "prompts/greeting",
+        lambda s: s.create_registered_model_permission("greeting", OWNER, "MANAGE"),
+        lambda s, u: s.get_registered_model_permission("greeting", u),
+        lambda s, g: any(p.name == "greeting" for p in s.get_group_models(g)),
+    ),
+    "scorer": (
+        "scorers/7/quality",
+        lambda s: s.create_experiment_permission("7", OWNER, "MANAGE"),
+        lambda s, u: s.get_scorer_permission("7", "quality", u),
+        lambda s, g: any(p.scorer_name == "quality" for p in s.list_group_scorer_permissions(g)),
+    ),
+    "mcp_server": (
+        "mcp-servers/team/tool",
+        lambda s: s.create_mcp_server_permission("team/tool", OWNER, "MANAGE"),
+        lambda s, u: s.get_mcp_server_permission("team/tool", u),
+        lambda s, g: s.get_group_mcp_server_permission(g, "team/tool"),
+    ),
+    "skill": (
+        "skills/planner",
+        lambda s: s.create_skill_permission("planner", OWNER, "MANAGE"),
+        lambda s, u: s.get_skill_permission("planner", u),
+        lambda s, g: s.get_group_skill_permission(g, "planner"),
+    ),
+}
+KINDS = list(RESOURCES)
+HEADERS = {"X-MLFLOW-WORKSPACE": WS}
+
+
+def user_url(kind, grantee):
+    return f"{USER_PERMISSIONS_ROUTER_PREFIX}/{grantee}/{RESOURCES[kind][0]}"
+
+
+def group_url(kind, grantee):
+    return f"{GROUP_PERMISSIONS_ROUTER_PREFIX}/{grantee}/{RESOURCES[kind][0]}"
+
+
+def prepare(store, kind):
+    with in_workspace(WS):
+        RESOURCES[kind][1](store)
+
+
+def user_grant_exists(store, kind, grantee):
+    with in_workspace(WS):
+        return exists(lambda: RESOURCES[kind][2](store, grantee))
+
+
+def group_grant_exists(store, kind, grantee):
+    with in_workspace(WS):
+        return exists(lambda: RESOURCES[kind][3](store, grantee))
+
+
+class TestSettingOff:
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_a_cross_workspace_grant_is_allowed(self, client, store, monkeypatch, kind):
+        monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", False)
+        prepare(store, kind)
+        assert client.post(user_url(kind, OUTSIDER), json=GRANT, headers=HEADERS).status_code in (200, 201)
+        assert client.post(group_url(kind, "plain-team"), json=GRANT, headers=HEADERS).status_code in (200, 201)
+        assert user_grant_exists(store, kind, OUTSIDER)
+        assert group_grant_exists(store, kind, "plain-team")
+
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_workspaces_disabled_ignores_the_setting(self, client, store, monkeypatch, kind):
+        monkeypatch.setattr(config, "MLFLOW_ENABLE_WORKSPACES", False)
+        # With workspaces off every grant lives in the default workspace.
+        RESOURCES[kind][1](store)
+        assert client.post(user_url(kind, OUTSIDER), json=GRANT).status_code in (200, 201)
+
+
+class TestUserGrants:
+    @pytest.mark.parametrize("kind", KINDS)
+    @pytest.mark.parametrize("grantee", [INSIDER, VIA_GROUP, VIA_REGEX], ids=["direct", "group", "regex"])
+    def test_a_member_of_the_workspace_may_be_granted(self, client, store, kind, grantee):
+        prepare(store, kind)
+        response = client.post(user_url(kind, grantee), json=GRANT, headers=HEADERS)
+        assert response.status_code in (200, 201), response.text
+        assert user_grant_exists(store, kind, grantee)
+
+    @pytest.mark.parametrize("kind", KINDS)
+    @pytest.mark.parametrize("grantee", [OUTSIDER, DENIED], ids=["other-workspace", "no-permissions"])
+    def test_a_principal_outside_the_workspace_is_refused_and_nothing_is_written(self, client, store, kind, grantee):
+        prepare(store, kind)
+        response = client.post(user_url(kind, grantee), json=GRANT, headers=HEADERS)
+        assert response.status_code == 403
+        body = response.json()
+        assert body["error_code"] == "PERMISSION_DENIED"
+        assert f"{grantee} has no access to workspace {WS}" in body["message"]
+        assert not user_grant_exists(store, kind, grantee)
+
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_an_update_is_refused_too(self, client, store, monkeypatch, kind):
+        prepare(store, kind)
+        # A grant that exists from before the setting was switched on keeps working, but cannot be rewritten.
+        monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", False)
+        assert client.post(user_url(kind, OUTSIDER), json=GRANT, headers=HEADERS).status_code in (200, 201)
+        monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", True)
+        assert client.patch(user_url(kind, OUTSIDER), json={"permission": "EDIT"}, headers=HEADERS).status_code == 403
+        assert client.patch(user_url(kind, INSIDER), json={"permission": "EDIT"}, headers=HEADERS).status_code in (200, 404)
+
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_a_delete_is_never_refused(self, client, store, monkeypatch, kind):
+        prepare(store, kind)
+        monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", False)
+        client.post(user_url(kind, OUTSIDER), json=GRANT, headers=HEADERS)
+        monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", True)
+        assert client.delete(user_url(kind, OUTSIDER), headers=HEADERS).status_code == 200
+        assert not user_grant_exists(store, kind, OUTSIDER)
+
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_an_admin_is_not_restricted(self, client, store, caller, kind):
+        caller.username, caller.is_admin = ADMIN, True
+        assert client.post(user_url(kind, OUTSIDER), json=GRANT, headers=HEADERS).status_code in (200, 201)
+        assert user_grant_exists(store, kind, OUTSIDER)
+
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_an_unknown_user_is_answered_as_before(self, client, store, kind):
+        prepare(store, kind)
+        assert client.post(user_url(kind, "nobody@example.com"), json=GRANT, headers=HEADERS).status_code == 404
+
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_a_workspace_grant_revoked_a_moment_ago_is_not_honoured_from_a_cache(self, client, store, kind):
+        from mlflow_oidc_auth.utils.workspace_cache import get_workspace_permission_cached
+
+        prepare(store, kind)
+        assert get_workspace_permission_cached(REVOKED, WS) is not None  # warms the workspace cache
+        assert client.post(user_url(kind, REVOKED), json=GRANT, headers=HEADERS).status_code in (200, 201)
+        store.delete_workspace_permission(WS, REVOKED)
+        # Put the stale decision back, as a replica that missed the invalidation would still hold it.
+        from mlflow_oidc_auth.permissions import EDIT
+        from mlflow_oidc_auth.utils import workspace_cache
+
+        workspace_cache._get_cache().set(workspace_cache._make_cache_key(REVOKED, WS), EDIT)
+        assert get_workspace_permission_cached(REVOKED, WS) is not None  # the cache still says yes
+        assert client.patch(user_url(kind, REVOKED), json={"permission": "EDIT"}, headers=HEADERS).status_code == 403
+
+    def test_a_grantee_that_cannot_be_resolved_is_refused(self, client, store, monkeypatch):
+        import mlflow_oidc_auth.utils.workspace_grant_guard as guard
+
+        prepare(store, "registered_model")
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("database unavailable")
+
+        monkeypatch.setattr(guard, "resolve_workspace_permission", broken)
+        assert client.post(user_url("registered_model", INSIDER), json=GRANT, headers=HEADERS).status_code == 403
+
+
+class TestGroupGrants:
+    @pytest.mark.parametrize("kind", KINDS)
+    @pytest.mark.parametrize("grantee", ["insider-team", "regex-team"], ids=["group-grant", "group-regex"])
+    def test_a_group_of_the_workspace_may_be_granted(self, client, store, kind, grantee):
+        prepare(store, kind)
+        response = client.post(group_url(kind, grantee), json=GRANT, headers=HEADERS)
+        assert response.status_code in (200, 201), response.text
+        assert group_grant_exists(store, kind, grantee)
+
+    @pytest.mark.parametrize("kind", KINDS)
+    @pytest.mark.parametrize("grantee", ["outsider-team", "plain-team"], ids=["other-workspace", "nothing"])
+    def test_a_group_outside_the_workspace_is_refused_and_nothing_is_written(self, client, store, kind, grantee):
+        prepare(store, kind)
+        response = client.post(group_url(kind, grantee), json=GRANT, headers=HEADERS)
+        assert response.status_code == 403
+        assert response.json()["error_code"] == "PERMISSION_DENIED"
+        assert f"{grantee} has no access to workspace {WS}" in response.json()["message"]
+        assert not group_grant_exists(store, kind, grantee)
+
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_an_update_is_refused_too(self, client, store, monkeypatch, kind):
+        prepare(store, kind)
+        monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", False)
+        assert client.post(group_url(kind, "plain-team"), json=GRANT, headers=HEADERS).status_code in (200, 201)
+        monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", True)
+        assert client.patch(group_url(kind, "plain-team"), json={"permission": "EDIT"}, headers=HEADERS).status_code == 403
+
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_a_delete_is_never_refused(self, client, store, monkeypatch, kind):
+        prepare(store, kind)
+        monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", False)
+        client.post(group_url(kind, "plain-team"), json=GRANT, headers=HEADERS)
+        monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", True)
+        assert client.delete(group_url(kind, "plain-team"), headers=HEADERS).status_code == 200
+        assert not group_grant_exists(store, kind, "plain-team")
+
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_an_admin_is_not_restricted(self, client, store, caller, kind):
+        caller.username, caller.is_admin = ADMIN, True
+        assert client.post(group_url(kind, "plain-team"), json=GRANT, headers=HEADERS).status_code in (200, 201)
+
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_an_unknown_group_is_answered_as_before(self, client, store, kind):
+        prepare(store, kind)
+        assert client.post(group_url(kind, "no-such-team"), json=GRANT, headers=HEADERS).status_code == 404
+
+    def test_a_group_workspace_grant_revoked_a_moment_ago_is_refused(self, client, store):
+        prepare(store, "registered_model")
+        store.create_workspace_group_permission(WS, "plain-team", "READ")
+        assert client.post(group_url("registered_model", "plain-team"), json=GRANT, headers=HEADERS).status_code in (200, 201)
+        store.delete_workspace_group_permission(WS, "plain-team")
+        assert client.patch(group_url("registered_model", "plain-team"), json={"permission": "EDIT"}, headers=HEADERS).status_code == 403
+
+    def test_the_group_sources_follow_permission_source_order(self, client, store, monkeypatch):
+        prepare(store, "registered_model")
+        monkeypatch.setattr(config, "PERMISSION_SOURCE_ORDER", ["user", "regex"])  # no group source: group grants give no access
+        assert client.post(group_url("registered_model", "insider-team"), json=GRANT, headers=HEADERS).status_code == 403
+
+
+class TestTheResourcesWorkspace:
+    @pytest.mark.parametrize("kind", ["experiment", "scorer"])
+    def test_an_experiment_is_judged_in_its_own_workspace_not_the_requests(self, client, store, kind):
+        prepare(store, kind)
+        # The request names workspace "b", where the owner's MANAGE grant on experiment 7 still decides: the
+        # grantee is judged in the workspace the experiment lives in ("a"), not in "b".
+        for header in ({"X-MLFLOW-WORKSPACE": "b"}, {}):
+            assert client.post(user_url(kind, OUTSIDER), json=GRANT, headers=header).status_code == 403
+        assert client.post(user_url(kind, INSIDER), json=GRANT, headers={"X-MLFLOW-WORKSPACE": "b"}).status_code in (200, 201)
+
+    def test_an_experiment_whose_workspace_is_unknown_is_refused(self, client, store, tracking, monkeypatch):
+        import mlflow_oidc_auth.orphans as orphans
+
+        prepare(store, "experiment")
+        monkeypatch.setattr(orphans, "_experiment_locations", lambda ids: {})
+        assert client.post(user_url("experiment", INSIDER), json=GRANT, headers={"X-MLFLOW-WORKSPACE": "b"}).status_code == 403
+
+    @pytest.mark.parametrize("kind", ["registered_model", "prompt", "mcp_server", "skill"])
+    def test_a_name_keyed_resource_is_judged_in_the_workspace_the_grant_is_written_in(self, client, store, kind):
+        # The same name in workspace "b" is another resource: the owner holds nothing on it there.
+        prepare(store, kind)
+        assert client.post(user_url(kind, INSIDER), json=GRANT, headers={"X-MLFLOW-WORKSPACE": "b"}).status_code == 403
+
+
+class TestRouteCoverage:
+    def test_every_non_admin_create_or_update_route_is_guarded(self):
+        """A grant route a non-admin can reach without the guard would let a share through."""
+        from fastapi.routing import APIRoute
+
+        unguarded = []
+        for router in (
+            user_permissions.user_permissions_router,
+            group_permissions.group_permissions_router,
+            mcp_server_permissions.user_mcp_server_permissions_router,
+            mcp_server_permissions.group_mcp_server_permissions_router,
+            skill_permissions.user_skill_permissions_router,
+            skill_permissions.group_skill_permissions_router,
+        ):
+            for route in router.routes:
+                if not isinstance(route, APIRoute) or not ({"POST", "PATCH", "PUT"} & route.methods):
+                    continue
+                if "pattern" in route.path or "regex" in route.path:
+                    continue
+                names = {getattr(d.call, "__name__", "") for d in route.dependant.dependencies}
+                gate_names = {n for n in names if n not in ("get_username", "get_is_admin")}
+                if gate_names <= {"check_admin_permission"}:
+                    continue
+                if "grant_guard_is_admin" not in {p.name for d in route.dependant.dependencies for p in [d]} and not _calls_guard(route):
+                    unguarded.append((sorted(route.methods), route.path))
+        assert not unguarded
+
+
+def _calls_guard(route):
+    import inspect
+
+    return "require_grantee_in_workspace" in inspect.getsource(route.endpoint)

@@ -77,6 +77,7 @@ from mlflow_oidc_auth.utils.permissions import (
 from ._permission_routes import ADMIN, CALLER, SCORER_KEYS, USER, Failure, Route, add_route, exact_routes, pattern_fields, regex_names, regex_routes
 from ._prefix import USER_PERMISSIONS_ROUTER_PREFIX
 from mlflow_oidc_auth.utils.grant_workspace import pattern_workspace_of
+from mlflow_oidc_auth.utils.workspace_grant_guard import experiment_workspace, request_grant_workspace
 
 logger = get_logger()
 
@@ -200,6 +201,7 @@ exact_routes(
     USER_EXPERIMENT_PERMISSION_DETAIL,
     keys=(("experiment_id", "The experiment ID to {purpose} permissions for"),),
     auth=(("current_username", check_experiment_manage_permission),),
+    workspace=lambda a: experiment_workspace(a.experiment_id),
     body=ExperimentPermission,
     call={
         "create": lambda a: store.create_experiment_permission(a.experiment_id, a.username, a.permission_data.permission),
@@ -309,6 +311,7 @@ exact_routes(
     USER_PROMPT_PERMISSION_DETAIL,
     keys=(("name", "The prompt name to {purpose} permissions for"),),
     auth=(("current_username", check_user_prompt_manage_permission),),
+    workspace=request_grant_workspace,
     body=PromptPermission,
     call={
         "create": lambda a: store.create_registered_model_permission(name=a.name, username=a.username, permission=a.permission_data.permission),
@@ -410,6 +413,7 @@ exact_routes(
     USER_REGISTERED_MODEL_PERMISSION_DETAIL,
     keys=(("name", "The registered model name to {purpose} permissions for"),),
     auth=(("current_username", check_registered_model_manage_permission),),
+    workspace=request_grant_workspace,
     body=RegisteredModelPermission,
     call={
         "create": lambda a: store.create_registered_model_permission(name=a.name, username=a.username, permission=a.permission_data.permission),
@@ -459,6 +463,7 @@ exact_routes(
     USER_SCORER_PERMISSION_DETAIL,
     keys=SCORER_KEYS,
     auth=(("current_username", check_experiment_manage_permission),),
+    workspace=lambda a: experiment_workspace(a.experiment_id),
     body=ScorerPermission,
     call={
         "create": lambda a: store.create_scorer_permission(

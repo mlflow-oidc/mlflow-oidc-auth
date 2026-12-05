@@ -757,6 +757,44 @@ Key points:
 - All workspace-isolated resources (experiments, models, webhooks, trash) are automatically scoped to the active workspace
 - Grants on a registered model, prompt or gateway resource belong to that resource's workspace, as MLflow keeps those names unique per workspace ([details](workspaces#grants-on-models-prompts-and-gateway-resources))
 
+## Keeping grants within a workspace
+
+With workspaces enabled, the creator of a resource holds `MANAGE` on it, and `MANAGE` lets a
+non-admin grant the resource to **any** user or group. A resource grant is decided before the
+workspace fallback, so a tenant can share its experiment with a principal that has no access to its
+workspace. `RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS=true` (default `false`) closes that:
+
+- A **non-admin** who creates or updates a user or group grant on a workspace-scoped resource is
+  refused with `403` (`PERMISSION_DENIED`, "`<grantee>` has no access to workspace `<workspace>`")
+  unless the grantee holds at least `READ` on **the resource's workspace**. Nothing is written.
+- It covers experiments, scorers, registered models, prompts, MCP servers and skills, for users and
+  groups, on both create (`POST`) and update (`PATCH`). Admins are not restricted, deletes are never
+  refused, and regex (pattern) and gateway grants are admin-only already.
+- It has no effect unless `MLFLOW_ENABLE_WORKSPACES=true`. With it off, nothing changes.
+- A grantee that does not exist is answered as before (`404`).
+
+"Holds `READ` on the workspace" is what actually gives access, read through the same resolution the
+workspace fallback uses, in `PERMISSION_SOURCE_ORDER`: for a user, its own workspace grant, its groups'
+grants, its workspace patterns and its groups' patterns (`OIDC_WORKSPACE_DEFAULT_PERMISSION` is written
+as a workspace grant at sign-in, so it counts); for a group, the group's own workspace grant and
+its workspace patterns (`group` and `group-regex`). An admin grantee always passes, and an explicit
+`NO_PERMISSIONS` does not. The resource's workspace is the workspace the grant is written in
+(`X-MLFLOW-WORKSPACE`, else the default workspace) for registered models, prompts, MCP servers and
+skills, and the workspace the experiment itself lives in for experiments and scorers, whichever
+workspace the request names. If it cannot be determined, or the grantee's workspace permission cannot
+be read, the grant is refused.
+
+The check reads the database on every call: it does **not** use the workspace permission cache, so a
+workspace grant revoked a moment ago is not honoured, whatever `WORKSPACE_CACHE_TTL_SECONDS` and
+`PERMISSION_CACHE_TTL_SECONDS` say.
+
+**Known limitation: write time only.** Grants that exist before the setting is switched on keep
+working, and are only refused when someone next updates them. To find them, list who holds a grant on
+each resource (`GET /api/2.0/mlflow/permissions/experiments/{id}/users` and `/groups`, and the
+equivalents for registered models, prompts, scorers, MCP servers and skills) and compare with the
+workspace's members (`GET /api/3.0/mlflow/permissions/workspaces/...`); revoke the ones that reach
+beyond the workspace.
+
 ## Restricting user and group listing
 
 By default any signed-in user can list every user, service account and group, which the grant

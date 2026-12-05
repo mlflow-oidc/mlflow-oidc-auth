@@ -33,6 +33,7 @@ from mlflow_oidc_auth.routers._prefix import GROUP_PERMISSIONS_ROUTER_PREFIX, MC
 from mlflow_oidc_auth.store import store
 from mlflow_oidc_auth.utils import get_is_admin, get_username
 from mlflow_oidc_auth.utils.data_fetching import fetch_all_mcp_servers
+from mlflow_oidc_auth.utils.workspace_grant_guard import GROUP, USER, request_grant_workspace, require_grantee_in_workspace
 from mlflow_oidc_auth.utils.pagination import NO_PAGE, PageQuery, paginate_with_headers
 from mlflow_oidc_auth.utils.permissions import can_manage_mcp_server, effective_mcp_server_permission
 
@@ -170,7 +171,9 @@ async def create_user_mcp_server_permission(
     name: str = Path(..., description="MCP server name"),
     permission_data: GatewayPermission = Body(...),
     actor: str = Depends(check_mcp_server_manage_permission),
+    is_admin: bool = Depends(get_is_admin),
 ) -> NamedPermissionSummary:
+    require_grantee_in_workspace(USER, username, request_grant_workspace, is_admin=is_admin)
     try:
         perm = store.create_mcp_server_permission(name, username, permission_data.permission)
     except Exception as e:
@@ -212,7 +215,9 @@ async def update_user_mcp_server_permission(
     name: str = Path(..., description="MCP server name"),
     permission_data: GatewayPermission = Body(...),
     actor: str = Depends(check_mcp_server_manage_permission),
+    is_admin: bool = Depends(get_is_admin),
 ) -> StatusMessageResponse:
+    require_grantee_in_workspace(USER, username, request_grant_workspace, is_admin=is_admin)
     try:
         store.update_mcp_server_permission(name, username, permission_data.permission)
     except Exception as e:
@@ -279,7 +284,9 @@ async def create_group_mcp_server_permission(
     name: str = Path(..., description="MCP server name"),
     permission_data: GatewayPermission = Body(...),
     actor: str = Depends(check_mcp_server_manage_permission),
+    is_admin: bool = Depends(get_is_admin),
 ) -> GroupNamedPermissionItem:
+    require_grantee_in_workspace(GROUP, group_name, request_grant_workspace, is_admin=is_admin)
     try:
         perm = store.create_group_mcp_server_permission(group_name, name, permission_data.permission)
     except Exception as e:
@@ -321,7 +328,9 @@ async def update_group_mcp_server_permission(
     name: str = Path(..., description="MCP server name"),
     permission_data: GatewayPermission = Body(...),
     actor: str = Depends(check_mcp_server_manage_permission),
+    is_admin: bool = Depends(get_is_admin),
 ) -> StatusMessageResponse:
+    require_grantee_in_workspace(GROUP, group_name, request_grant_workspace, is_admin=is_admin)
     try:
         store.update_group_mcp_server_permission(group_name, name, permission_data.permission)
     except Exception as e:

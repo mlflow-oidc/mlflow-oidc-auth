@@ -36,6 +36,7 @@ from mlflow_oidc_auth.routers._prefix import GROUP_PERMISSIONS_ROUTER_PREFIX, SK
 from mlflow_oidc_auth.store import store
 from mlflow_oidc_auth.utils import get_is_admin, get_username
 from mlflow_oidc_auth.utils.data_fetching import fetch_all_skills
+from mlflow_oidc_auth.utils.workspace_grant_guard import GROUP, USER, request_grant_workspace, require_grantee_in_workspace
 from mlflow_oidc_auth.utils.pagination import NO_PAGE, PageQuery, paginate_with_headers
 from mlflow_oidc_auth.utils.permissions import skill_permission_resolver
 from mlflow_oidc_auth.utils.skill_key import parse_skill_key
@@ -204,7 +205,9 @@ async def create_user_skill_permission(
     name: str = Path(..., description="Skill key: <name> or @<organization>/<name>"),
     permission_data: GatewayPermission = Body(...),
     actor: str = Depends(check_skill_manage_permission),
+    is_admin: bool = Depends(get_is_admin),
 ) -> NamedPermissionSummary:
+    require_grantee_in_workspace(USER, username, request_grant_workspace, is_admin=is_admin)
     try:
         _require_existing_skill(name)
         perm = store.create_skill_permission(name, username, permission_data.permission)
@@ -249,7 +252,9 @@ async def update_user_skill_permission(
     name: str = Path(..., description="Skill key: <name> or @<organization>/<name>"),
     permission_data: GatewayPermission = Body(...),
     actor: str = Depends(check_skill_manage_permission),
+    is_admin: bool = Depends(get_is_admin),
 ) -> StatusMessageResponse:
+    require_grantee_in_workspace(USER, username, request_grant_workspace, is_admin=is_admin)
     try:
         _require_existing_skill(name)
         store.update_skill_permission(name, username, permission_data.permission)
@@ -324,7 +329,9 @@ async def create_group_skill_permission(
     name: str = Path(..., description="Skill key: <name> or @<organization>/<name>"),
     permission_data: GatewayPermission = Body(...),
     actor: str = Depends(check_skill_manage_permission),
+    is_admin: bool = Depends(get_is_admin),
 ) -> GroupNamedPermissionItem:
+    require_grantee_in_workspace(GROUP, group_name, request_grant_workspace, is_admin=is_admin)
     try:
         _require_existing_skill(name)
         perm = store.create_group_skill_permission(group_name, name, permission_data.permission)
@@ -369,7 +376,9 @@ async def update_group_skill_permission(
     name: str = Path(..., description="Skill key: <name> or @<organization>/<name>"),
     permission_data: GatewayPermission = Body(...),
     actor: str = Depends(check_skill_manage_permission),
+    is_admin: bool = Depends(get_is_admin),
 ) -> StatusMessageResponse:
+    require_grantee_in_workspace(GROUP, group_name, request_grant_workspace, is_admin=is_admin)
     try:
         _require_existing_skill(name)
         store.update_group_skill_permission(group_name, name, permission_data.permission)

@@ -48,6 +48,7 @@ from mlflow_oidc_auth.models import (
 )
 from mlflow_oidc_auth.ownership import MANUAL
 from mlflow_oidc_auth.store import store
+from mlflow_oidc_auth.utils.workspace_grant_guard import experiment_workspace, request_grant_workspace
 from mlflow_oidc_auth.workspace_rules import apply_rules_for_groups
 from mlflow_oidc_auth.utils import (
     effective_experiment_permission,
@@ -449,6 +450,7 @@ exact_routes(
     ops=("create", "update", "delete"),
     keys=(("experiment_id", "The experiment ID to {purpose} permissions for"),),
     auth=(("current_username", check_experiment_manage_permission),),
+    workspace=lambda a: experiment_workspace(a.experiment_id),
     body=ExperimentPermission,
     call={
         "create": lambda a: store.create_group_experiment_permission(a.group_name, a.experiment_id, a.permission_data.permission),
@@ -523,6 +525,7 @@ exact_routes(
     keys=(("name", "The registered model name to {purpose} permissions for"),),
     auth=(("current_username", check_group_registered_model_manage_permission),),
     restate_params=True,
+    workspace=request_grant_workspace,
     body=RegisteredModelPermission,
     call={
         "create": lambda a: store.create_group_model_permission(group_name=a.group_name, name=a.name, permission=a.permission_data.permission),
@@ -597,6 +600,7 @@ exact_routes(
     keys=(("prompt_name", "The prompt name to {purpose} permissions for"),),
     auth=(("current_username", check_group_prompt_manage_permission),),
     restate_params=True,
+    workspace=request_grant_workspace,
     body=PromptPermission,
     call={
         "create": lambda a: store.create_group_prompt_permission(group_name=a.group_name, name=a.prompt_name, permission=a.permission_data.permission),
@@ -714,6 +718,7 @@ exact_routes(
     ops=("create", "update", "delete"),
     keys=SCORER_KEYS,
     auth=(("current_username", check_experiment_manage_permission),),
+    workspace=lambda a: experiment_workspace(a.experiment_id),
     body=ScorerPermission,
     call={
         "create": lambda a: store.create_group_scorer_permission(
