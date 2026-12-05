@@ -24,11 +24,6 @@ export const STATIC_API_ENDPOINTS = {
   // The signed-in user's own API tokens
   CURRENT_USER_TOKENS: "/api/2.0/mlflow/users/current/tokens",
 
-  // SCIM token management
-  SCIM_TOKENS_RESOURCE: "/api/2.0/mlflow/scim/tokens",
-  // SCIM provisioning status and activity log
-  SCIM_STATUS: "/api/2.0/mlflow/scim/status",
-  SCIM_ACTIVITY: "/api/2.0/mlflow/scim/activity",
 } as const;
 
 export const DYNAMIC_API_ENDPOINTS = {
@@ -250,12 +245,6 @@ export const DYNAMIC_API_ENDPOINTS = {
     `/api/3.0/mlflow/workspaces/${encodeURIComponent(workspace)}`,
 
   // Workspace permission management
-
-  // SCIM token management
-  SCIM_TOKEN_DETAIL: (tokenId: number | string) =>
-    `/api/2.0/mlflow/scim/tokens/${encodeURIComponent(String(tokenId))}`,
-  SCIM_TOKEN_ROTATE: (tokenId: number | string) =>
-    `/api/2.0/mlflow/scim/tokens/${encodeURIComponent(String(tokenId))}/rotate`,
 } as const;
 
 export type StaticEndpointKey = keyof typeof STATIC_API_ENDPOINTS;

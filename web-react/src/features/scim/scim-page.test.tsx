@@ -30,6 +30,7 @@ describe("ScimPage", () => {
     id: 1,
     name: "Entra ID",
     token_prefix: "scim_abcd",
+    active: true,
     created_at: "2026-01-01T00:00:00Z",
     created_by: "admin",
     last_used_at: "2026-02-01T00:00:00Z",
@@ -41,6 +42,7 @@ describe("ScimPage", () => {
     id: 2,
     name: "Okta",
     token_prefix: "scim_wxyz",
+    active: false,
     created_at: "2026-01-01T00:00:00Z",
     created_by: "admin",
     last_used_at: null,
@@ -52,6 +54,7 @@ describe("ScimPage", () => {
     id: 3,
     name: "Legacy",
     token_prefix: "scim_lgcy",
+    active: false,
     created_at: "2026-01-01T00:00:00Z",
     created_by: "admin",
     last_used_at: null,
@@ -164,9 +167,7 @@ describe("ScimPage", () => {
     expect(mockRefresh).toHaveBeenCalled();
 
     // The plaintext appears exactly once on the page.
-    expect(
-      screen.getAllByDisplayValue("scim_plaintext_value"),
-    ).toHaveLength(1);
+    expect(screen.getAllByDisplayValue("scim_plaintext_value")).toHaveLength(1);
   });
 
   it("rotates a token after confirmation and refreshes the list", async () => {
