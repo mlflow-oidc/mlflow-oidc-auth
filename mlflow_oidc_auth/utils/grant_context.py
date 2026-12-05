@@ -673,6 +673,24 @@ class GrantContext:
             self._workspace_permissions[workspace] = get_workspace_permission_cached(self.username, workspace)
         return self._workspace_permissions[workspace]
 
+    def can_read_workspace(self, workspace: str) -> bool:
+        """Whether the user holds at least ``READ`` on ``workspace`` (the one workspace-access test)."""
+        permission = self.workspace_permission(workspace)
+        return permission is not None and permission.can_read
+
+    def served_scope_denied(self) -> bool:
+        """Whether a header-less request's list is outside what the caller may read.
+
+        With workspaces on, a request naming no workspace is served from MLflow's workspace
+        (``current_grant_workspace()``), and MLflow's own search of it is denied to a caller without
+        ``READ`` there (``hooks.after_request._search_scope_denied``). A list that is not shown that
+        search must be no wider: it is empty for such a caller, whatever the global default says.
+        False when workspaces are off or the request names a workspace (its fallback gates it).
+        """
+        if not config.MLFLOW_ENABLE_WORKSPACES or self.request_workspace is not None:
+            return False
+        return not self.can_read_workspace(self.grant_workspace)
+
     def note_experiment(self, experiment_id: str, name: str | None = None, workspace: str | None = None) -> None:
         """Record what the caller already knows of an experiment, from an MLflow entity it holds.
 
@@ -892,11 +910,13 @@ def resolve(
         name: For an experiment, its name when the caller has it (else looked up when a pattern
             source is reached); for a scorer, the scorer name (required).
         resource_workspace: The experiment's workspace when the caller has its entity. With
-            workspaces enabled, one of another workspace than the one the request names
+            workspaces enabled, one of another workspace than the one the request is served from
             is judged in its own workspace: only if the caller may access that workspace, with
-            patterns scoped to it and its workspace permission as the fallback — never with the
-            request workspace's patterns or permission. Omitted, the workspace fallback asks
-            MLflow whether the experiment is in the request's workspace.
+            patterns scoped to it — never with the request workspace's patterns or permission. For
+            a request that names a workspace its permission is also the fallback; a header-less
+            request has no workspace fallback (``fallback`` is off), so once the access gate is
+            passed ``DEFAULT_MLFLOW_PERMISSION`` decides, as the single check by id does. Omitted, the
+            workspace fallback asks MLflow whether the experiment is in the request's workspace.
         record_fallback: Whether a decision made by ``DEFAULT_MLFLOW_PERMISSION`` is counted
             (``record_permission_fallback``). False for a probe over many resources the caller did
             not name, such as "may the caller use any gateway endpoint", which would otherwise count

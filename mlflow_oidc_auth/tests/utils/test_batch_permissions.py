@@ -612,9 +612,16 @@ class TestApplyWorkspaceFallback:
         assert (result.kind, result.permission.name) == ("workspace-deny", "NO_PERMISSIONS")
 
     def test_returns_original_fallback_when_no_active_workspace(self):
-        result, ws = self._resolve(request_workspace=None)
-        assert (result.kind, result.permission.name) == ("fallback", "READ")
-        ws.assert_not_called()
+        from mlflow_oidc_auth.permissions import READ
+
+        # Readable served workspace: no fallback of its own, the global default decides.
+        result, ws = self._resolve(request_workspace=None, workspace_permission=READ, default="EDIT")
+        assert (result.kind, result.permission.name) == ("fallback", "EDIT")
+        ws.assert_called_once_with("testuser", "default")
+
+    def test_header_less_without_read_on_the_served_workspace_is_denied(self):
+        result, _ = self._resolve(request_workspace=None, workspace_permission=None, default="MANAGE")
+        assert (result.kind, result.permission.name) == ("workspace-deny", "NO_PERMISSIONS")
 
     def test_workspace_permission_is_looked_up_once_per_batch(self):
         """Every resource of a batch shares one workspace lookup (the context memo, issue #253)."""
@@ -719,3 +726,49 @@ class TestWorkspaceFallbackIntegration:
 
         assert result.kind == "user"
         assert result.permission.name == "MANAGE"
+
+
+class TestHeaderLessRequestServedFromAProviderWorkspace:
+    """MLflow serves a header-less request from its provider's workspace ("ws-x"); the batch path applies no fallback there."""
+
+    @staticmethod
+    @contextmanager
+    def _served(workspace_permission, default="READ", **grants):
+        with (
+            _config(default=default, workspaces=True),
+            patch("mlflow_oidc_auth.bridge.user.get_authorization_workspace", return_value=None),
+            patch("mlflow_oidc_auth.utils.grant_context.current_grant_workspace", return_value="ws-x"),
+            patch("mlflow_oidc_auth.utils.workspace_cache.get_workspace_permission_cached", return_value=workspace_permission) as lookup,
+            _context(**grants) as (ctx, _),
+        ):
+            yield ctx, lookup
+
+    def test_with_read_the_global_default_decides_not_the_workspace_permission(self):
+        from mlflow_oidc_auth.permissions import READ
+
+        with self._served(READ, default="EDIT") as (ctx, lookup):
+            result = resolve_model_permission_from_context(ctx, "m")
+        assert (result.kind, result.permission.name) == ("fallback", "EDIT")
+        lookup.assert_called_with("testuser", "ws-x")
+
+    def test_without_read_on_the_served_workspace_nothing_is_listed(self):
+        from mlflow_oidc_auth.permissions import NO_PERMISSIONS
+
+        for permission in (None, NO_PERMISSIONS):
+            with self._served(permission, default="MANAGE") as (ctx, lookup):
+                models = [SimpleNamespace(name="m")]
+                assert batch_resolve_model_permissions("testuser", models)["m"].kind == "workspace-deny"
+                assert resolve_experiment_permission_from_context(ctx, "1", "e", "ws-x").kind == "workspace-deny"
+                assert resolve_prompt_permission_from_context(ctx, "p").kind == "workspace-deny"
+            lookup.assert_called_with("testuser", "ws-x")
+
+    def test_a_request_naming_a_workspace_is_not_gated_by_the_served_one(self):
+        from mlflow_oidc_auth.permissions import MANAGE
+
+        with (
+            _config(default="NO_PERMISSIONS", workspaces=True),
+            patch("mlflow_oidc_auth.bridge.user.get_authorization_workspace", return_value="named"),
+            patch("mlflow_oidc_auth.utils.workspace_cache.get_workspace_permission_cached", return_value=MANAGE),
+            _context() as (ctx, _),
+        ):
+            assert resolve_model_permission_from_context(ctx, "m").kind == "workspace"

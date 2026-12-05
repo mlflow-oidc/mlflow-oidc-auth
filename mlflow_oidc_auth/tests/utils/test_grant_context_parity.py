@@ -795,9 +795,52 @@ def test_header_less_list_matches_single_check(world, default, granted, experime
         decisions = _manageable_both_ways("alice", experiment_id)
 
     for resource, (single, listed) in decisions.items():
-        assert listed == single, resource
+        # A list is never wider than MLflow's own search, which is empty without READ on the served workspace;
+        # with it, the list is what the single check allows.
+        gated = resource in ("experiment", "registered_model", "prompt")  # gateway lists were already decided like the single check
+        assert listed == (single and granted if gated else single), resource
         # No workspace grant, on "default" or on the experiment's own workspace, is a fallback of a request that names no workspace: only the global default decides.
         assert single == (default == "MANAGE"), resource
+
+
+@pytest.mark.parametrize("default", ["READ", "MANAGE"])
+@pytest.mark.parametrize("workspace_grant", [None, "NO_PERMISSIONS"])
+def test_header_less_list_is_empty_without_read_on_the_served_workspace(world, default, workspace_grant):
+    """A raised global default never names resources of a workspace the caller cannot read (as MLflow's search)."""
+    store, _ = world
+    store.create_user("alice", "Alice")
+    if workspace_grant:
+        store.create_workspace_permission("default", "alice", workspace_grant)
+
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", default),
+        as_request("alice", None),
+    ):
+        decisions = _manageable_both_ways("alice", "3")
+
+    assert {resource: listed for resource, (_, listed) in decisions.items() if resource in ("experiment", "registered_model", "prompt")} == {
+        "experiment": False,
+        "registered_model": False,
+        "prompt": False,
+    }
+
+
+@pytest.mark.parametrize("default", ["READ", "MANAGE"])
+def test_header_less_list_with_read_on_the_served_workspace_follows_the_global_default(world, default):
+    store, _ = world
+    store.create_user("alice", "Alice")
+    store.create_workspace_permission("default", "alice", "READ")
+
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", default),
+        as_request("alice", None),
+    ):
+        decisions = _manageable_both_ways("alice", "3")
+
+    for resource, (single, listed) in decisions.items():
+        assert listed == single == (default == "MANAGE"), resource
 
 
 @pytest.mark.parametrize("granted", [True, False])
@@ -893,6 +936,7 @@ def test_header_less_list_gates_an_entity_of_another_workspace_without_a_fallbac
 
     store, _ = world
     store.create_user("alice", "Alice")
+    store.create_workspace_permission("default", "alice", "READ")  # the served workspace is readable
     if workspace_grant:
         store.create_workspace_permission("ws-a", "alice", workspace_grant)
     entity = SimpleNamespace(experiment_id="1", name="alpha-1", workspace="ws-a")

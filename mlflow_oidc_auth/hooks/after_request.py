@@ -301,8 +301,7 @@ def _can_access_workspace(username: str, workspace: str | None) -> bool:
         return True
     if not workspace:
         return True  # Pre-workspace-era resource (WSSEC-05)
-    perm = _request_grant_context(username).workspace_permission(workspace)
-    return perm is not None and perm.can_read
+    return _request_grant_context(username).can_read_workspace(workspace)
 
 
 def _top_up_page(

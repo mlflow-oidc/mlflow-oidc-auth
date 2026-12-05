@@ -627,6 +627,30 @@ class TestTheExperimentListAgreesWithTheSingleCheck:
 
         assert listed == self._single(None) == ({"42", "7"} if default == "MANAGE" else set())
 
+    @pytest.mark.parametrize("default", ["READ", "MANAGE"])
+    def test_a_header_less_list_is_empty_without_read_on_the_served_workspace(self, api, store, listing, monkeypatch, default):
+        """A raised global default never names resources of a workspace the caller cannot read."""
+        from types import SimpleNamespace
+
+        monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", default)
+        monkeypatch.setattr("mlflow_oidc_auth.routers.user_permissions.fetch_all_registered_models", lambda: [SimpleNamespace(name="churn", tags={})])
+        store.create_workspace_permission("default", ALICE, "NO_PERMISSIONS")
+        _clear_cache()
+
+        assert api.alice.get(EXPERIMENTS_API).json() == []
+        assert api.alice.get(f"{USERS_API}/{ALICE}/registered-models").json() == []
+
+    def test_a_header_less_list_with_read_on_the_served_workspace_follows_the_global_default(self, api, store, listing, monkeypatch):
+        from types import SimpleNamespace
+
+        monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", "MANAGE")
+        monkeypatch.setattr("mlflow_oidc_auth.routers.user_permissions.fetch_all_registered_models", lambda: [SimpleNamespace(name="churn", tags={})])
+        store.create_workspace_permission("default", ALICE, "READ")
+        _clear_cache()
+
+        assert {row["id"] for row in api.alice.get(EXPERIMENTS_API).json()} == {"42"}  # "team-b" is gated on its own workspace
+        assert [row["name"] for row in api.alice.get(f"{USERS_API}/{ALICE}/registered-models").json()] == ["churn"]
+
     def test_a_request_naming_a_workspace_lists_its_experiments(self, api, store, listing, monkeypatch):
         monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", "NO_PERMISSIONS")
         store.create_workspace_permission("team-b", ALICE, "MANAGE")

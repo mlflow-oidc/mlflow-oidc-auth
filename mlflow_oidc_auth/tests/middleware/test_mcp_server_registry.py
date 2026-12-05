@@ -707,6 +707,31 @@ class TestSearchNeedsTheWorkspace:
         assert [s["name"] for s in response.json()["mcp_servers"]] == [SERVER]
 
 
+class TestHeaderlessRegistryChecksUseTheServedWorkspace:
+    """Pins the intentional exception: search and creation judge the workspace MLflow serves, header or not."""
+
+    def test_a_header_less_search_needs_read_on_the_served_workspace(self, api, store, registry, monkeypatch):
+        monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", "MANAGE")  # a permissive default opens nothing
+        assert api.alice.get(API).status_code == 403
+        assert api.alice.get(f"{API}/endpoints").status_code == 403
+
+        store.create_workspace_permission("default", ALICE, "READ")
+        _clear_cache()
+        assert api.alice.get(API).status_code == 200
+
+    def test_a_header_less_creation_needs_the_creation_permission_on_the_served_workspace(self, api, store, registry, monkeypatch):
+        monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", "MANAGE")
+        assert api.alice.post(API, json={"name": "reviewer"}).status_code == 403
+
+        store.create_workspace_permission("default", ALICE, "READ")
+        _clear_cache()
+        assert api.alice.post(API, json={"name": "reviewer"}).status_code == 403
+
+        store.create_workspace_permission("default", BOB, "MANAGE")
+        _clear_cache()
+        assert api.bob.post(API, json={"name": "reviewer"}).status_code == 200
+
+
 class TestSearchIsFiltered:
     def test_only_readable_servers_are_listed(self, api, store, registry):
         store.create_workspace_permission("team-a", ALICE, "READ")
