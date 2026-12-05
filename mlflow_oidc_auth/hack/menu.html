@@ -56,10 +56,23 @@
             xhr.send();
         }
 
+        // ── Menu anchors ────────────────────────────────────────────────
+        // Both live in MLflow's sidebar (<aside> ... <nav>), and only matches there count: page
+        // content links to mlflow.org/docs too. Settings is shown once a workspace is selected;
+        // before that, Docs is. Its URL depends on the mode (.../docs/latest/genai/ for GenAI,
+        // .../docs/latest/ml/ for model training), so only the docs prefix is matched.
+        var SETTINGS_LINK = 'aside nav li > a[href^="#/settings"]';
+        var DOCS_LINK = 'aside nav li > a[href^="https://mlflow.org/docs/"]';
+
+        /** The menu anchor under root: Settings when shown, otherwise Docs. */
+        function findMenuAnchor(root) {
+            return root.querySelector(SETTINGS_LINK) || root.querySelector(DOCS_LINK);
+        }
+
         /** Wait for a menu anchor (settings preferred, docs fallback), then invoke cb(anchor). */
         function waitForMenuAnchor(cb) {
             function findAnchor() {
-                return document.querySelector('a[href^="#/settings"]') || document.querySelector('li > a[href*="mlflow.org/docs/"]');
+                return findMenuAnchor(document);
             }
 
             var el = findAnchor();
@@ -116,7 +129,7 @@
             }
 
             function getPreferredAnchorLink() {
-                return container.querySelector('a[href^="#/settings"]') || container.querySelector('li > a[href*="mlflow.org/docs/"]');
+                return findMenuAnchor(container);
             }
 
             function reorderInjectedItems() {
@@ -127,7 +140,9 @@
                 isReordering = true;
                 var insertAfter = preferredAnchor.parentElement;
                 injectedLis.forEach(function (li) {
-                    if (insertAfter.nextSibling !== li) {
+                    // Elements only: a text node between items would otherwise never compare equal,
+                    // and every move would trigger the container observer into another one.
+                    if (insertAfter.nextElementSibling !== li) {
                         container.insertBefore(li, insertAfter.nextSibling);
                     }
                     insertAfter = li;
