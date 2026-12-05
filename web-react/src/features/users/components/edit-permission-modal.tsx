@@ -35,10 +35,11 @@ export const EditPermissionModal: React.FC<EditPermissionModalProps> = ({
   type,
   isLoading = false,
 }) => {
-  const [selectedPermission, setSelectedPermission] = useState<PermissionLevel>(
-    () =>
-      item && isPermissionLevel(item.permission) ? item.permission : "READ",
-  );
+  // A permission that is not a known level starts unselected: defaulting it to READ would let
+  // "Ok" silently overwrite the grant.
+  const [selectedPermission, setSelectedPermission] = useState<
+    PermissionLevel | ""
+  >(() => (item && isPermissionLevel(item.permission) ? item.permission : ""));
   const [regex, setRegex] = useState<string>(
     item && "regex" in item ? item.regex : "",
   );
@@ -49,6 +50,7 @@ export const EditPermissionModal: React.FC<EditPermissionModalProps> = ({
   if (!isOpen || !item) return null;
 
   const handleSave = async () => {
+    if (selectedPermission === "") return;
     if ("regex" in item) {
       await onSave(selectedPermission, regex, priority);
     } else {
@@ -108,7 +110,7 @@ export const EditPermissionModal: React.FC<EditPermissionModalProps> = ({
             void handleSave();
           }}
           variant="primary"
-          disabled={isLoading}
+          disabled={isLoading || selectedPermission === ""}
         >
           {isLoading ? "Saving..." : "Ok"}
         </Button>
