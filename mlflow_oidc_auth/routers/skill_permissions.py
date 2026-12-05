@@ -39,7 +39,7 @@ from mlflow_oidc_auth.utils.data_fetching import fetch_all_skills
 from mlflow_oidc_auth.utils.pagination import NO_PAGE, PageQuery, paginate_with_headers
 from mlflow_oidc_auth.utils.permissions import skill_permission_resolver
 from mlflow_oidc_auth.utils.skill_key import parse_skill_key
-from mlflow_oidc_auth.utils.workspace_grant_guard import GRANTEE_GROUP, GRANTEE_USER, request_grant_workspace, require_grantee_in_workspace
+from mlflow_oidc_auth.utils.workspace_grant_guard import GRANTEE_GROUP, GRANTEE_USER, enforce_grantee_in_workspace, request_grant_workspace
 
 logger = get_logger()
 
@@ -207,7 +207,7 @@ async def create_user_skill_permission(
     actor: str = Depends(check_skill_manage_permission),
     is_admin: bool = Depends(get_is_admin),
 ) -> NamedPermissionSummary:
-    require_grantee_in_workspace(
+    await enforce_grantee_in_workspace(
         GRANTEE_USER,
         username,
         request_grant_workspace,
@@ -265,7 +265,7 @@ async def update_user_skill_permission(
     actor: str = Depends(check_skill_manage_permission),
     is_admin: bool = Depends(get_is_admin),
 ) -> StatusMessageResponse:
-    require_grantee_in_workspace(
+    await enforce_grantee_in_workspace(
         GRANTEE_USER,
         username,
         request_grant_workspace,
@@ -353,7 +353,7 @@ async def create_group_skill_permission(
     actor: str = Depends(check_skill_manage_permission),
     is_admin: bool = Depends(get_is_admin),
 ) -> GroupNamedPermissionItem:
-    require_grantee_in_workspace(
+    await enforce_grantee_in_workspace(
         GRANTEE_GROUP,
         group_name,
         request_grant_workspace,
@@ -411,7 +411,7 @@ async def update_group_skill_permission(
     actor: str = Depends(check_skill_manage_permission),
     is_admin: bool = Depends(get_is_admin),
 ) -> StatusMessageResponse:
-    require_grantee_in_workspace(
+    await enforce_grantee_in_workspace(
         GRANTEE_GROUP,
         group_name,
         request_grant_workspace,

@@ -310,9 +310,18 @@ def _experiment_names(experiment_ids: List[str]) -> Dict[str, str]:
 
 
 def locate_experiments(experiment_ids: List[str]) -> Dict[str, Tuple[str, str]]:
-    """``{experiment_id: (name, workspace)}``, trying each workspace; unresolved ids are left out.
+    """Find the experiments' names and workspaces, trying each workspace.
 
     The public entry point to the experiment-to-workspace lookup, for code outside this module.
+    Experiment ids are unique across workspaces, so the first workspace that knows an id is its own.
+    With workspaces disabled only the default context is tried.
+
+    Parameters:
+        experiment_ids: The experiment ids to locate.
+
+    Returns:
+        ``{experiment_id: (name, workspace)}``; an id no workspace holds, or whose lookup failed, is
+        left out. An empty dict when the workspaces cannot be listed or the tracking store is unavailable.
     """
     return _experiment_locations(experiment_ids)
 

@@ -33,8 +33,7 @@ from mlflow.protos.databricks_pb2 import PERMISSION_DENIED
 from mlflow_oidc_auth.audit import emit_audit_event
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.logger import get_logger
-from mlflow_oidc_auth.utils.grant_context import _is_not_found as is_not_found
-from mlflow_oidc_auth.utils.grant_context import match_workspace_pattern, resolve_workspace_permission, sanitize_log_value
+from mlflow_oidc_auth.utils.grant_context import is_not_found, match_workspace_pattern, resolve_workspace_permission, sanitize_log_value
 
 logger = get_logger()
 
@@ -43,7 +42,12 @@ GRANTEE_GROUP = "group"
 
 
 def restriction_active() -> bool:
-    """Whether grants are kept within the resource's workspace: the setting is on and workspaces are enabled."""
+    """Whether grants are kept within the resource's workspace.
+
+    Returns:
+        True when ``MLFLOW_ENABLE_WORKSPACES`` and ``RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS`` are both on.
+        A cheap configuration read: callers test it before doing any lookup.
+    """
     return bool(config.MLFLOW_ENABLE_WORKSPACES and config.RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS)
 
 
@@ -80,7 +84,16 @@ def experiment_workspace(experiment_id: Any) -> Optional[str]:
 
 
 def request_grant_workspace(_: Any = None) -> str:
-    """The workspace a name-keyed grant (registered model, prompt, MCP server, skill) is written in."""
+    """The workspace a name-keyed grant (registered model, prompt, MCP server, skill) is written in.
+
+    Parameters:
+        _: Ignored. It lets this function stand in for a ``workspace`` callable that is passed the
+            route's arguments, which a name-keyed resource does not need.
+
+    Returns:
+        The request's grant workspace (see ``current_grant_workspace``), or ``default`` when it
+        names none.
+    """
     from mlflow_oidc_auth.utils.grant_workspace import current_grant_workspace
 
     return current_grant_workspace()
@@ -178,6 +191,10 @@ def require_grantee_in_workspace(
     which users and groups exist, or who belongs to another tenant; an admin still gets the store's 404.
     A refusal is audited (``status="denied"``).
 
+    A grant of ``NO_PERMISSIONS`` is always allowed: it can only take access away. (The store then
+    answers a grantee that does not exist with its 404 as before, so for that one permission a non-admin
+    can still tell whether a principal exists.)
+
     An update that leaves a grant no more capable than it is (lowering it, or setting
     ``NO_PERMISSIONS``) is allowed even for a grantee outside the workspace, so an owner can narrow a
     grant that reaches beyond the workspace. Raising it stays refused.
@@ -201,6 +218,9 @@ def require_grantee_in_workspace(
             cannot be determined, or when the grantee's workspace permission cannot be read.
     """
     if is_admin or not restriction_active():
+        return
+    if requested == "NO_PERMISSIONS":
+        # A denial cannot widen anyone's access, so it is allowed to any grantee, on create as on update.
         return
     workspace: Optional[str] = None
     reason = "the resource's workspace could not be determined"
@@ -230,3 +250,26 @@ def require_grantee_in_workspace(
         status="denied",
     )
     raise _denied(REFUSAL)
+
+
+async def enforce_grantee_in_workspace(*args: Any, is_admin: bool, **kwargs: Any) -> None:
+    """:func:`require_grantee_in_workspace`, run off the event loop when it has work to do.
+
+    The check reads the auth database and, for an experiment, MLflow's tracking store, all
+    synchronous. When the restriction is off or the caller is an admin nothing is read and this
+    returns at once on the loop. Otherwise the check runs in the thread pool, which copies the
+    request's context, so the request workspace and ``AuthContext`` resolve there as on the loop.
+
+    Parameters:
+        args: Positional arguments of :func:`require_grantee_in_workspace`.
+        is_admin: Whether the caller is an admin.
+        kwargs: Keyword arguments of :func:`require_grantee_in_workspace`.
+
+    Raises:
+        MlflowException: As :func:`require_grantee_in_workspace`.
+    """
+    if is_admin or not restriction_active():
+        return
+    from starlette.concurrency import run_in_threadpool
+
+    await run_in_threadpool(lambda: require_grantee_in_workspace(*args, is_admin=is_admin, **kwargs))

@@ -993,9 +993,12 @@ def sanitize_log_value(value: str) -> str:
     return str(value).replace("\n", "").replace("\r", "").replace("\t", "")
 
 
-def _is_not_found(error: Exception) -> bool:
+def is_not_found(error: Exception) -> bool:
     """Whether ``error`` is the store saying "no such row" — no grant, not a failure."""
     return isinstance(error, MlflowException) and error.error_code == ErrorCode.Name(RESOURCE_DOES_NOT_EXIST)
+
+
+_is_not_found = is_not_found  # the name this module's callers used before it was public
 
 
 def match_workspace_pattern(regexes: Sequence[Any], workspace: str) -> Optional[Permission]:
@@ -1053,7 +1056,7 @@ def resolve_workspace_permission(username: str, workspace: str, source_order: Op
         try:
             permission = lookup()
         except Exception as e:
-            if _is_not_found(e):
+            if is_not_found(e):
                 logger.debug("No %s workspace permission for %s@%s", source_label(source_name), sanitize_log_value(username), sanitize_log_value(workspace))
                 continue
             logger.warning(

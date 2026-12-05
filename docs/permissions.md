@@ -772,6 +772,9 @@ workspace. `RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS=true` (default `false`) closes 
   lookup that failed) and names neither the grantee nor the workspace; the reason is in the server log and
   in the audit event only. A non-admin therefore cannot use the answer to enumerate users and groups or another tenant's members. Admins are not restricted and still
   get the `404`.
+- A grant of `NO_PERMISSIONS` is always allowed, on create as on update, since it can only take access
+  away. (The store still answers a grantee that does not exist with its `404`, so for that one permission
+  a non-admin can tell whether a principal exists.)
 - An update (`PATCH`) that does not raise a grant (lowering it, keeping its level, or setting
   `NO_PERMISSIONS`) is allowed even for a grantee outside the workspace, so an owner can narrow a grant
   that already reaches beyond it. Raising it stays refused.

@@ -445,37 +445,64 @@ class TestTheResourcesWorkspace:
 
 
 class TestRouteCoverage:
-    def test_every_non_admin_create_or_update_route_is_guarded(self):
-        """A grant route a non-admin can reach without the guard would let a share through."""
+    ROUTERS = (
+        user_permissions.user_permissions_router,
+        group_permissions.group_permissions_router,
+        mcp_server_permissions.user_mcp_server_permissions_router,
+        mcp_server_permissions.group_mcp_server_permissions_router,
+        skill_permissions.user_skill_permissions_router,
+        skill_permissions.group_skill_permissions_router,
+    )
+    #: Hand-written routes, which call the guard themselves. Their behaviour is pinned for both subjects and
+    #: both verbs by the parametrized tests above (``mcp_server`` and ``skill`` kinds), not by their source.
+    HAND_WRITTEN = ("/mcp-servers/", "/skills/")
+
+    @classmethod
+    def _writes(cls):
         from fastapi.routing import APIRoute
 
-        unguarded = []
-        for router in (
-            user_permissions.user_permissions_router,
-            group_permissions.group_permissions_router,
-            mcp_server_permissions.user_mcp_server_permissions_router,
-            mcp_server_permissions.group_mcp_server_permissions_router,
-            skill_permissions.user_skill_permissions_router,
-            skill_permissions.group_skill_permissions_router,
-        ):
+        for router in cls.ROUTERS:
             for route in router.routes:
-                if not isinstance(route, APIRoute) or not ({"POST", "PATCH", "PUT"} & route.methods):
-                    continue
-                if "pattern" in route.path or "regex" in route.path:
-                    continue
-                names = {getattr(d.call, "__name__", "") for d in route.dependant.dependencies}
-                gate_names = {n for n in names if n not in ("get_username", "get_is_admin")}
-                if gate_names <= {"check_admin_permission"}:
-                    continue
-                if "grant_guard_is_admin" not in {p.name for d in route.dependant.dependencies for p in [d]} and not _calls_guard(route):
-                    unguarded.append((sorted(route.methods), route.path))
+                if isinstance(route, APIRoute) and {"POST", "PATCH", "PUT"} & route.methods:
+                    yield route
+
+    @staticmethod
+    def _gates(route):
+        from mlflow_oidc_auth.dependencies import check_admin_permission
+
+        calls = [d.call for d in route.dependant.dependencies]
+        return [c for c in calls if c not in (get_username, get_is_admin)], check_admin_permission
+
+    def test_every_non_admin_create_or_update_route_carries_the_guard(self):
+        """Admin-gated routes (regex patterns, gateways) are exempt; any other write needs the guard."""
+        from mlflow_oidc_auth.routers._permission_routes import GRANT_GUARD_IS_ADMIN
+
+        unguarded, checked = [], 0
+        for route in self._writes():
+            gates, admin = self._gates(route)
+            if gates and all(g is admin for g in gates):
+                continue
+            checked += 1
+            if any(h in route.path for h in self.HAND_WRITTEN):
+                continue
+            if GRANT_GUARD_IS_ADMIN not in {d.name for d in route.dependant.dependencies}:
+                unguarded.append((sorted(route.methods), route.path))
+        assert checked >= 16  # experiments, models, prompts, scorers: user and group, create and update (plus MCP and skill)
         assert not unguarded
 
+    def test_a_non_admin_pattern_route_without_the_guard_would_fail_the_check(self):
+        """The exemption is by admin gate, not by the word "pattern" in the path."""
+        from fastapi import APIRouter
 
-def _calls_guard(route):
-    import inspect
+        router = APIRouter()
+        router.add_api_route("/{username}/things-patterns/{id}", lambda username, id: None, methods=["POST"])
+        (route,) = router.routes
+        gates, admin = self._gates(route)
+        assert not (gates and all(g is admin for g in gates))
 
-    return "require_grantee_in_workspace" in inspect.getsource(route.endpoint)
+    def test_the_hand_written_routes_are_exactly_the_mcp_and_skill_ones(self):
+        hand = [r for r in self._writes() if any(h in r.path for h in self.HAND_WRITTEN)]
+        assert len(hand) == 8  # user and group, POST and PATCH, MCP server and skill
 
 
 class TestLazyGroupSources:
@@ -487,6 +514,44 @@ class TestLazyGroupSources:
 
         monkeypatch.setattr(store, "list_workspace_group_regex_permissions", boom)
         assert client.post(group_url("registered_model", "insider-team"), json=GRANT, headers=HEADERS).status_code in (200, 201)
+
+
+class TestNoPermissionsAndThreads:
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_denying_an_outsider_is_allowed_on_create(self, client, store, kind):
+        """A NO_PERMISSIONS grant can only take access away, so it is not refused."""
+        prepare(store, kind)
+        assert client.post(user_url(kind, OUTSIDER), json={"permission": "NO_PERMISSIONS"}, headers=HEADERS).status_code in (200, 201)
+        assert client.post(group_url(kind, "plain-team"), json={"permission": "NO_PERMISSIONS"}, headers=HEADERS).status_code in (200, 201)
+        assert user_grant_exists(store, kind, OUTSIDER)
+
+    def test_the_guard_runs_off_the_event_loop_and_still_sees_the_request(self, client, store, monkeypatch):
+        import threading
+
+        import mlflow_oidc_auth.utils.workspace_grant_guard as guard
+
+        prepare(store, "registered_model")
+        seen = {}
+
+        async def on_loop():
+            seen["loop"] = threading.get_ident()
+            return OWNER
+
+        client.app.dependency_overrides[get_username] = on_loop
+        original = guard._user_can_read
+
+        def spy(store_, username, workspace):
+            seen["guard"] = threading.get_ident()
+            seen["workspace"] = workspace
+            from mlflow_oidc_auth.bridge.user import get_auth_context
+
+            seen["context"] = get_auth_context().workspace
+            return original(store_, username, workspace)
+
+        monkeypatch.setattr(guard, "_user_can_read", spy)
+        assert client.post(user_url("registered_model", INSIDER), json=GRANT, headers=HEADERS).status_code in (200, 201)
+        assert seen["guard"] != seen["loop"]
+        assert seen["workspace"] == seen["context"] == WS  # the request's context reached the worker thread
 
 
 class TestFailClosed:

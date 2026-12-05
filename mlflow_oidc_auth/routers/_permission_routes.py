@@ -40,7 +40,7 @@ from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.models import StatusMessageResponse, StatusOnlyResponse
 from mlflow_oidc_auth.repository.utils import validate_regex
 from mlflow_oidc_auth.utils import get_is_admin, get_username
-from mlflow_oidc_auth.utils.workspace_grant_guard import require_grantee_in_workspace
+from mlflow_oidc_auth.utils.workspace_grant_guard import enforce_grantee_in_workspace
 
 from ._errors import mlflow_error_status
 
@@ -210,14 +210,14 @@ def _perform(route: Route, a: Args) -> Any:
     return route.respond(a, result)
 
 
-def _execute(route: Route, a: Args) -> Any:
+async def _guard_grant(route: Route, a: Args) -> None:
+    """Apply the workspace grant guard of a guarded create or update, off the event loop."""
     workspace_of = route.workspace
     if route.grantee is not None and workspace_of is not None:
-        # Outside the try below: its refusal is a 403 of its own, not a failure of the store call.
         kind, param = route.grantee
         resource_type, resource_id = (route.audit[0], route.audit[1](a)) if route.audit is not None else (route.name, None)
         current = route.current
-        require_grantee_in_workspace(
+        await enforce_grantee_in_workspace(
             kind,
             getattr(a, param),
             lambda: workspace_of(a),
@@ -229,6 +229,9 @@ def _execute(route: Route, a: Args) -> Any:
             requested=getattr(getattr(a, "permission_data", None), "permission", None),
             existing=(lambda: current(a)) if current is not None else None,
         )
+
+
+def _execute(route: Route, a: Args) -> Any:
     if route.parse_id:
         # Only the path id failing to parse is a bad pattern id; any other ValueError is mapped below.
         try:
@@ -311,7 +314,10 @@ def add_route(router: APIRouter, route: Route) -> Callable[..., Any]:
     async def endpoint(*args: Any, **kwargs: Any) -> Any:
         bound = signature.bind(*args, **kwargs)
         bound.apply_defaults()
-        return _execute(route, Args(**bound.arguments))
+        args = Args(**bound.arguments)
+        # Outside _execute's try: its refusal is a 403 of its own, not a failure of the store call.
+        await _guard_grant(route, args)
+        return _execute(route, args)
 
     endpoint.__signature__ = signature  # type: ignore[attr-defined]
     endpoint.__name__ = endpoint.__qualname__ = route.name
