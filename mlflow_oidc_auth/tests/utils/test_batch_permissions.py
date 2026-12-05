@@ -583,7 +583,7 @@ class TestApplyWorkspaceFallback:
     def _resolve(*, workspaces=True, request_workspace="my-workspace", workspace_permission=None, default="READ", **grants):
         with (
             _config(default=default, workspaces=workspaces),
-            patch("mlflow.utils.workspace_context.get_request_workspace", return_value=request_workspace),
+            patch("mlflow_oidc_auth.bridge.user.get_authorization_workspace", return_value=request_workspace),
             patch("mlflow_oidc_auth.utils.workspace_cache.get_workspace_permission_cached", return_value=workspace_permission) as ws,
             _context(**grants) as (ctx, _),
         ):
@@ -622,7 +622,7 @@ class TestApplyWorkspaceFallback:
 
         with (
             _config(workspaces=True),
-            patch("mlflow.utils.workspace_context.get_request_workspace", return_value="ws"),
+            patch("mlflow_oidc_auth.bridge.user.get_authorization_workspace", return_value="ws"),
             patch("mlflow_oidc_auth.utils.workspace_cache.get_workspace_permission_cached", return_value=READ) as ws,
             _context() as (ctx, _),
         ):
@@ -639,7 +639,7 @@ class TestWorkspaceFallbackIntegration:
     def _workspace(request_workspace, workspace_permission, default="READ", **grants):
         with (
             _config(default=default, workspaces=True),
-            patch("mlflow.utils.workspace_context.get_request_workspace", return_value=request_workspace),
+            patch("mlflow_oidc_auth.bridge.user.get_authorization_workspace", return_value=request_workspace),
             patch("mlflow_oidc_auth.utils.workspace_cache.get_workspace_permission_cached", return_value=workspace_permission),
             _context(**grants) as (ctx, _),
         ):
@@ -719,31 +719,3 @@ class TestWorkspaceFallbackIntegration:
 
         assert result.kind == "user"
         assert result.permission.name == "MANAGE"
-
-
-def test_header_less_request_workspace_sources_are_unchanged():
-    """A header-less request with workspaces on, as on main (#480 tracks aligning them).
-
-    MLflow serves it from its own workspace ("ws-x" here). Experiments, models and prompts without
-    a grant of their own fall back to the caller's permission there. Gateway listings follow the
-    single-resource gateway checks, which read the request header: with none, the global default.
-    """
-    from mlflow_oidc_auth.permissions import MANAGE
-    from mlflow_oidc_auth.utils.batch_permissions import filter_manageable_gateway_endpoints, filter_manageable_gateway_secrets
-
-    with (
-        _config(workspaces=True),
-        patch("mlflow.utils.workspace_context.get_request_workspace", return_value="ws-x"),
-        patch("mlflow_oidc_auth.bridge.user.get_request_workspace", return_value=None),
-        patch("mlflow_oidc_auth.utils.workspace_cache.get_workspace_permission_cached", return_value=MANAGE),
-        patch("mlflow_oidc_auth.utils.grant_context._store", return_value=_fake_store()),
-    ):
-        experiments = [SimpleNamespace(experiment_id="1", name="e", workspace="ws-x")]
-        models = [SimpleNamespace(name="m")]
-        assert filter_manageable_experiments("testuser", experiments) == experiments
-        assert filter_manageable_models("testuser", models) == models
-        assert filter_manageable_prompts("testuser", models) == models
-        kinds = {r.kind for r in batch_resolve_model_permissions("testuser", models).values()}
-        assert filter_manageable_gateway_endpoints("testuser", [{"name": "ep"}]) == []
-        assert filter_manageable_gateway_secrets("testuser", [{"secret_name": "s"}]) == []
-    assert kinds == {"workspace"}

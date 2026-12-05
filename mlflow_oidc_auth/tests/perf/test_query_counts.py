@@ -273,7 +273,7 @@ class TestWorkspaceFallbackMemo:
         import mlflow_oidc_auth.utils.workspace_cache as wsc
 
         monkeypatch.setattr(cfg, "MLFLOW_ENABLE_WORKSPACES", True)
-        monkeypatch.setattr("mlflow.utils.workspace_context.get_request_workspace", lambda: "ws-none")
+        monkeypatch.setattr("mlflow_oidc_auth.bridge.user.get_authorization_workspace", lambda: "ws-none")
         # The grant context and workspace_cache both resolve through the store singleton.
         monkeypatch.setattr(store_mod, "store", store)
         wsc.flush_workspace_cache()

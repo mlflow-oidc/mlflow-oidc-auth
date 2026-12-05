@@ -158,6 +158,8 @@ Workspace permissions serve a dual role:
 
 When workspaces are enabled, `DEFAULT_MLFLOW_PERMISSION` is **not** used as a resource fallback. The workspace permission takes that role, ensuring workspace boundaries are enforced.
 
+The workspace the fallback applies in is the one the request names with the `X-MLFLOW-WORKSPACE` header (or `MLFLOW_WORKSPACE`, when MLflow serves the request from it). A request without the header gets **no workspace fallback anywhere** — not for a single-resource action, not for an MLflow list, and not for the permission-management lists (experiments, registered models, prompts and gateway resources that a user can manage). MLflow serving such a request from its provider's default workspace does not change that. All of these use one source, so a resource a list shows as manageable is one the follow-up action allows.
+
 ### Example: Workspace Fallback
 
 ```

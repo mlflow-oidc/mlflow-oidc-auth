@@ -27,21 +27,6 @@ from mlflow_oidc_auth.utils.grant_context import (
 logger = get_logger()
 
 
-def _batch_workspace() -> Optional[str]:
-    """The workspace the batch's workspace fallback applies in.
-
-    MLflow's request workspace (the ContextVar ``WorkspaceContextMiddleware`` sets), as the batch
-    path has always used in FastAPI route context; None with workspaces disabled.
-    """
-    from mlflow_oidc_auth.config import config
-
-    if not config.MLFLOW_ENABLE_WORKSPACES:
-        return None
-    from mlflow.utils.workspace_context import get_request_workspace as mlflow_get_request_workspace
-
-    return mlflow_get_request_workspace()
-
-
 def build_user_permission_context(username: str) -> GrantContext:
     """A bulk grant context for ``username`` for one batch.
 
@@ -49,13 +34,17 @@ def build_user_permission_context(username: str) -> GrantContext:
     exactly a batch costs a fixed number of statements regardless of the number of resources.
     Elsewhere direct grants are looked up per resource in SQL (see ``grant_context``).
 
+    The workspace fallback applies in the workspace the request names, exactly as the single-resource
+    checks decide it (``load_grant_context``'s default): a header-less request gets no workspace
+    fallback, and so the global default, not the provider's default workspace.
+
     Parameters:
         username: The username to build context for.
 
     Returns:
         The grant context.
     """
-    return load_grant_context(username, _batch_workspace(), bulk=True)
+    return load_grant_context(username, bulk=True)
 
 
 def resolve_experiment_permission_from_context(
@@ -211,8 +200,7 @@ def _filter_manageable_by_name(username: str, resource_type: str, items: List, n
 
     The workspace fallback applies in the workspace the request names, as the single-resource
     gateway checks (``can_manage_gateway_*``) decide it: a header-less request gets the global
-    default. The experiment, model and prompt filters use MLflow's request workspace instead
-    (:func:`_batch_workspace`); aligning the two is #480. An item without a name, or one whose
+    default. Every batch and filter in this module judges in that same workspace. An item without a name, or one whose
     resolution fails, is not manageable.
     """
     ctx = load_grant_context(username, bulk=True)

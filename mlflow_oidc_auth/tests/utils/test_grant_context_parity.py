@@ -726,3 +726,96 @@ def test_deleted_user_workspace_grant_does_not_reach_a_recreated_account(world, 
         with as_request("alice", "finance"):
             ctx = load_grant_context("alice", bulk=True)
             assert resolve(ctx, "registered_model", "alpha-1") == PermissionResult(NO_PERMISSIONS, "workspace-deny")
+
+
+# ---------------------------------------------------------------------------
+# Lists agree with single checks (issue #480)
+# ---------------------------------------------------------------------------
+
+
+def _manageable_both_ways(username: str, experiment_id: str):
+    """``{resource: (single check, list/batch decision)}`` for one resource of each batch-covered type.
+
+    The experiment is one of the request's own workspace, as a list of that request holds.
+    """
+    from mlflow_oidc_auth.utils import permissions
+    from mlflow_oidc_auth.utils.batch_permissions import (
+        filter_manageable_experiments,
+        filter_manageable_gateway_endpoints,
+        filter_manageable_gateway_model_definitions,
+        filter_manageable_gateway_secrets,
+        filter_manageable_models,
+        filter_manageable_prompts,
+    )
+
+    name, workspace = EXPERIMENTS[experiment_id]
+    experiment = SimpleNamespace(experiment_id=experiment_id, name=name, workspace=workspace)
+    named = SimpleNamespace(name="alpha-1")
+    return {
+        "experiment": (permissions.can_manage_experiment(experiment_id, username), bool(filter_manageable_experiments(username, [experiment]))),
+        "registered_model": (permissions.can_manage_registered_model("alpha-1", username), bool(filter_manageable_models(username, [named]))),
+        "prompt": (permissions.effective_prompt_permission("alpha-1", username).permission.can_manage, bool(filter_manageable_prompts(username, [named]))),
+        "gateway_endpoint": (
+            permissions.can_manage_gateway_endpoint("alpha-1", username),
+            bool(filter_manageable_gateway_endpoints(username, [{"name": "alpha-1"}])),
+        ),
+        "gateway_secret": (
+            permissions.can_manage_gateway_secret("alpha-1", username),
+            bool(filter_manageable_gateway_secrets(username, [{"secret_name": "alpha-1"}])),
+        ),
+        "gateway_model_definition": (
+            permissions.can_manage_gateway_model_definition("alpha-1", username),
+            bool(filter_manageable_gateway_model_definitions(username, [{"name": "alpha-1"}])),
+        ),
+    }
+
+
+@pytest.mark.parametrize("default", ["NO_PERMISSIONS", "MANAGE"])
+@pytest.mark.parametrize("granted", [True, False])
+def test_header_less_list_matches_single_check(world, default, granted):
+    """A header-less request is judged in the same workspace by every list and its single check.
+
+    MLflow serves such a request from the provider's default workspace ("default" here), which the
+    batch path used to apply the workspace fallback in; the single checks apply none, so a caller
+    with MANAGE on "default" saw a resource in a list that its follow-up action then refused.
+    """
+    store, _ = world
+    store.create_user("alice", "Alice")
+    if granted:
+        store.create_workspace_permission("default", "alice", "MANAGE")
+
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", default),
+        patch("mlflow.utils.workspace_context.get_request_workspace", return_value="default"),
+        as_request("alice", None),
+    ):
+        decisions = _manageable_both_ways("alice", "3")  # in "default", the provider's default workspace
+
+    for resource, (single, listed) in decisions.items():
+        assert listed == single, resource
+        # The grant on "default" is not a fallback of a request that names no workspace: only the global default decides.
+        assert single == (default == "MANAGE"), resource
+
+
+@pytest.mark.parametrize("granted", [True, False])
+def test_header_less_list_matches_single_check_with_header(world, granted):
+    """A request that names a workspace is judged in it by lists and single checks alike; without a grant there it stays denied."""
+    store, _ = world
+    store.create_user("alice", "Alice")
+    store.create_workspace_permission("default", "alice", "MANAGE")  # never the workspace of the request
+    if granted:
+        store.create_workspace_permission("ws-b", "alice", "MANAGE")
+
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", "NO_PERMISSIONS"),
+        patch("mlflow.utils.workspace_context.get_request_workspace", return_value="default"),
+        as_request("alice", "ws-b"),
+    ):
+        decisions = _manageable_both_ways("alice", "2")  # in "ws-b", the workspace the request names
+
+    for resource, (single, listed) in decisions.items():
+        assert listed == single, resource
+        # Reached through the grant on ws-b, and only through it; the grant on "default" is not the request's.
+        assert single == granted, resource
