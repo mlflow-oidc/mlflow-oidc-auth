@@ -8,7 +8,7 @@
  * agnostic to what kind of provider it is fetching, so the SAML providers in #330 appear without
  * this file changing.
  *
- * The call itself stays a plain `fetch` rather than `apiRequest`: it runs before anyone has
+ * The call itself stays a plain `fetch` rather than the typed request helper: it runs before anyone has
  * signed in, and `http.ts` would answer a 401 by sending the browser to the login this page is
  * the start of. Only the response types come from the generated API contract.
  */
