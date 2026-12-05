@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import * as apiUtils from "./api-utils";
-import { fetchPagedList, listQueryParams } from "./paged-list";
+import { fetchListPage, fetchPagedList, listQueryParams } from "./paged-list";
 
 vi.mock("./api-utils", () => ({ requestWithHeaders: vi.fn() }));
 
@@ -154,5 +154,59 @@ describe("fetchPagedList for an endpoint whose unpaged response is not the full 
 
     expect(result).toEqual({ items: items.slice(0, 2), total: 5 });
     expect(apiUtils.requestWithHeaders).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("fetchListPage", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("calls the contract path with the page window as its query", async () => {
+    vi.mocked(apiUtils.requestWithHeaders).mockResolvedValue({
+      data: ["alice", "bob"],
+      status: 200,
+      headers: new Headers({ "X-Total-Count": "9" }),
+    });
+
+    const result = await fetchListPage(
+      "/api/2.0/mlflow/users",
+      { limit: 2, offset: 4, search: "a" },
+      {
+        extract: (body) => body ?? [],
+        displayKey: (name) => name,
+        queryParams: { service: true },
+      },
+    );
+
+    expect(result).toEqual({ items: ["alice", "bob"], total: 9 });
+    expect(apiUtils.requestWithHeaders).toHaveBeenCalledWith(
+      "/api/2.0/mlflow/users",
+      expect.objectContaining({
+        method: "GET",
+        queryParams: { service: true, limit: 2, offset: 4, search: "a" },
+      }),
+    );
+  });
+
+  it("substitutes and encodes the path parameters", async () => {
+    vi.mocked(apiUtils.requestWithHeaders).mockResolvedValue({
+      data: { tokens: [] },
+      status: 200,
+      headers: new Headers(),
+    });
+
+    await fetchListPage(
+      "/api/2.0/mlflow/users/{username}/tokens",
+      {},
+      {
+        path: { username: "a/b" },
+        extract: (body) => body?.tokens ?? [],
+        displayKey: (token) => token.name,
+      },
+    );
+
+    expect(apiUtils.requestWithHeaders).toHaveBeenCalledWith(
+      "/api/2.0/mlflow/users/a%2Fb/tokens",
+      expect.anything(),
+    );
   });
 });
