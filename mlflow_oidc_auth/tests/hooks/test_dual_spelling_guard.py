@@ -284,6 +284,8 @@ def test_hook_returns_400_on_dual_spelling():
     resp = _hook_response(_UPDATE_EXPERIMENT, "POST", {"experiment_id": "own", "experimentId": "victim", "new_name": "x"})
     assert resp is not None
     assert resp.status_code == 400
+    # The MLflow client reads the status from error_code: without it a 400 becomes INTERNAL_ERROR (500).
+    assert resp.get_json()["error_code"] == "INVALID_PARAMETER_VALUE"
 
 
 def test_hook_returns_400_on_get_with_body():
@@ -291,6 +293,7 @@ def test_hook_returns_400_on_get_with_body():
     resp = _hook_response("/api/2.0/mlflow/experiments/get", "GET", {"experiment_id": "own"})
     assert resp is not None
     assert resp.status_code == 400
+    assert resp.get_json()["error_code"] == "INVALID_PARAMETER_VALUE"
 
 
 def test_hook_rejects_dual_spelling_even_for_admin():

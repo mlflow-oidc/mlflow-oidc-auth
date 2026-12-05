@@ -9,6 +9,7 @@ This module tests authentication middleware behavior including:
 - ASGI scope injection for WSGI compatibility
 """
 
+import json
 import threading
 
 import pytest
@@ -878,6 +879,8 @@ class TestAuthMiddleware:
 
             assert response.status_code == 401
             assert b"Authentication required" in response.body
+            # The MLflow client reads the status from error_code: without it a 401 becomes INTERNAL_ERROR (500)
+            assert json.loads(response.body) == {"error_code": "UNAUTHENTICATED", "message": "Authentication required", "detail": "Authentication required"}
 
     @pytest.mark.asyncio
     async def test_dispatch_unauthenticated_xhr_returns_401_via_accept_fallback(self, auth_middleware, create_mock_request, mock_config):
@@ -894,6 +897,20 @@ class TestAuthMiddleware:
             response = await auth_middleware.dispatch(request, lambda r: pytest.fail("should not be called"))
 
             assert response.status_code == 401
+            assert json.loads(response.body) == {"error_code": "UNAUTHENTICATED", "message": "Authentication required", "detail": "Authentication required"}
+
+    @pytest.mark.asyncio
+    async def test_dispatch_unauthenticated_trash_returns_403_in_mlflow_shape(self, auth_middleware, create_mock_request, mock_config):
+        """The trash API refuses an unauthenticated caller with a 403 the MLflow client reports as one."""
+        with patch("mlflow_oidc_auth.middleware.auth_middleware.config", mock_config):
+            request = create_mock_request(path="/oidc/trash/experiments", session={}, headers={"accept": "application/json"})
+
+            response = await auth_middleware.dispatch(request, lambda r: pytest.fail("should not be called"))
+
+            assert response.status_code == 403
+            body = json.loads(response.body)
+            assert body["error_code"] == "PERMISSION_DENIED"
+            assert body["message"] == body["detail"] == "Administrator privileges required for this operation"
 
     @pytest.mark.asyncio
     async def test_dispatch_unauthenticated_html_accept_redirects(self, auth_middleware, create_mock_request, mock_config):
