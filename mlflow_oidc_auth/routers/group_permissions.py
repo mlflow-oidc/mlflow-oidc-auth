@@ -331,7 +331,8 @@ async def delete_group(
     admin_username: str = Depends(check_admin_permission),
     admin_override: Annotated[bool, Body(embed=True, description="Break glass: delete a group or memberships another source owns. Always audited.")] = False,
     admin_override_query: Annotated[
-        bool, Query(alias="admin_override", description="Same as the body field, for clients whose proxies drop a DELETE body. Either one being true overrides.")
+        bool,
+        Query(alias="admin_override", description="Same as the body field, for clients whose proxies drop a DELETE body. Either one being true overrides."),
     ] = False,
 ) -> StatusMessageResponse:
     """Delete a group outside SCIM, as an administrator.
