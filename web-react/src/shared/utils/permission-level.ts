@@ -1,4 +1,5 @@
 import type {
+  Granted,
   GrantedPermission,
   PermissionLevel,
   UnrecognizedPermission,
@@ -50,4 +51,15 @@ export function withPermissionLevels<T extends { permission: string }>(
     }
     return { ...row, permission: permission as UnrecognizedPermission };
   });
+}
+
+/**
+ * Read the rows of a grant list the way the UI types them. No runtime check: the contract types
+ * `permission` and `kind` as plain strings, the server only ever sends the values
+ * {@link Granted} narrows them to, and every other field is checked against the contract.
+ */
+export function grants<T extends { permission: string }>(
+  rows: T[],
+): Granted<T>[] {
+  return rows as unknown as Granted<T>[];
 }

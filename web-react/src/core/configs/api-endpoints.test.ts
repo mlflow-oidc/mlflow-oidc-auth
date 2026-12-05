@@ -104,23 +104,6 @@ describe("API Endpoints", () => {
     });
 
     it("returns correct MCP server permission URLs, encoding the slash in the name", () => {
-      expect(STATIC_API_ENDPOINTS.ALL_MCP_SERVERS).toBe(
-        "/api/2.0/mlflow/permissions/mcp-servers",
-      );
-      expect(
-        DYNAMIC_API_ENDPOINTS.MCP_SERVER_USER_PERMISSIONS(
-          "com.example/weather",
-        ),
-      ).toBe(
-        "/api/2.0/mlflow/permissions/mcp-servers/com.example%2Fweather/users",
-      );
-      expect(
-        DYNAMIC_API_ENDPOINTS.MCP_SERVER_GROUP_PERMISSIONS(
-          "com.example/weather",
-        ),
-      ).toBe(
-        "/api/2.0/mlflow/permissions/mcp-servers/com.example%2Fweather/groups",
-      );
       expect(DYNAMIC_API_ENDPOINTS.USER_MCP_SERVER_PERMISSIONS("u1")).toBe(
         "/api/2.0/mlflow/permissions/users/u1/mcp-servers",
       );

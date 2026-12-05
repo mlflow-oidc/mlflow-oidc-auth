@@ -1,6 +1,8 @@
 import type { components } from "../../core/types/generated/openapi";
 import type { Narrow } from "./contract";
 
+type Schemas = components["schemas"];
+
 export type ExperimentListItem = {
   id: string;
   name: string;
@@ -59,24 +61,26 @@ export const supportsRegexPermissions = (
   type: PermissionType,
 ): type is RegexPermissionType => type !== "mcp-servers" && type !== "skills";
 
-export type EntityPermission = {
-  kind: PermissionKind;
-  permission: PermissionLevel;
-  name: string;
-};
+/**
+ * A grant row as the UI reads it: the contract types `permission` and `kind` as plain strings,
+ * the server only ever sends the values {@link PermissionLevel} and {@link PermissionKind} name.
+ * Services state that once, in `grants()`, and every other field stays the contract's.
+ */
+export type Granted<T extends { permission: string }> = Omit<
+  T,
+  "permission" | "kind"
+> & { permission: PermissionLevel } & ("kind" extends keyof T
+    ? { kind: PermissionKind }
+    : unknown);
 
-export type ExperimentPermission = {
-  name: string;
-  id: string;
-  permission: PermissionLevel;
-  kind: PermissionKind;
-};
+/** A user's, group's or resource's grant: a name, a level and why it applies. */
+export type EntityPermission = Granted<Schemas["NamedPermissionSummary"]>;
 
-export type ModelPermission = {
-  name: string;
-  permission: PermissionLevel;
-  kind: PermissionKind;
-};
+export type ExperimentPermission = Granted<
+  Schemas["ExperimentPermissionSummary"]
+>;
+
+export type ModelPermission = EntityPermission;
 
 export type PromptPermission = ModelPermission;
 
@@ -157,14 +161,7 @@ export type GatewayModelListItem = {
 };
 
 // MCP server registry types
-export type McpServerListItem = {
-  name: string;
-  display_name?: string | null;
-  description?: string | null;
-  status?: string | null;
-  latest_version?: string | null;
-  workspace?: string | null;
-};
+export type McpServerListItem = components["schemas"]["McpServerListItem"];
 
 // Skill registry types. `name` is the grant key: "<name>" or "@<organization>/<name>".
 export type SkillListItem = {

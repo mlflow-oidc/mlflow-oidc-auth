@@ -286,7 +286,16 @@ describe("NormalPermissionsView", () => {
       refresh: mockRefresh,
     });
     vi.spyOn(useAllMcpServers, "useAllMcpServers").mockReturnValue({
-      allMcpServers: [{ name: "com.example/new" }],
+      allMcpServers: [
+        {
+          name: "com.example/new",
+          display_name: null,
+          description: null,
+          status: null,
+          latest_version: null,
+          workspace: null,
+        },
+      ],
       isLoading: false,
       error: null,
       refresh: vi.fn(),
