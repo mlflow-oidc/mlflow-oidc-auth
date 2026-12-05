@@ -237,6 +237,12 @@ class TestSettingOff:
         assert client.post(user_url(kind, OUTSIDER), json=GRANT).status_code in (200, 201)
 
 
+def self_success_detail(kind, key, grantee):
+    """The detail of the success event of the same route, which the denied event must line up with."""
+    extra = {"experiment": {}, "registered_model": {}, "prompt": {}, "scorer": {"experiment_id": "7"}, "mcp_server": {}, "skill": {}}[kind]
+    return {key: grantee, **extra, "permission": "READ"}
+
+
 class TestUserGrants:
     @pytest.mark.parametrize("kind", KINDS)
     @pytest.mark.parametrize("grantee", [INSIDER, VIA_GROUP, VIA_REGEX], ids=["direct", "group", "regex"])
@@ -304,8 +310,9 @@ class TestUserGrants:
         assert client.post(user_url(kind, OUTSIDER), json=GRANT, headers=HEADERS).status_code == 403
         ((event, actor, kw),) = events
         assert (event, actor, kw["status"]) == ("permission.create", OWNER, "denied")
-        assert {k: v for k, v in kw["detail"].items() if k != "reason"} == {"user": OUTSIDER, "workspace": WS, "permission": "READ"}
-        assert kw["detail"]["reason"]
+        assert kw["detail"].pop("reason")
+        assert kw["detail"].pop("workspace") == WS
+        assert kw["detail"] == self_success_detail(kind, "username", OUTSIDER)
         assert kw["resource_type"].endswith("permission") and kw["resource_id"]
 
     @pytest.mark.parametrize("kind", KINDS)
@@ -558,6 +565,33 @@ class TestNoPermissionsAndThreads:
         assert client.post(user_url("registered_model", INSIDER), json=GRANT, headers=HEADERS).status_code in (200, 201)
         assert seen["guard"] != seen["loop"]
         assert seen["workspace"] == seen["context"] == WS  # the request's context reached the worker thread
+
+
+class TestAuditDetailAndOrdering:
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_a_denied_group_event_has_the_keys_of_the_success_event(self, client, store, kind, monkeypatch):
+        import mlflow_oidc_auth.utils.workspace_grant_guard as guard
+
+        events = []
+        monkeypatch.setattr(guard, "emit_audit_event", lambda event, actor, **kw: events.append(kw))
+        prepare(store, kind)
+        assert client.post(group_url(kind, "plain-team"), json=GRANT, headers=HEADERS).status_code == 403
+        detail = dict(events[0]["detail"])
+        detail.pop("reason"), detail.pop("workspace")
+        assert detail == self_success_detail(kind, "group_name", "plain-team")
+
+    def test_the_skill_existence_check_comes_before_the_grantee_check(self, client, store, monkeypatch):
+        from fastapi import HTTPException
+
+        prepare(store, "skill")
+
+        def missing(name):
+            raise HTTPException(status_code=404, detail="Skill not found")
+
+        monkeypatch.setattr(skill_permissions, "_require_existing_skill", missing)
+        for url in (user_url("skill", OUTSIDER), group_url("skill", "plain-team")):
+            assert client.post(url, json=GRANT, headers=HEADERS).status_code == 404
+            assert client.patch(url, json=GRANT, headers=HEADERS).status_code == 404
 
 
 class TestFailClosed:

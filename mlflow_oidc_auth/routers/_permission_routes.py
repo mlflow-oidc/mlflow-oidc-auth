@@ -227,6 +227,7 @@ async def _guard_grant(route: Route, a: Args) -> None:
             resource_type=resource_type,
             resource_id=resource_id,
             requested=getattr(getattr(a, "permission_data", None), "permission", None),
+            detail=route.audit[2](a) if route.audit is not None else None,
             existing=(lambda: current(a)) if current is not None else None,
         )
 

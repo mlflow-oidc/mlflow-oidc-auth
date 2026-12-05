@@ -25,7 +25,7 @@ reads the database on every call, so a workspace grant revoked a moment ago is n
 cached decision. A failed lookup refuses the grant (deny by default).
 """
 
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Dict, Optional
 
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import PERMISSION_DENIED
@@ -181,6 +181,7 @@ def require_grantee_in_workspace(
     resource_type: str,
     resource_id: Any,
     requested: Optional[str] = None,
+    detail: Optional[Dict[str, Any]] = None,
     existing: Optional[Callable[[], Optional[str]]] = None,
 ) -> None:
     """Refuse a non-admin's grant to a principal outside the resource's workspace.
@@ -208,6 +209,8 @@ def require_grantee_in_workspace(
         resource_type: Audit resource type of the grant, as the success event names it.
         resource_id: Audit resource id of the grant.
         requested: The permission being set.
+        detail: The detail of the success audit event of the same route; the denied event carries it, plus
+            the workspace and the reason, so the two line up. Defaults to the grantee and the permission.
         existing: Reads the grantee's current permission on the resource (``None`` when it has none);
             used by an update only.
 
@@ -242,7 +245,7 @@ def require_grantee_in_workspace(
         actor=actor or "",
         resource_type=resource_type,
         resource_id=None if resource_id is None else str(resource_id),
-        detail={kind: grantee, "workspace": workspace, "permission": requested, "reason": reason},
+        detail={**(detail if detail is not None else {kind: grantee, "permission": requested}), "workspace": workspace, "reason": reason},
         status="denied",
     )
     raise _denied(REFUSAL)

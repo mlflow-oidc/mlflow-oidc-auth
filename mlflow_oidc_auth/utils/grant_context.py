@@ -998,9 +998,6 @@ def is_not_found(error: Exception) -> bool:
     return isinstance(error, MlflowException) and error.error_code == ErrorCode.Name(RESOURCE_DOES_NOT_EXIST)
 
 
-_is_not_found = is_not_found  # the name this module's callers used before it was public
-
-
 def match_workspace_pattern(regexes: Sequence[Any], workspace: str) -> Optional[Permission]:
     """The permission the best workspace pattern grants on ``workspace``, or None.
 

@@ -451,6 +451,8 @@ exact_routes(
     keys=(("experiment_id", "The experiment ID to {purpose} permissions for"),),
     auth=(("current_username", check_experiment_manage_permission),),
     workspace=lambda a: experiment_workspace(a.experiment_id),
+    # ``current`` reads the group's grants and picks one in Python: the store has no keyed single-row getter for a
+    # group's grant on these resources. Only an update by a non-admin with the restriction on reaches it.
     current=lambda a: next((p.permission for p in store.list_group_experiment_permissions(a.group_name) if str(p.experiment_id) == str(a.experiment_id)), None),
     body=ExperimentPermission,
     call={

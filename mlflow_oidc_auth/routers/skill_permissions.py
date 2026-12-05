@@ -18,7 +18,7 @@ that exists (404 otherwise); reading and revoking one need no skill, so a grant 
 behind can still be found and removed.
 """
 
-from typing import List
+from typing import Callable, List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path
 from fastapi.responses import JSONResponse
@@ -100,6 +100,46 @@ def _http_error(e: Exception, action: str) -> HTTPException:
         return HTTPException(status_code=status, detail=_ERROR_DETAIL[status])
     logger.error("Skill permission API: failed to %s: %s", action, type(e).__name__)
     return HTTPException(status_code=500, detail=f"Failed to {action}")
+
+
+async def _guard_grant(
+    kind: str, grantee: str, name: str, *, actor: str, is_admin: bool, op: str, permission: str, existing: Callable[[], Optional[str]]
+) -> None:
+    """Refuse a non-admin's __L__ grant to a principal outside the workspace (``RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS``).
+
+    Parameters:
+        kind: ``GRANTEE_USER`` or ``GRANTEE_GROUP``.
+        grantee: The user or group being granted.
+        name: The __L__.
+        actor: The caller.
+        is_admin: Whether the caller is an admin.
+        op: ``"create"`` or ``"update"``.
+        permission: The permission being set.
+        existing: Reads the grantee's current permission on the __L__.
+
+    Raises:
+        MlflowException: ``PERMISSION_DENIED`` when the grant is refused.
+    """
+    try:
+        _require_existing_skill(name)  # the skill's existence is known to its MANAGE holder; the grantee's must not leak
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise _http_error(e, f"{op} skill permission")
+    group = kind == GRANTEE_GROUP
+    await enforce_grantee_in_workspace(
+        kind,
+        grantee,
+        request_grant_workspace,
+        is_admin=is_admin,
+        actor=actor,
+        op=op,
+        resource_type=f"{'group_' if group else ''}skill_permission",
+        resource_id=name,
+        requested=permission,
+        detail={"group_name" if group else "username": grantee, "permission": permission},
+        existing=existing,
+    )
 
 
 # ----------------------------------------------------------------------------------------
@@ -207,20 +247,17 @@ async def create_user_skill_permission(
     actor: str = Depends(check_skill_manage_permission),
     is_admin: bool = Depends(get_is_admin),
 ) -> NamedPermissionSummary:
-    await enforce_grantee_in_workspace(
+    await _guard_grant(
         GRANTEE_USER,
         username,
-        request_grant_workspace,
-        is_admin=is_admin,
+        name,
         actor=actor,
+        is_admin=is_admin,
         op="create",
-        resource_type="skill_permission",
-        resource_id=name,
-        requested=permission_data.permission,
+        permission=permission_data.permission,
         existing=lambda: store.get_skill_permission(name, username).permission,
     )
     try:
-        _require_existing_skill(name)
         perm = store.create_skill_permission(name, username, permission_data.permission)
     except HTTPException:
         raise
@@ -265,20 +302,17 @@ async def update_user_skill_permission(
     actor: str = Depends(check_skill_manage_permission),
     is_admin: bool = Depends(get_is_admin),
 ) -> StatusMessageResponse:
-    await enforce_grantee_in_workspace(
+    await _guard_grant(
         GRANTEE_USER,
         username,
-        request_grant_workspace,
-        is_admin=is_admin,
+        name,
         actor=actor,
+        is_admin=is_admin,
         op="update",
-        resource_type="skill_permission",
-        resource_id=name,
-        requested=permission_data.permission,
+        permission=permission_data.permission,
         existing=lambda: store.get_skill_permission(name, username).permission,
     )
     try:
-        _require_existing_skill(name)
         store.update_skill_permission(name, username, permission_data.permission)
     except HTTPException:
         raise
@@ -353,20 +387,17 @@ async def create_group_skill_permission(
     actor: str = Depends(check_skill_manage_permission),
     is_admin: bool = Depends(get_is_admin),
 ) -> GroupNamedPermissionItem:
-    await enforce_grantee_in_workspace(
+    await _guard_grant(
         GRANTEE_GROUP,
         group_name,
-        request_grant_workspace,
-        is_admin=is_admin,
+        name,
         actor=actor,
+        is_admin=is_admin,
         op="create",
-        resource_type="group_skill_permission",
-        resource_id=name,
-        requested=permission_data.permission,
+        permission=permission_data.permission,
         existing=lambda: store.get_group_skill_permission(group_name, name).permission,
     )
     try:
-        _require_existing_skill(name)
         perm = store.create_group_skill_permission(group_name, name, permission_data.permission)
     except HTTPException:
         raise
@@ -411,20 +442,17 @@ async def update_group_skill_permission(
     actor: str = Depends(check_skill_manage_permission),
     is_admin: bool = Depends(get_is_admin),
 ) -> StatusMessageResponse:
-    await enforce_grantee_in_workspace(
+    await _guard_grant(
         GRANTEE_GROUP,
         group_name,
-        request_grant_workspace,
-        is_admin=is_admin,
+        name,
         actor=actor,
+        is_admin=is_admin,
         op="update",
-        resource_type="group_skill_permission",
-        resource_id=name,
-        requested=permission_data.permission,
+        permission=permission_data.permission,
         existing=lambda: store.get_group_skill_permission(group_name, name).permission,
     )
     try:
-        _require_existing_skill(name)
         store.update_group_skill_permission(group_name, name, permission_data.permission)
     except HTTPException:
         raise
