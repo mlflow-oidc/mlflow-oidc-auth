@@ -1314,3 +1314,41 @@ def test_reauth_url():
         check=True,
     )
     assert json.loads(proc.stdout) == [expected for _, expected in _REAUTH_CASES]
+
+
+class TestSnippetStartupCheck:
+    """A snippet missing from the install is reported at start-up, not only on the first UI load (#523)."""
+
+    @staticmethod
+    def _config(redirect=True, reauth=True, menu=True):
+        return patch.multiple("mlflow_oidc_auth.hack.config", EXTEND_MLFLOW_REDIRECT_ADMIN=redirect, EXTEND_MLFLOW_REAUTH=reauth, EXTEND_MLFLOW_MENU=menu)
+
+    def test_enabled_snippets_follow_the_configuration_in_injection_order(self):
+        from mlflow_oidc_auth import hack
+
+        with self._config():
+            assert hack.enabled_snippets() == ["redirect.html", "reauth.html", "menu.html"]
+        with self._config(redirect=False, menu=False):
+            assert hack.enabled_snippets() == ["reauth.html"]
+
+    def test_an_installed_package_reports_nothing(self, caplog):
+        from mlflow_oidc_auth import hack
+
+        with self._config(), caplog.at_level("ERROR"):
+            assert hack.check_snippets() == []
+        assert not caplog.records
+
+    def test_a_missing_enabled_snippet_is_logged_as_an_error(self, caplog, tmp_path):
+        from mlflow_oidc_auth import hack
+
+        (tmp_path / "reauth.html").write_text("")
+        (tmp_path / "menu.html").write_text("")
+        with self._config(), patch.object(hack, "_HACK_DIR", str(tmp_path)), caplog.at_level("ERROR"):
+            assert hack.check_snippets() == ["redirect.html"]
+        assert any("redirect.html" in r.getMessage() and r.levelname == "ERROR" for r in caplog.records)
+
+    def test_a_missing_disabled_snippet_is_not_reported(self, tmp_path):
+        from mlflow_oidc_auth import hack
+
+        with self._config(redirect=False, reauth=False, menu=False), patch.object(hack, "_HACK_DIR", str(tmp_path)):
+            assert hack.check_snippets() == []

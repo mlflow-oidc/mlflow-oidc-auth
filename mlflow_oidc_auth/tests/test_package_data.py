@@ -4,14 +4,19 @@ setuptools packages only the data files ``[tool.setuptools.package-data]`` names
 misses is present in a checkout and in every test run, and absent from the published wheel:
 ``hack/reauth.html`` (#255) and ``hack/redirect.html`` (#523) were both lost that way.
 
-These tests check the ``package-data`` patterns against the source tree. The CI ``package`` job
-and ``scripts/release.sh`` check a real wheel with ``scripts/ci/check_wheel_contents.py``.
-Both need a source checkout, so the module is skipped against an installed package.
+These tests check the ``package-data`` patterns against the source tree with ``pathlib`` globs,
+which approximate setuptools' expansion: they give a fast local signal, not proof. The CI
+"Wheel contents" job and ``scripts/release.sh`` check a real wheel with
+``scripts/ci/check_wheel_contents.py``. Both need a git checkout, so the module is skipped
+against an installed package.
 """
 
 import ast
+import shutil
 import importlib.util
 import tomllib
+import zipfile
+from unittest.mock import patch
 from pathlib import Path
 
 import pytest
@@ -23,8 +28,8 @@ _PACKAGE_DIR = Path(mlflow_oidc_auth.__file__).parent
 _PYPROJECT = _PACKAGE_DIR.parent / "pyproject.toml"
 _CHECKER = _PACKAGE_DIR.parent / "scripts" / "ci" / "check_wheel_contents.py"
 
-if not (_PYPROJECT.exists() and _CHECKER.exists()):
-    pytest.skip("needs a source checkout: pyproject.toml and scripts/ are not installed", allow_module_level=True)
+if not (_PYPROJECT.exists() and _CHECKER.exists() and shutil.which("git")):
+    pytest.skip("needs a git checkout: pyproject.toml and scripts/ are not installed", allow_module_level=True)
 
 
 def _load_checker():
@@ -43,14 +48,21 @@ def _packaged_files() -> set[str]:
     return {path.relative_to(_PACKAGE_DIR).as_posix() for pattern in patterns for path in _PACKAGE_DIR.glob(pattern) if path.is_file()}
 
 
+class _EveryFlagOn:
+    """A config stand-in on which every setting is true, so ``enabled_snippets`` lists them all, including future ones."""
+
+    def __getattr__(self, name):
+        return True
+
+
 def _snippet_names() -> set[str]:
-    """Names passed to ``_read_snippet`` in hack.py. A non-literal argument cannot be checked, so it fails."""
-    names = set()
+    """Every snippet hack.py can inject: those any configuration enables, and any read by literal name."""
+    with patch.object(hack, "config", _EveryFlagOn()):
+        names = set(hack.enabled_snippets())
     for node in ast.walk(ast.parse(Path(hack.__file__).read_text())):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_read_snippet":
-            argument = node.args[0] if node.args else None
-            assert isinstance(argument, ast.Constant) and isinstance(argument.value, str), f"line {node.lineno}: pass _read_snippet a string literal"
-            names.add(argument.value)
+            if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                names.add(node.args[0].value)
     return names
 
 
@@ -62,7 +74,7 @@ def test_every_required_data_file_is_matched_by_package_data():
 
 def test_every_snippet_hack_reads_exists_and_is_packaged():
     names = _snippet_names()
-    assert names, "hack.py reads no snippet: the parser no longer finds the calls"
+    assert {"menu.html", "reauth.html", "redirect.html"} <= names
     for name in names:
         assert (Path(hack._HACK_DIR) / name).is_file(), name
     assert {f"hack/{name}" for name in names} <= _packaged_files()
@@ -74,11 +86,37 @@ def test_allowlisted_files_exist():
         assert (_PACKAGE_DIR / name).is_file(), name
 
 
-def test_checker_reports_a_missing_file(tmp_path):
-    import zipfile
-
+def _wheel(tmp_path, names):
     wheel = tmp_path / "mlflow_oidc_auth-0-py3-none-any.whl"
     with zipfile.ZipFile(wheel, "w") as archive:
-        for name in checker.required_data_files(_PACKAGE_DIR) - {"hack/redirect.html"}:
+        for name in names:
             archive.writestr(f"mlflow_oidc_auth/{name}", "")
+    return wheel
+
+
+def test_checker_reports_a_missing_file(tmp_path):
+    wheel = _wheel(tmp_path, checker.required_data_files(_PACKAGE_DIR) - {"hack/redirect.html"})
     assert checker.missing_from_wheel(wheel, _PACKAGE_DIR) == {"hack/redirect.html"}
+
+
+def test_checker_requires_the_ui_only_when_asked(tmp_path):
+    wheel = _wheel(tmp_path, checker.required_data_files(_PACKAGE_DIR))
+    assert checker.missing_from_wheel(wheel, _PACKAGE_DIR) == set()
+    assert checker.missing_from_wheel(wheel, _PACKAGE_DIR, require_ui=True) == {"ui/index.html"}
+
+
+def test_checker_ignores_untracked_files(tmp_path):
+    """Untracked files such as .DS_Store are never shipped and must not be required."""
+    junk = _PACKAGE_DIR / "hack" / ".DS_Store_test_package_data"
+    junk.write_text("")
+    try:
+        assert "hack/.DS_Store_test_package_data" not in checker.required_data_files(_PACKAGE_DIR)
+    finally:
+        junk.unlink()
+
+
+def test_only_the_top_level_tests_and_ui_are_excluded(monkeypatch):
+    """A data directory named ``ui`` or ``tests`` deeper in the package is still checked."""
+    tracked = ["routers/ui/page.html", "x/tests/fixture.json", "tests/fixture.json", "ui/index.html", "AGENTS.md", "app.py"]
+    monkeypatch.setattr(checker, "_tracked_files", lambda package_dir: tracked)
+    assert checker.required_data_files(_PACKAGE_DIR) == {"routers/ui/page.html", "x/tests/fixture.json"}

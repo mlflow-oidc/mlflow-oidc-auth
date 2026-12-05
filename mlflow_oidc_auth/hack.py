@@ -21,17 +21,48 @@ BASE_PATH_PLACEHOLDER = "__MLFLOW_OIDC_BASE_PATH__"
 LOGIN_PATH_PLACEHOLDER = "__MLFLOW_OIDC_LOGIN_PATH__"
 
 
+def enabled_snippets() -> list[str]:
+    """The snippets the current configuration injects, in injection order.
+
+    Returns:
+        Snippet file names under ``hack/``.
+    """
+    names = []
+    if config.EXTEND_MLFLOW_REDIRECT_ADMIN:
+        names.append("redirect.html")
+    if config.EXTEND_MLFLOW_REAUTH:
+        names.append("reauth.html")
+    if config.EXTEND_MLFLOW_MENU:
+        names.append("menu.html")
+    return names
+
+
+def check_snippets() -> list[str]:
+    """Log an error at start-up for each enabled snippet that is not installed.
+
+    Without it a missing snippet is reported only when the UI is first loaded, on each worker.
+
+    Returns:
+        The names of the missing snippets.
+    """
+    missing = [name for name in enabled_snippets() if not os.path.exists(os.path.join(_HACK_DIR, name))]
+    for name in missing:
+        logger.error("Injection snippet '%s' is not installed in %s; the feature it carries is disabled. The package is incomplete.", name, _HACK_DIR)
+    return missing
+
+
 @functools.lru_cache(maxsize=None)
 def _read_snippet(name: str) -> str:
     """Read a snippet from the hack/ directory once. Returns empty string if missing.
 
-    A missing snippet means a broken install (the wheel did not ship it, #523), and the feature it
-    carries silently stops working, so it is logged as an error rather than a warning.
+    A missing snippet means an incomplete package (the wheel did not ship it, #523), and the
+    feature it carries stops working, so it is logged as an error rather than a warning.
+    ``check_snippets`` reports the same at start-up.
     """
 
     path = os.path.join(_HACK_DIR, name)
     if not os.path.exists(path):
-        logger.error("Injection snippet '%s' not found at %s; the feature it carries is disabled. The installed package is incomplete.", name, path)
+        logger.error("Injection snippet '%s' not found at %s; the feature it carries is disabled. The package is incomplete.", name, path)
         return ""
     with open(path, "r") as f:
         return f.read()
@@ -96,13 +127,7 @@ def index():
     # about to be replaced does not start any work. Re-auth runs next so the
     # fetch/XHR patch is in place before the menu code (or any later script)
     # issues network calls.
-    injections = []
-    if config.EXTEND_MLFLOW_REDIRECT_ADMIN:
-        injections.append(_read_snippet("redirect.html"))
-    if config.EXTEND_MLFLOW_REAUTH:
-        injections.append(_read_snippet("reauth.html"))
-    if config.EXTEND_MLFLOW_MENU:
-        injections.append(_read_snippet("menu.html"))
+    injections = [_read_snippet(name) for name in enabled_snippets()]
 
     injected = "\n".join(s for s in injections if s)
     if not injected:

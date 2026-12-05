@@ -4,5 +4,6 @@ pushd web-react &&\
 yarn install &&\
 yarn release &&\
 popd &&\
+rm -rf dist &&\
 python -m build &&\
-python scripts/ci/check_wheel_contents.py dist/*.whl
+python scripts/ci/check_wheel_contents.py --require-ui dist/*.whl
