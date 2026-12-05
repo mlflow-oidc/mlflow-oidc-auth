@@ -477,9 +477,9 @@ Base path: `/api/2.0/mlflow/permissions/groups`
 
 Groups are otherwise created from the identity provider claims when a member signs in, so a group cannot be granted permissions before its first login. Creating a group up front lifts that ordering constraint for automated provisioning. The call is idempotent: it returns `201` when the group is created and `200` when it already exists — including a group a directory (SCIM) already owns, which keeps that ownership untouched. The name is validated with the same rules as a SCIM `displayName`: stripped, non-empty, at most 255 characters, no control characters, none of `? # %`, and not `.` or `..`. A `/` is allowed (Keycloak sends group paths such as `/data-science`); in a URL, percent-encode it as `%2F` — every group route takes the name as one encoded path segment.
 
-**`DELETE /api/2.0/mlflow/permissions/groups/{group_name}`** removes the group, every membership in it and every grant it holds (experiments, models, prompts, scorers, gateway objects, MCP servers, skills, workspaces, and the pattern grants of each), in one transaction. The body is optional: `{"admin_override": true}` is the break glass described below. It returns `200` with `{"message": "..."}`, `404` for an unknown group, `403` for a non-admin and `409` when the ownership guard refuses it.
+**`DELETE /api/2.0/mlflow/permissions/groups/{group_name}`** removes the group, every membership in it and every grant it holds (experiments, models, prompts, scorers, gateway objects, MCP servers, skills, workspaces, and the pattern grants of each), in one transaction. The body is optional: `{"admin_override": true}`, or the query parameter `?admin_override=true` for clients whose proxies drop a `DELETE` body (either one being true overrides), is the break glass described below. It returns `200` with `{"message": "..."}`, `404` for an unknown group, `403` for a non-admin and `409` when the ownership guard refuses it.
 
-It goes through the same ownership guard as SCIM's [group delete](scim.md#deleting-a-group), as `written_by="manual"`: under `MANAGED_BY_ENFORCEMENT=enforce`, a group a directory owns, or one that holds a membership another source owns (SCIM or a login), is refused with `409` unless the request says `admin_override: true`. Under the default `report` it proceeds and records each conflict as `user.ownership_conflict` (`detail.operation: "group.delete"`). A successful delete is audited as `group.delete`, with `detail.members_removed`, `detail.grants_removed` (rows per permission table) and `detail.admin_override`. Cached permissions are invalidated. Percent-encode a `/` in the name as `%2F`.
+It goes through the same ownership guard as SCIM's [group delete](scim.md#deleting-a-group), as `written_by="manual"`: under `MANAGED_BY_ENFORCEMENT=enforce`, a group a directory owns, or one that holds a membership another source owns (SCIM or a login), is refused with `409` unless the request says `admin_override: true`. Under the default `report` it proceeds and records each conflict as `user.ownership_conflict` (`detail.operation: "group.delete"`). A successful delete is audited as `group.delete`, with `detail.members_removed`, `detail.grants_removed` (rows per permission table) and `detail.admin_override`. Cached permissions are invalidated. A `409` is only the ownership guard's refusal; any other failure keeps its own status. If the audit event cannot be emitted after the commit, that is logged and the delete is still reported as done. Deleting a group does not stop a workspace group rule (`workspace_group_rules`) whose pattern matches its name: when a login recreates the group, the rule grants it again, so disable or remove the rule as well to cut access. Percent-encode a `/` in the name as `%2F`.
 
 ### Group Direct Permissions
 
@@ -688,6 +688,8 @@ Base path: `/api/3.0/mlflow/permissions/workspaces/regex`
 | GET | `.../regex/group` | List group regex workspace permissions |
 | PATCH | `.../regex/group/{id}` | Update group regex workspace permission |
 | DELETE | `.../regex/group/{id}` | Delete group regex workspace permission |
+
+> **Behaviour change:** `group_name` in the `GET .../regex/group` response used to carry the group's internal id (for example `"7"`). It now carries the group's name, as the field says and as the create and update responses already did. A client that mapped the id back to a group must read the name instead.
 
 ### Workspace Group Rules (Admin Only)
 
@@ -913,7 +915,9 @@ returns one such object:
 The hard delete goes through the same ownership guard. `admin_override` is optional and
 defaults to `false`. Under `enforce`, deleting a user whose row another source owns is refused
 with `409` and audited as `user.ownership_conflict` (`detail.operation = "delete"`), unless
-`admin_override` is `true`. The override is always audited.
+`admin_override` is `true`. The override is always audited. It may also be sent as the query
+parameter `?admin_override=true`, for clients whose proxies drop a `DELETE` body; either one being
+true overrides.
 
 **`GET /api/2.0/mlflow/users/{username}/sessions` response** (newest first, `Cache-Control:
 no-store`):

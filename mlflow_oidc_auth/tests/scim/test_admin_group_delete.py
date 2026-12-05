@@ -16,7 +16,7 @@ from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.middleware import AuthMiddleware
 from mlflow_oidc_auth.ownership import Enforcement
 
-from .conftest import USER_PASSWORD, basic
+from .conftest import USER_PASSWORD, basic, user_body
 from mlflow_oidc_auth.tests.token_helpers import set_known_token
 
 GROUPS = "/api/2.0/mlflow/permissions/groups"
@@ -102,8 +102,11 @@ def test_scim_owned_membership_is_refused_under_enforce(client, admin, bound_sto
     response = client.delete(f"{GROUPS}/eng", headers=admin)
 
     assert response.status_code == 409
+    assert "carol@example.com" in response.json()["detail"]
     assert bound_store.get_group_detail("eng") is not None
     assert bound_store.get_groups_for_user("carol@example.com") == ["eng"]
+    [event] = [e for e in audit_events if e["event"] == "user.ownership_conflict"]
+    assert (event["status"], event["detail"]["operation"]) == ("denied", "group.delete")
     assert not [e for e in audit_events if e["event"] == "group.delete"]
 
 
@@ -120,11 +123,80 @@ def test_admin_override_deletes_a_scim_owned_membership_group(client, admin, bou
     assert event["detail"]["admin_override"] is True
 
 
-def test_scim_owned_group_is_refused_under_enforce(client, admin, bound_store, enforce):
+def test_scim_owned_group_is_refused_under_enforce(client, admin, bound_store, enforce, audit_events):
     bound_store.populate_groups(["synced"], written_by="scim")
 
-    assert client.delete(f"{GROUPS}/synced", headers=admin).status_code == 409
+    response = client.delete(f"{GROUPS}/synced", headers=admin)
+
+    assert response.status_code == 409
+    assert response.json()["detail"]
     assert bound_store.get_group_detail("synced") is not None
+    [event] = [e for e in audit_events if e["event"] == "group.ownership_conflict"]
+    assert (event["status"], event["detail"]["operation"]) == ("denied", "group.delete")
+    assert not [e for e in audit_events if e["event"] == "group.delete"]
+
+
+def test_report_mode_deletes_a_scim_owned_membership_and_records_it(client, admin, bound_store, audit_events):
+    _seed(bound_store)
+    bound_store.create_user("carol@example.com", "Carol")
+    bound_store.add_user_to_group("carol@example.com", "eng", written_by="scim")
+
+    response = client.delete(f"{GROUPS}/eng", headers=admin)
+
+    assert response.status_code == 200
+    assert bound_store.get_group_detail("eng") is None
+    [conflict] = [e for e in audit_events if e["event"] == "user.ownership_conflict"]
+    assert (conflict["status"], conflict["detail"]["operation"]) == ("success", "group.delete")
+    assert [e for e in audit_events if e["event"] == "group.delete"]
+
+
+def test_admin_override_as_query_parameter(client, admin, bound_store, enforce):
+    _seed(bound_store)
+    bound_store.create_user("carol@example.com", "Carol")
+    bound_store.add_user_to_group("carol@example.com", "eng", written_by="scim")
+
+    assert client.delete(f"{GROUPS}/eng?admin_override=false", headers=admin).status_code == 409
+    response = client.delete(f"{GROUPS}/eng?admin_override=true", headers=admin)
+
+    assert response.status_code == 200
+    assert bound_store.get_group_detail("eng") is None
+
+
+def test_other_invalid_parameter_errors_are_not_a_conflict(client, admin, bound_store, monkeypatch):
+    from mlflow.exceptions import MlflowException
+    from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE
+
+    def boom(*args, **kwargs):
+        raise MlflowException("bad", INVALID_PARAMETER_VALUE)
+
+    monkeypatch.setattr(bound_store, "delete_directory_group", boom)
+
+    assert client.delete(f"{GROUPS}/eng", headers=admin).status_code == 500
+
+
+def test_a_failing_audit_emitter_does_not_turn_a_committed_delete_into_a_500(client, admin, bound_store, monkeypatch):
+    _seed(bound_store)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("audit sink down")
+
+    monkeypatch.setattr("mlflow_oidc_auth.routers.group_permissions.emit_audit_event", broken)
+
+    response = client.delete(f"{GROUPS}/eng", headers=admin)
+
+    assert response.status_code == 200
+    assert bound_store.get_group_detail("eng") is None
+
+
+def test_delete_user_accepts_admin_override_as_query_parameter(client, admin, scim, bound_store, enforce):
+    assert client.post("/scim/v2/Users", headers=scim, json=user_body("scimuser@example.com")).status_code == 201
+
+    refused = client.request("DELETE", "/api/2.0/mlflow/users", headers=admin, json={"username": "scimuser@example.com"})
+    assert refused.status_code == 409
+    response = client.request("DELETE", "/api/2.0/mlflow/users?admin_override=true", headers=admin, json={"username": "scimuser@example.com"})
+
+    assert response.status_code == 200
+    assert not bound_store.get_user_detail("scimuser@example.com")
 
 
 def test_workspace_group_regex_listing_reports_group_names(bound_store, admin):

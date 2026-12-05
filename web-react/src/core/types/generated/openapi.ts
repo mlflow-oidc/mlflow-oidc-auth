@@ -7361,7 +7361,10 @@ export interface operations {
     };
     delete_group_api_2_0_mlflow_permissions_groups__group_name__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Same as the body field, for clients whose proxies drop a DELETE body. Either one being true overrides. */
+                admin_override?: boolean;
+            };
             header?: never;
             path: {
                 /** @description The name of the group to delete */
@@ -16032,7 +16035,10 @@ export interface operations {
     };
     delete_user_api_2_0_mlflow_users_delete: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Same as the body field, for clients whose proxies drop a DELETE body. Either one being true overrides. */
+                admin_override?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;

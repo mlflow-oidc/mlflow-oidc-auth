@@ -348,7 +348,7 @@ An administrator can delete a group outside SCIM with `DELETE /api/2.0/mlflow/pe
 
 `DELETE /Groups/{id}` removes the group, **every** membership in it, and every permission
 granted to the group (experiments, models and prompts, scorers, gateway resources, workspaces,
-regex grants included). If you recreate a group with the same name, it starts with no grants.
+regex grants included). If you recreate a group with the same name, it starts with no grants of its own. A [workspace group rule](workspaces.md) whose pattern matches the name grants it again as soon as the group is recreated (a login does that), so to cut access for good, disable or remove the rule as well.
 
 Two checks run first, in this order:
 

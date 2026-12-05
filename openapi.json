@@ -6178,6 +6178,18 @@
               "title": "Group Name",
               "type": "string"
             }
+          },
+          {
+            "description": "Same as the body field, for clients whose proxies drop a DELETE body. Either one being true overrides.",
+            "in": "query",
+            "name": "admin_override",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Same as the body field, for clients whose proxies drop a DELETE body. Either one being true overrides.",
+              "title": "Admin Override",
+              "type": "boolean"
+            }
           }
         ],
         "requestBody": {
@@ -17323,6 +17335,20 @@
       "delete": {
         "description": "Deletes a user from the system. Only admins can delete users.",
         "operationId": "delete_user_api_2_0_mlflow_users_delete",
+        "parameters": [
+          {
+            "description": "Same as the body field, for clients whose proxies drop a DELETE body. Either one being true overrides.",
+            "in": "query",
+            "name": "admin_override",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Same as the body field, for clients whose proxies drop a DELETE body. Either one being true overrides.",
+              "title": "Admin Override",
+              "type": "boolean"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {

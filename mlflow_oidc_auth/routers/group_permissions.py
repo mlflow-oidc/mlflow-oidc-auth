@@ -8,10 +8,10 @@ experiment, model, and prompt permissions at the group level. The grant routes
 
 from typing import Annotated, Any, Callable, Dict, List, Tuple, Union
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Path, Request, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
 from mlflow.exceptions import MlflowException
-from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE, RESOURCE_DOES_NOT_EXIST
+from mlflow.protos.databricks_pb2 import RESOURCE_DOES_NOT_EXIST
 from mlflow.server.handlers import _get_tracking_store
 
 from mlflow_oidc_auth.audit import emit_audit_event
@@ -49,6 +49,7 @@ from mlflow_oidc_auth.models import (
     StatusMessageResponse,
 )
 from mlflow_oidc_auth.ownership import MANUAL
+from mlflow_oidc_auth.repository.group import GroupWriteRefused, MembershipRefused
 from mlflow_oidc_auth.store import store
 from mlflow_oidc_auth.workspace_rules import apply_rules_for_groups
 from mlflow_oidc_auth.utils import (
@@ -329,6 +330,9 @@ async def delete_group(
     group_name: str = Path(..., description="The name of the group to delete"),
     admin_username: str = Depends(check_admin_permission),
     admin_override: Annotated[bool, Body(embed=True, description="Break glass: delete a group or memberships another source owns. Always audited.")] = False,
+    admin_override_query: Annotated[
+        bool, Query(alias="admin_override", description="Same as the body field, for clients whose proxies drop a DELETE body. Either one being true overrides.")
+    ] = False,
 ) -> StatusMessageResponse:
     """Delete a group outside SCIM, as an administrator.
 
@@ -340,38 +344,44 @@ async def delete_group(
     Parameters:
         group_name: The group to delete (path segment).
         admin_username: The authenticated administrator (injected by dependency).
-        admin_override: Break glass for rows another source owns. Defaults to False.
+        admin_override: Break glass for rows another source owns (body). Defaults to False.
+        admin_override_query: The same, as the ``?admin_override=true`` query parameter.
 
     Returns:
-        StatusMessageResponse: A confirmation message.
+        StatusMessageResponse: A confirmation message. The audit event is emitted after the commit;
+        should the emitter fail, that is logged and the delete is still reported as done.
 
     Raises:
         HTTPException: 404 if the group does not exist, 409 if the ownership guard refuses the
             delete, 500 on any other failure.
     """
+    override = admin_override is True or admin_override_query is True
     try:
-        if store.get_group_detail(group_name, with_members=False) is None:
-            raise HTTPException(status_code=404, detail=f"Group {group_name} not found")
         try:
-            removed, grants = store.delete_directory_group(group_name, written_by=MANUAL, admin_override=admin_override is True, actor=admin_username)
+            removed, grants = store.delete_directory_group(group_name, written_by=MANUAL, admin_override=override, actor=admin_username)
+        except (GroupWriteRefused, MembershipRefused) as e:
+            # Only the ownership guard's refusals are a conflict; any other error keeps its own status.
+            raise HTTPException(status_code=409, detail=e.message)
         except MlflowException as e:
             if has_error_code(e, RESOURCE_DOES_NOT_EXIST):
                 raise HTTPException(status_code=404, detail=f"Group {group_name} not found")
-            if has_error_code(e, INVALID_PARAMETER_VALUE):
-                raise HTTPException(status_code=409, detail=e.message)
             raise
-        emit_audit_event(
-            "group.delete",
-            actor=admin_username,
-            resource_type="group",
-            resource_id=group_name,
-            detail={
-                "source": MANUAL,
-                "admin_override": admin_override is True,
-                "members_removed": [username for username, _ in removed],
-                "grants_removed": grants,
-            },
-        )
+        # The delete is committed: a failing audit sink must not turn it into a 500.
+        try:
+            emit_audit_event(
+                "group.delete",
+                actor=admin_username,
+                resource_type="group",
+                resource_id=group_name,
+                detail={
+                    "source": MANUAL,
+                    "admin_override": override,
+                    "members_removed": [username for username, _ in removed],
+                    "grants_removed": grants,
+                },
+            )
+        except Exception:
+            logger.error("Group %s was deleted but its group.delete audit event could not be emitted", group_name, exc_info=True)
         return StatusMessageResponse(message=f"Group {group_name} has been successfully deleted")
     except HTTPException:
         raise
