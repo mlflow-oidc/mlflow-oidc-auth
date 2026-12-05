@@ -19,15 +19,11 @@ export const STATIC_API_ENDPOINTS = {
   // Workspace management
   ALL_WORKSPACES: "/api/3.0/mlflow/workspaces",
 
-  // User management
-  SERVICE_ACCOUNT_SOURCES: "/api/2.0/mlflow/users/service-account-sources",
   // The signed-in user's own API tokens
   CURRENT_USER_TOKENS: "/api/2.0/mlflow/users/current/tokens",
 } as const;
 
 export const DYNAMIC_API_ENDPOINTS = {
-  USER_SERVICE_ACCOUNT_SOURCE: (userName: string) =>
-    `/api/2.0/mlflow/users/${encodeURIComponent(userName)}/service-account-source`,
   CURRENT_USER_TOKEN: (tokenId: number | string) =>
     `/api/2.0/mlflow/users/current/tokens/${encodeURIComponent(String(tokenId))}`,
   // Admin: another user's (or service account's) API tokens
