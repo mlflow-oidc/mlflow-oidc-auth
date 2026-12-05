@@ -966,7 +966,7 @@ See [Row ownership](configuration#group-membership).
 
 `directory_managed` is true when the group, or any of its memberships, is owned by a source other than `manual` (SCIM or a login): deleting such a group needs `admin_override` under `enforce`.
 
-Groups have no `managed_by` of their own; ownership is recorded per membership.
+The list reports no per-group `managed_by`; only this aggregate flag.
 
 ---
 
