@@ -1,5 +1,6 @@
 from typing import Any, Callable, Optional
 from flask import Response, g, has_app_context, request
+from mlflow.server import app as mlflow_flask_app
 from mlflow.protos.model_registry_pb2 import (
     CreateRegisteredModel,
     DeleteRegisteredModel,
@@ -1088,6 +1089,53 @@ def _redact_gateway_secrets_config(resp: Response) -> None:
     resp.set_data(json.dumps({"secrets_available": data.get("secrets_available") is True}))
 
 
+def _filter_gateway_proxy_listing(resp: Response) -> None:
+    """Narrow the deployments server's endpoint listing to the endpoints the caller may USE.
+
+    ``GET gateway-proxy`` returns what ``MLFLOW_DEPLOYMENTS_TARGET`` answers for
+    ``api/2.0/endpoints``: ``{"endpoints": [{"name": ..., ...}, ...]}`` for the whole server,
+    every tenant's endpoints included. Each endpoint is kept only if the caller may USE it, as the
+    permission on a named endpoint decides; other top-level keys pass through. A body whose
+    ``endpoints`` is not a list is replaced with an empty listing, and an entry without a string
+    ``name`` is dropped, so nothing unchecked reaches the caller. Admins receive it unchanged.
+    """
+    if get_fastapi_admin_status():
+        return
+    data = resp.get_json(silent=True)
+    endpoints = data.get("endpoints") if isinstance(data, dict) else None
+    if not isinstance(endpoints, list):
+        resp.set_data(json.dumps({"endpoints": []}))
+        return
+    ctx = _request_grant_context(get_fastapi_username())
+    # The caller named none of these endpoints, so the default permission deciding is not counted.
+    visible = [
+        endpoint
+        for endpoint in endpoints
+        if isinstance(endpoint, dict)
+        and isinstance(endpoint.get("name"), str)
+        and resolve(ctx, GATEWAY_ENDPOINT, endpoint["name"], record_fallback=False).permission.can_use
+    ]
+    resp.set_data(json.dumps({**data, "endpoints": visible}))
+
+
+def _redact_gateway_proxy_error(resp: Response) -> None:
+    """Withhold the deployments server's own reply from a failed ``GET gateway-proxy``.
+
+    When the target answers anything but 200, MLflow raises an error whose message carries the
+    target's response text, which can be the unfiltered endpoint listing (a proxy answering 203,
+    say), and that error is always a 500. For non-admins the message of a 5xx is replaced; the
+    status and ``error_code`` stay. A 4xx is the plugin's own refusal or MLflow rejecting the
+    caller's ``gateway_path``, which carries no upstream text, and is left alone, as are admins.
+    """
+    if resp.status_code < 500 or get_fastapi_admin_status():
+        return
+    data = resp.get_json(silent=True)
+    error_code = data.get("error_code") if isinstance(data, dict) else None
+    body = {"error_code": error_code if isinstance(error_code, str) else "INTERNAL_ERROR", "message": "Deployments proxy request failed"}
+    resp.set_data(json.dumps(body))
+    resp.mimetype = "application/json"
+
+
 def _filter_list_review_queues(resp: Response) -> None:
     """Narrow a ``ListReviewQueues`` response to the queues the caller may see.
 
@@ -1115,6 +1163,7 @@ def _filter_list_review_queues(resp: Response) -> None:
 
 
 GATEWAY_SECRETS_CONFIG_PATH = _get_ajax_path("/mlflow/gateway/secrets/config", version=3)
+GATEWAY_PROXY_PATH = _get_ajax_path("/mlflow/gateway-proxy")
 
 
 AFTER_REQUEST_PATH_HANDLERS = {
@@ -1177,11 +1226,21 @@ AFTER_REQUEST_HANDLERS = {
 }
 # Non-proto Flask route, so get_endpoints() above cannot map it; bound by exact path.
 AFTER_REQUEST_HANDLERS[(GATEWAY_SECRETS_CONFIG_PATH, "GET")] = _redact_gateway_secrets_config
+# Also a plain Flask route. MLflow registers it under /ajax-api only today; every spelling it
+# registers is bound, as before_request binds its validator, so a new one is filtered too.
+_GATEWAY_PROXY_PATHS = frozenset(str(rule) for rule in mlflow_flask_app.url_map.iter_rules() if str(rule).endswith("mlflow/gateway-proxy"))
+for _path in _GATEWAY_PROXY_PATHS:
+    AFTER_REQUEST_HANDLERS[(_path, "GET")] = _filter_gateway_proxy_listing
+
+# Handlers for error responses, which the handlers above never see.
+AFTER_REQUEST_ERROR_HANDLERS = {(_path, "GET"): _redact_gateway_proxy_error for _path in _GATEWAY_PROXY_PATHS}
 
 
 @catch_mlflow_exception
 def after_request_hook(resp: Response):
     if 400 <= resp.status_code < 600:
+        if handler := AFTER_REQUEST_ERROR_HANDLERS.get((request.path, authorization_method(request.method))):
+            handler(resp)
         return resp
 
     # HEAD is folded onto GET (issue #286). werkzeug dispatches HEAD to the GET view and

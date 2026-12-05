@@ -4,6 +4,7 @@ import re
 from typing import Sequence
 
 from flask import request
+from mlflow.environment_variables import MLFLOW_DEPLOYMENTS_TARGET
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE
 from mlflow.server.handlers import _get_tracking_store
@@ -118,18 +119,48 @@ def _endpoint_from_gateway_path(gateway_path) -> str | None:
     return match.group(1) if match else None
 
 
+def _may_use_any_gateway_endpoint(username: str) -> bool:
+    """Whether the caller may USE at least one gateway endpoint (issue #496).
+
+    Gates the gateway-proxy listing when a deployments target is set. The permission counted is
+    the effective one, as on a named endpoint: user, group, regex and group-regex grants, the
+    workspace permission and the default permission. The candidates are every endpoint name the
+    caller or one of the caller's groups holds a grant on, since the target's endpoints are not in
+    the tracking store, then the tracking store's endpoints. Probes are not counted as
+    default-permission fallbacks: the caller named none of these endpoints.
+
+    Parameters:
+        username: The caller.
+
+    Returns:
+        True when one of the candidates allows USE.
+    """
+    from mlflow_oidc_auth.utils.grant_context import GATEWAY_ENDPOINT, load_grant_context, resolve
+
+    ctx = load_grant_context(username, bulk=True)
+    direct = ctx.direct(GATEWAY_ENDPOINT)
+    granted = dict.fromkeys(str(name) for name in (*direct.user, *direct.group))
+
+    def can_use(name: str) -> bool:
+        return resolve(ctx, GATEWAY_ENDPOINT, name, record_fallback=False).permission.can_use
+
+    # Granted names are resolved in memory, so they are tried before the tracking store is read.
+    if any(can_use(name) for name in granted):
+        return True
+    return any(can_use(str(endpoint.name)) for endpoint in _get_tracking_store().list_gateway_endpoints() if str(endpoint.name) not in granted)
+
+
 def validate_gateway_proxy(username: str) -> bool:
     """Validate gateway proxy requests.
 
-    This attempts to extract a gateway identifier from the request and
-    enforce READ for GET requests and UPDATE for POST (create/update).
-
-    When no explicit gateway name can be extracted, it falls back to
-    checking whether the user has the required capability on any gateway.
+    Extracts the endpoint MLflow proxies to and requires USE on it for a GET and UPDATE
+    for a POST. A GET that names no endpoint (the listing) needs USE on any endpoint; a
+    POST that names none is refused.
+    A GET is allowed without any check when no deployments target is set: MLflow then
+    answers every request itself with an empty endpoint list, before it reads
+    ``gateway_path`` or proxies anything (issue #496). A POST is still checked.
     """
 
-    from mlflow_oidc_auth.store import store
-    from mlflow_oidc_auth.permissions import get_permission
     from mlflow_oidc_auth.utils.permissions import can_use_gateway_endpoint, can_update_gateway_endpoint
 
     def _extract_gateway_name():
@@ -164,6 +195,14 @@ def validate_gateway_proxy(username: str) -> bool:
             args = body if isinstance(body, dict) else {}
         return _endpoint_from_gateway_path(args.get("gateway_path"))
 
+    if request.method == "GET" and not MLFLOW_DEPLOYMENTS_TARGET.get():
+        # Without a deployments target MLflow's gateway_proxy_handler returns
+        # {"endpoints": []} before it validates gateway_path or proxies anything, so no
+        # value in the request reaches an endpoint (issue #496). The MLflow UI requests the
+        # listing on every runs page. tests/validators/test_stuff.py pins that handler
+        # behaviour, so an MLflow release that changes it fails the suite.
+        return True
+
     gateway_name = _extract_gateway_name()
     check = can_use_gateway_endpoint if request.method == "GET" else can_update_gateway_endpoint
 
@@ -171,16 +210,12 @@ def validate_gateway_proxy(username: str) -> bool:
     if request.method == "GET":
         # USE. A GET is the endpoint listing: _validate_gateway_path requires the path to
         # be exactly "api/2.0/endpoints", so it names no single endpoint and the
-        # any-endpoint check below is the gate. Note the proxied listing itself is NOT
-        # filtered per-tenant — gateway-proxy is a plain Flask route, so it has no
-        # AFTER_REQUEST_HANDLERS entry (that map is built from proto endpoints only).
-        # That exposure is pre-existing and tracked separately.
+        # any-endpoint check below is the gate. The proxied listing is then narrowed to the
+        # endpoints the caller may USE by after_request._filter_gateway_proxy_listing.
         if gateway_name:
             allowed = check(str(gateway_name), username)
         else:
-            # Fallback: check if user has any gateway endpoint with use
-            perms = store.list_gateway_endpoint_permissions(username)
-            allowed = any(get_permission(p.permission).can_use for p in perms)
+            allowed = _may_use_any_gateway_endpoint(username)
     elif gateway_name:
         # POST -> UPDATE required
         allowed = check(str(gateway_name), username)
@@ -191,7 +226,8 @@ def validate_gateway_proxy(username: str) -> bool:
         # missing or malformed gateway_path with 400 anyway, so refuse instead.
         #
         # This branch is reachable ONLY for gateway-proxy itself. Every other route that
-        # used to share this validator now has its own — see validate_can_invoke_scorer.
+        # used to share this validator now has its own — see validate_can_invoke_scorer and
+        # the gateway discovery routes in hooks/before_request.py.
         return False
     if not allowed:
         return False

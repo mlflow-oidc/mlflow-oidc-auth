@@ -319,10 +319,15 @@ def _deny_non_admin(_username: str) -> bool:
 def _allow_authenticated_gateway_config_read(_username: str) -> bool:
     """Allow any authenticated user to read MLflow's gateway configuration metadata (issue #366).
 
-    Bound only to GET on ``gateway/provider-config`` and ``gateway/secrets/config``.
-    Unauthenticated requests never reach a validator (the hook returns 401 first), so
-    returning True here means "authenticated", nothing more. Both routes are safe to
-    open:
+    Bound only to GET on ``gateway/supported-providers``, ``gateway/supported-models``,
+    ``gateway/provider-config`` and ``gateway/secrets/config``. Unauthenticated requests never
+    reach a validator (the hook returns 401 first), so returning True here means
+    "authenticated", nothing more. These routes are safe to open:
+
+    - ``supported-providers`` and ``supported-models`` list MLflow's packaged provider and
+      model catalogue, narrowed only by the server-wide provider allowlist. They read no
+      stored data and name no endpoint (issue #496). Non-admins need them to fill in the
+      create-endpoint form.
 
     - ``provider-config`` is a static catalogue built from LiteLLM's provider metadata:
       auth-mode names, descriptions, and the *names* of the secret and config fields a
@@ -626,13 +631,15 @@ BEFORE_REQUEST_VALIDATORS.update(
         # on a gateway endpoint — it never reads one (issue #288). MLflow registers this
         # route POST-only, so there is no GET entry to bind.
         (INVOKE_SCORER, "POST"): validate_can_invoke_scorer,
-        # Gateway discovery routes use the same gateway proxy permission check
-        (GATEWAY_SUPPORTED_PROVIDERS, "GET"): validate_gateway_proxy,
-        (GATEWAY_SUPPORTED_MODELS, "GET"): validate_gateway_proxy,
-        # Gateway configuration reads are open to authenticated users (issue #366): the
-        # MLflow gateway page cannot render for anyone who gets a 403 here. Neither route
-        # returns a secret value or another tenant's resource; secrets/config is further
-        # reduced to an allowlist for non-admins in after_request.
+        # Gateway discovery and configuration reads are open to authenticated users (issues
+        # #366, #496): the MLflow gateway page and its create forms cannot render for anyone
+        # who gets a 403 here, and creating gateway resources is open to them. None of these
+        # routes returns a secret value or another tenant's resource; secrets/config is further
+        # reduced to an allowlist for non-admins in after_request. The discovery routes used to
+        # share validate_gateway_proxy and then needed USE on an existing endpoint, which
+        # refused the first endpoint's creator.
+        (GATEWAY_SUPPORTED_PROVIDERS, "GET"): _allow_authenticated_gateway_config_read,
+        (GATEWAY_SUPPORTED_MODELS, "GET"): _allow_authenticated_gateway_config_read,
         (GATEWAY_PROVIDER_CONFIG, "GET"): _allow_authenticated_gateway_config_read,
         (GATEWAY_SECRETS_CONFIG, "GET"): _allow_authenticated_gateway_config_read,
     }
