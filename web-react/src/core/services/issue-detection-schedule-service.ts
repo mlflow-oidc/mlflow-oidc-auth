@@ -1,20 +1,9 @@
-import { request } from "./api-utils";
-import { STATIC_API_ENDPOINTS } from "../configs/api-endpoints";
-import type {
-  IssueDetectionScheduleCheck,
-  IssueDetectionScheduleList,
-} from "../../shared/types/entity";
+import { apiRequest } from "./typed-http";
 
 /** Every stored issue detection schedule, with its recorded writer (admin only). */
 export const fetchIssueDetectionSchedules = async (signal?: AbortSignal) =>
-  request<IssueDetectionScheduleList>(
-    STATIC_API_ENDPOINTS.ISSUE_DETECTION_SCHEDULES,
-    { signal },
-  );
+  apiRequest("get", "/api/3.0/mlflow/issue-detection-schedules", { signal });
 
 /** Run the schedule guard's check now; pauses every schedule that may not keep running. */
 export const checkIssueDetectionSchedules = async () =>
-  request<IssueDetectionScheduleCheck>(
-    STATIC_API_ENDPOINTS.ISSUE_DETECTION_SCHEDULES_CHECK,
-    { method: "POST" },
-  );
+  apiRequest("post", "/api/3.0/mlflow/issue-detection-schedules/check");
