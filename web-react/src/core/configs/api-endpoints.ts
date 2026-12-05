@@ -29,9 +29,6 @@ export const STATIC_API_ENDPOINTS = {
   TRASH_RUNS: "/oidc/trash/runs",
   TRASH_CLEANUP: "/oidc/trash/cleanup",
 
-  // Webhook management
-  WEBHOOKS_RESOURCE: "/oidc/webhook",
-
   // SCIM token management
   SCIM_TOKENS_RESOURCE: "/api/2.0/mlflow/scim/tokens",
   // SCIM provisioning status and activity log
@@ -264,12 +261,6 @@ export const DYNAMIC_API_ENDPOINTS = {
     `/oidc/trash/experiments/${encodeURIComponent(experimentId)}/restore`,
   RESTORE_RUN: (runId: string) =>
     `/oidc/trash/runs/${encodeURIComponent(runId)}/restore`,
-
-  // Webhook management
-  WEBHOOK_DETAILS: (webhookId: string) =>
-    `/oidc/webhook/${encodeURIComponent(webhookId)}`,
-  TEST_WEBHOOK: (webhookId: string) =>
-    `/oidc/webhook/${encodeURIComponent(webhookId)}/test`,
 
   // SCIM token management
   SCIM_TOKEN_DETAIL: (tokenId: number | string) =>

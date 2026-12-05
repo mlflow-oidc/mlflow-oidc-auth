@@ -145,40 +145,26 @@ export type CleanupTrashResponse = {
 
 export type WebhookStatus = "ACTIVE" | "DISABLED";
 
-export type Webhook = {
-  webhook_id: string;
-  name: string;
-  url: string;
-  events: string[];
-  status: WebhookStatus;
-  description?: string;
-  secret?: string;
-  creation_timestamp: number;
-  last_updated_timestamp: number;
-};
+export type Webhook = Narrow<
+  components["schemas"]["WebhookResponse"],
+  { status: WebhookStatus }
+>;
 
-export type WebhookCreateRequest = {
-  name: string;
-  url: string;
-  events: string[];
-  status?: WebhookStatus;
-  secret?: string;
-  description?: string;
-};
+export type WebhookCreateRequest = Narrow<
+  components["schemas"]["WebhookCreateRequest"],
+  { status?: WebhookStatus }
+>;
 
 export type WebhookUpdateRequest = Partial<WebhookCreateRequest>;
 
-export type WebhookTestRequest = {
-  event?: string;
-  payload?: Record<string, unknown>;
-};
+export type WebhookTestRequest = components["schemas"]["WebhookTestRequest"];
 
-export type WebhookTestResponse = {
-  success: boolean;
-  response_status?: number;
-  response_body?: string;
-  error_message?: string;
-};
+export type WebhookTestResponse = components["schemas"]["WebhookTestResponse"];
+
+export type WebhookListResponse = Narrow<
+  components["schemas"]["WebhookListResponse"],
+  { webhooks: Webhook[] }
+>;
 
 // Gateway types
 export type GatewayEndpointListItem = {

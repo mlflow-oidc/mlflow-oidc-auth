@@ -401,15 +401,6 @@ describe("API Endpoints", () => {
       );
     });
 
-    it("returns correct webhook URLs", () => {
-      expect(DYNAMIC_API_ENDPOINTS.WEBHOOK_DETAILS("wh1")).toBe(
-        "/oidc/webhook/wh1",
-      );
-      expect(DYNAMIC_API_ENDPOINTS.TEST_WEBHOOK("wh1")).toBe(
-        "/oidc/webhook/wh1/test",
-      );
-    });
-
     it("returns correct workspace detail URL", () => {
       expect(DYNAMIC_API_ENDPOINTS.WORKSPACE_DETAIL("my-workspace")).toBe(
         "/api/3.0/mlflow/workspaces/my-workspace",
