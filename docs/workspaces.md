@@ -162,7 +162,7 @@ The workspace the fallback applies in is the one the request names with the `X-M
 
 **Behaviour change.** The permission-management lists (`GET /api/2.0/mlflow/permissions/experiments`, the registered model, prompt and user lists) used to apply the fallback in the workspace MLflow served a header-less request from, normally `default`. They no longer do. A caller with `MANAGE` on `default` but no grant on a resource, and `DEFAULT_MLFLOW_PERMISSION=NO_PERMISSIONS`, no longer sees it in a header-less list, which is what the single action already decided. Conversely, with `DEFAULT_MLFLOW_PERMISSION=MANAGE` and a caller with `NO_PERMISSIONS` on `default`, a header-less list now shows what the single check already allowed. An experiment whose entity is in another workspace is, header-less, decided like the single check by id: by its grants and the global default, not by its own workspace's permission. The web UI sends `X-MLFLOW-WORKSPACE` whenever a workspace is selected, so it is unaffected.
 
-The registry membership checks (MCP server search, MCP and skill creation) intentionally keep using the workspace MLflow serves the request from: they decide whether a caller may use the registry the request will actually touch, and applying no workspace there would open it to any caller.
+The registry membership checks (MCP server search, MCP and skill creation) and skill permissions intentionally keep using the workspace MLflow serves the request from: they decide whether a caller may use the registry the request will actually touch, and applying no workspace there would open it to any caller.
 
 ### Example: Workspace Fallback
 

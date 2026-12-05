@@ -875,3 +875,31 @@ def test_a_workspace_served_from_the_environment_is_the_batch_workspace(world, m
     for resource, (single, listed) in decisions.items():
         assert listed == single, resource
     assert decisions["registered_model"] == (True, True)
+
+
+@pytest.mark.parametrize(
+    ("workspace_grant", "default", "expected"),
+    [
+        (None, "MANAGE", False),  # cannot read the entity's workspace: never widened by a permissive default
+        ("NO_PERMISSIONS", "MANAGE", False),
+        ("READ", "MANAGE", True),  # may read it, no workspace fallback: the global default decides
+        ("MANAGE", "NO_PERMISSIONS", False),  # and the workspace's own MANAGE is not a fallback
+        ("READ", "NO_PERMISSIONS", False),
+    ],
+)
+def test_header_less_list_gates_an_entity_of_another_workspace_without_a_fallback(world, workspace_grant, default, expected):
+    """Header-less, an experiment of "ws-a" (served: "default") needs read on ws-a, then the global default decides."""
+    from mlflow_oidc_auth.utils.batch_permissions import filter_manageable_experiments
+
+    store, _ = world
+    store.create_user("alice", "Alice")
+    if workspace_grant:
+        store.create_workspace_permission("ws-a", "alice", workspace_grant)
+    entity = SimpleNamespace(experiment_id="1", name="alpha-1", workspace="ws-a")
+
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", default),
+        as_request("alice", None),
+    ):
+        assert bool(filter_manageable_experiments("alice", [entity])) is expected

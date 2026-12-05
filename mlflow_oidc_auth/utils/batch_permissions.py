@@ -105,7 +105,9 @@ def batch_resolve_experiment_permissions(username: str, experiments: List) -> Di
     """Resolve permissions for multiple experiments in batch.
 
     Each experiment's own ``name`` and ``workspace`` are used, so no experiment is looked up
-    again and none outside the request's workspace can inherit the workspace permission.
+    again and none outside the request's workspace can inherit the workspace permission. A
+    header-less request gets no workspace fallback at all: an experiment of another workspace is
+    listed only when the caller can read that workspace, and then the global default decides.
 
     Parameters:
         username: The user to resolve permissions for.
