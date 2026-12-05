@@ -146,8 +146,8 @@ describe("ModelsPage", () => {
       error: null,
       refresh: vi.fn(),
       allModels: [
-        { name: "Model A", aliases: "", description: "", tags: {} },
-        { name: "Model B", aliases: "", description: "", tags: {} },
+        { name: "Model A", aliases: {}, description: "", tags: {} },
+        { name: "Model B", aliases: {}, description: "", tags: {} },
       ],
     });
 
@@ -208,8 +208,8 @@ describe("ModelsPage", () => {
       error: null,
       refresh: vi.fn(),
       allModels: [
-        { name: "Model A", aliases: "", description: "", tags: {} },
-        { name: "Model B", aliases: "", description: "", tags: {} },
+        { name: "Model A", aliases: {}, description: "", tags: {} },
+        { name: "Model B", aliases: {}, description: "", tags: {} },
       ],
     });
 
@@ -233,8 +233,8 @@ describe("ModelsPage", () => {
       error: null,
       refresh: vi.fn(),
       allModels: [
-        { name: "Model A", aliases: "", description: "", tags: {} },
-        { name: "Model B", aliases: "", description: "", tags: {} },
+        { name: "Model A", aliases: {}, description: "", tags: {} },
+        { name: "Model B", aliases: {}, description: "", tags: {} },
       ],
     });
 
@@ -262,8 +262,8 @@ describe("ModelsPage", () => {
         error: null,
         refresh: vi.fn(),
         allModels: [
-          { name: "a b@x.com", aliases: "", description: "", tags: {} },
-          { name: "team/1", aliases: "", description: "", tags: {} },
+          { name: "a b@x.com", aliases: {}, description: "", tags: {} },
+          { name: "team/1", aliases: {}, description: "", tags: {} },
         ],
       });
     });

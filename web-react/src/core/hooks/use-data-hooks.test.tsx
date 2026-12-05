@@ -110,7 +110,7 @@ describe("Core Data Hooks", () => {
   describe("useAllModels", () => {
     it("returns all models", async () => {
       const mockModels: ModelListItem[] = [
-        { name: "model1", aliases: "", description: "", tags: {} },
+        { name: "model1", aliases: {}, description: "", tags: {} },
       ];
       vi.spyOn(entityService, "fetchAllModels").mockResolvedValue(mockModels);
 
@@ -125,7 +125,7 @@ describe("Core Data Hooks", () => {
   describe("useAllPrompts", () => {
     it("returns all prompts", async () => {
       const mockPrompts: ModelListItem[] = [
-        { name: "prompt1", aliases: "", description: "", tags: {} },
+        { name: "prompt1", aliases: {}, description: "", tags: {} },
       ];
       vi.spyOn(entityService, "fetchAllPrompts").mockResolvedValue(mockPrompts);
 

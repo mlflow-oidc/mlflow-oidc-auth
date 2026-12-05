@@ -1,10 +1,4 @@
 export const STATIC_API_ENDPOINTS = {
-  ALL_GROUPS: "/api/2.0/mlflow/permissions/groups",
-  GROUPS_DETAILS: "/api/2.0/mlflow/permissions/groups/details",
-  ALL_EXPERIMENTS: "/api/2.0/mlflow/permissions/experiments",
-  ALL_MODELS: "/api/2.0/mlflow/permissions/registered-models",
-  ALL_PROMPTS: "/api/2.0/mlflow/permissions/prompts",
-
   // Workspace management
   ALL_WORKSPACES: "/api/3.0/mlflow/workspaces",
 } as const;
@@ -37,14 +31,6 @@ export const DYNAMIC_API_ENDPOINTS = {
   USER_PROMPT_PATTERN_PERMISSION: (userName: string, patternId: string) =>
     `/api/2.0/mlflow/permissions/users/${encodeURIComponent(userName)}/prompts-patterns/${encodeURIComponent(patternId)}`,
 
-  // Resource user permissions
-  EXPERIMENT_USER_PERMISSIONS: (experimentId: string) =>
-    `/api/2.0/mlflow/permissions/experiments/${encodeURIComponent(String(experimentId))}/users`,
-  MODEL_USER_PERMISSIONS: (modelName: string) =>
-    `/api/2.0/mlflow/permissions/registered-models/${encodeURIComponent(String(modelName))}/users`,
-  PROMPT_USER_PERMISSIONS: (promptName: string) =>
-    `/api/2.0/mlflow/permissions/prompts/${encodeURIComponent(String(promptName))}/users`,
-
   // Group permissions for resources
   GROUP_EXPERIMENT_PERMISSIONS: (groupName: string) =>
     `/api/2.0/mlflow/permissions/groups/${encodeURIComponent(groupName)}/experiments`,
@@ -72,14 +58,6 @@ export const DYNAMIC_API_ENDPOINTS = {
     `/api/2.0/mlflow/permissions/groups/${encodeURIComponent(groupName)}/prompts-patterns`,
   GROUP_PROMPT_PATTERN_PERMISSION: (groupName: string, patternId: string) =>
     `/api/2.0/mlflow/permissions/groups/${encodeURIComponent(groupName)}/prompts-patterns/${encodeURIComponent(patternId)}`,
-
-  // Resource group permissions
-  EXPERIMENT_GROUP_PERMISSIONS: (experimentId: string) =>
-    `/api/2.0/mlflow/permissions/experiments/${encodeURIComponent(String(experimentId))}/groups`,
-  MODEL_GROUP_PERMISSIONS: (modelName: string) =>
-    `/api/2.0/mlflow/permissions/registered-models/${encodeURIComponent(String(modelName))}/groups`,
-  PROMPT_GROUP_PERMISSIONS: (promptName: string) =>
-    `/api/2.0/mlflow/permissions/prompts/${encodeURIComponent(String(promptName))}/groups`,
 
   // Gateway Group permissions for resources
   GROUP_GATEWAY_ENDPOINT_PERMISSIONS: (groupName: string) =>
@@ -187,13 +165,3 @@ export const DYNAMIC_API_ENDPOINTS = {
 
   // Workspace permission management
 } as const;
-
-export type StaticEndpointKey = keyof typeof STATIC_API_ENDPOINTS;
-export type DynamicEndpointKey = keyof typeof DYNAMIC_API_ENDPOINTS;
-
-type DynamicEndpointFunction<K extends DynamicEndpointKey> =
-  (typeof DYNAMIC_API_ENDPOINTS)[K];
-
-export type PathParams<K extends DynamicEndpointKey> = Parameters<
-  DynamicEndpointFunction<K>
->;

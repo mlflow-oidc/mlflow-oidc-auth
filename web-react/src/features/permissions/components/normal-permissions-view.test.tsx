@@ -163,7 +163,7 @@ describe("NormalPermissionsView", () => {
     });
     vi.spyOn(useAllModelHooks, "useAllModels").mockReturnValue({
       allModels: [
-        { name: "New Model", aliases: "", description: "", tags: {} },
+        { name: "New Model", aliases: {}, description: "", tags: {} },
       ],
       isLoading: false,
       error: null,
@@ -171,7 +171,7 @@ describe("NormalPermissionsView", () => {
     });
     vi.spyOn(useAllPromptHooks, "useAllPrompts").mockReturnValue({
       allPrompts: [
-        { name: "New Prompt", aliases: "", description: "", tags: {} },
+        { name: "New Prompt", aliases: {}, description: "", tags: {} },
       ],
       isLoading: false,
       error: null,

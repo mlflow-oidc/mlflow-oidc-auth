@@ -3,7 +3,6 @@ import { DYNAMIC_API_ENDPOINTS, STATIC_API_ENDPOINTS } from "./api-endpoints";
 
 describe("API Endpoints", () => {
   it("static endpoints are defined", () => {
-    expect(STATIC_API_ENDPOINTS.ALL_GROUPS).toBeDefined();
     expect(STATIC_API_ENDPOINTS.ALL_WORKSPACES).toBe(
       "/api/3.0/mlflow/workspaces",
     );
@@ -59,24 +58,6 @@ describe("API Endpoints", () => {
       expect(
         DYNAMIC_API_ENDPOINTS.USER_PROMPT_PATTERN_PERMISSIONS("u1"),
       ).toContain("prompts-patterns");
-    });
-
-    it("returns correct resource user permissions URLs", () => {
-      expect(
-        DYNAMIC_API_ENDPOINTS.EXPERIMENT_USER_PERMISSIONS("exp1"),
-      ).toContain("/experiments/exp1/users");
-      expect(DYNAMIC_API_ENDPOINTS.MODEL_USER_PERMISSIONS("mod1")).toContain(
-        "/registered-models/mod1/users",
-      );
-      expect(DYNAMIC_API_ENDPOINTS.PROMPT_USER_PERMISSIONS("p1")).toContain(
-        "/prompts/p1/users",
-      );
-    });
-
-    it("handles encoding for resource IDs", () => {
-      expect(
-        DYNAMIC_API_ENDPOINTS.EXPERIMENT_USER_PERMISSIONS("a/b"),
-      ).toContain("a%2Fb");
     });
 
     it("returns correct group permissions URLs", () => {
@@ -232,18 +213,6 @@ describe("API Endpoints", () => {
       expect(
         DYNAMIC_API_ENDPOINTS.GROUP_PROMPT_PATTERN_PERMISSION("g1", "pat1"),
       ).toBe("/api/2.0/mlflow/permissions/groups/g1/prompts-patterns/pat1");
-    });
-
-    it("returns correct resource group permissions URLs", () => {
-      expect(DYNAMIC_API_ENDPOINTS.EXPERIMENT_GROUP_PERMISSIONS("exp1")).toBe(
-        "/api/2.0/mlflow/permissions/experiments/exp1/groups",
-      );
-      expect(DYNAMIC_API_ENDPOINTS.MODEL_GROUP_PERMISSIONS("mod1")).toBe(
-        "/api/2.0/mlflow/permissions/registered-models/mod1/groups",
-      );
-      expect(DYNAMIC_API_ENDPOINTS.PROMPT_GROUP_PERMISSIONS("p1")).toBe(
-        "/api/2.0/mlflow/permissions/prompts/p1/groups",
-      );
     });
 
     it("returns correct gateway group permissions URLs", () => {

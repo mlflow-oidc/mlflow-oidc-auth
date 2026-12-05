@@ -3,26 +3,13 @@ import type { Narrow } from "./contract";
 
 type Schemas = components["schemas"];
 
-export type ExperimentListItem = {
-  id: string;
-  name: string;
-  tags: Record<string, string>;
-};
+export type ExperimentListItem = Schemas["ExperimentSummary"];
 
-export type ModelListItem = {
-  aliases: string;
-  description: string;
-  name: string;
-  tags: Record<string, string>;
-};
+export type ModelListItem = Schemas["RegisteredModelListItem"];
 
 export type PromptListItem = ModelListItem;
 
-export type GroupDetails = {
-  group_name: string;
-  external_id: string | null;
-  member_count: number;
-};
+export type GroupDetails = Schemas["GroupDetail"];
 
 export type PermissionLevel =
   | "READ"
@@ -105,9 +92,8 @@ export type BasePatternPermission = Granted<
 
 export type ExperimentPatternPermission = BasePatternPermission;
 
-export type ModelPatternPermission = BasePatternPermission & {
-  prompt: boolean;
-};
+export type ModelPatternPermission = BasePatternPermission &
+  Pick<Schemas["RegisteredModelRegexPermissionRecord"], "prompt">;
 
 export type PromptPatternPermission = ModelPatternPermission;
 
