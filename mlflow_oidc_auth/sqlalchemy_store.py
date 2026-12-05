@@ -442,6 +442,10 @@ class SqlAlchemyStore:
         """Whether ``password`` is a live access token of ``username`` (issue #189)."""
         return self.user_token_repo.authenticate(username, password)
 
+    def check_user_token(self, username: str, password: str):
+        """Like :meth:`authenticate_user`, but returns a ``TokenCheck``: truthy when valid, else the operator-only reason (#244)."""
+        return self.user_token_repo.check(username, password)
+
     def create_user_token(self, username: str, name: str, expires_at: datetime, created_by: Optional[str]):
         """Issue a named access token. Returns ``(record, plaintext)``; the plaintext is not stored."""
         return self.user_token_repo.create(username, name, expires_at, created_by)

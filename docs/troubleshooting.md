@@ -99,6 +99,26 @@ OIDC_ADMIN_GROUP_NAME=<object id of the admin group>
   account has one and falls back to the UPN in `preferred_username`. Accounts without a mailbox
   therefore log in under their UPN.
 
+## Basic-auth requests are refused with 401
+
+The client always receives the same generic 401, whatever went wrong, so a caller cannot tell a
+wrong secret from an unknown account. The operator can: every rejected access-token credential is
+logged at INFO (`Basic auth credentials rejected for '<username>' (<reason>)`) and recorded as an
+`auth.denied_bad_credentials` audit event with `detail.reason` set to one of:
+
+| Reason | Meaning |
+|---|---|
+| `unknown_token` | No such user, or no token with the presented prefix |
+| `hash_mismatch` | The prefix matched a token of that user, but the secret is wrong |
+| `expired` | The token matched but has expired |
+| `malformed` | An empty or non-string secret |
+
+The username is the one the caller claimed; it may not exist. The secret is never logged. Audit
+events are rate-limited to one per claimed username per 60 seconds, like the other
+`auth.denied_*` events (`auth.denied_unknown_user`, `auth.denied_inactive`,
+`auth.denied_lookup_error`, `auth.denied_service_account_source`), so a client retrying with a bad
+secret does not flood the log; the INFO line is written every time.
+
 ## Artifact downloads are slow
 
 Check the MLflow version first. MLflow before 3.8 streamed proxied (`--serve-artifacts`) downloads

@@ -238,7 +238,7 @@ Two independent caching layers reduce database load and external HTTP calls:
 
 ### JWKS Cache
 
-The OIDC provider's signing keys (JWKS) are fetched once and cached in-process for `OIDC_JWKS_CACHE_TTL_SECONDS` (default: 300). On JWT signature failure, the cache is bypassed and a fresh JWKS is fetched (handles key rotation). This cache is always local (in-process) because JWKS data is identical across replicas.
+The OIDC provider's signing keys (JWKS) are fetched once and cached in-process for `OIDC_JWKS_CACHE_TTL_SECONDS` (default: 300). On JWT signature failure, the cache is bypassed and a fresh JWKS is fetched (handles key rotation). This cache is always local (in-process) because JWKS data is identical across replicas. Concurrent misses (after the TTL, or on a rotation refetch) are coalesced: one request fetches while the others wait for its result, so a burst of requests sends the identity provider one discovery and one JWKS request per replica rather than one per request. If that fetch fails, every waiter fails with it (no keys are granted and nothing is cached), and the next request tries again. Bearer-token validation, which may perform that fetch, runs in a worker thread so it never blocks the ASGI event loop; the database lookups that follow still run on the loop.
 
 ### Permission Cache
 

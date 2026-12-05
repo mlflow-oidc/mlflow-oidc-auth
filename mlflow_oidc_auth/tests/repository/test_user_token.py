@@ -388,3 +388,24 @@ class TestIssueRacingADeactivationOnSqlite:
 
         assert outcome.get("error") is not None and outcome["error"].error_code == "INVALID_STATE", outcome
         assert store.list_user_tokens(ALICE) == []
+
+
+class TestCheckReasons:
+    """``check`` says why a credential failed (#244); ``authenticate`` stays a plain bool."""
+
+    def test_each_failure_has_its_reason(self, store):
+        from mlflow_oidc_auth.repository.user_token import TokenCheck
+
+        _, plaintext = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
+        record, expired = store.create_user_token(ALICE, "old", _in(30), created_by=ALICE)
+        _expire(store, record.id)
+        repo = store.user_token_repo
+        wrong = plaintext[:-1] + ("a" if plaintext[-1] != "a" else "b")
+
+        assert repo.check(ALICE, plaintext) is TokenCheck.OK
+        assert repo.check(ALICE, wrong) is TokenCheck.MISMATCH
+        assert repo.check(ALICE, expired) is TokenCheck.EXPIRED
+        assert repo.check("nobody@example.com", plaintext) is TokenCheck.UNKNOWN
+        assert repo.check(ALICE, "") is TokenCheck.MALFORMED
+        assert repo.authenticate(ALICE, plaintext) is True
+        assert repo.authenticate(ALICE, wrong) is False

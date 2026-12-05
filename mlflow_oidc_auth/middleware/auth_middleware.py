@@ -62,9 +62,12 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 _BASIC_AUTH_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlflow-oidc-basic-auth")
 
 
-def _authenticate_basic_auth_sync(username: str, password: str) -> bool:
-    """Resolve the lazy store and verify one basic-auth credential in a worker thread."""
-    return store.authenticate_user(username, password)
+def _authenticate_basic_auth_sync(username: str, password: str):
+    """Resolve the lazy store and verify one basic-auth credential in a worker thread.
+
+    Returns a ``TokenCheck`` (truthy only when valid).
+    """
+    return store.check_user_token(username, password)
 
 
 #: Set while authenticating when a bearer token came from a non-interactive provider (a Kubernetes
@@ -99,13 +102,19 @@ DENIAL_UNKNOWN_USER = "unknown_user"
 DENIAL_INACTIVE = "inactive"
 DENIAL_LOOKUP_ERROR = "lookup_error"
 DENIAL_SERVICE_ACCOUNT_SOURCE = "service_account_source"
+DENIAL_BAD_CREDENTIALS = "bad_credentials"
 
 DENIAL_AUDIT_EVENTS = {
     DENIAL_SERVICE_ACCOUNT_SOURCE: "auth.denied_service_account_source",
     DENIAL_UNKNOWN_USER: "auth.denied_unknown_user",
     DENIAL_INACTIVE: "auth.denied_inactive",
     DENIAL_LOOKUP_ERROR: "auth.denied_lookup_error",
+    DENIAL_BAD_CREDENTIALS: "auth.denied_bad_credentials",
 }
+
+# Longest username recorded for a failed credential. The name is whatever the caller typed, so it
+# is bounded before it reaches a log line or the rate-limit cache key.
+_CLAIMED_USERNAME_MAX = 256
 
 # A revoked-but-unexpired cookie keeps arriving: a browser tab left open on the SPA issues
 # subresource fetches, polls and telemetry until the cookie expires, and each one is denied. One
@@ -475,20 +484,44 @@ class AuthMiddleware(BaseHTTPMiddleware):
             # Store initialization, SQLAlchemy, and password verification are synchronous. Keep
             # them off the ASGI event loop; the dedicated executor preserves the previous
             # one-verification-per-process bound.
-            if await asyncio.get_running_loop().run_in_executor(
+            outcome = await asyncio.get_running_loop().run_in_executor(
                 _BASIC_AUTH_EXECUTOR,
                 _authenticate_basic_auth_sync,
                 username.lower(),
                 password,
-            ):
+            )
+            if outcome:
                 logger.debug(f"User {username} authenticated via basic auth")
                 return True, username.lower(), ""
             else:
+                self._record_bad_credentials(username.lower(), outcome)
+                # The same generic answer whatever the reason: telling "no such token" from
+                # "wrong secret" from "expired" would let a caller enumerate accounts.
                 return False, None, "Invalid basic auth credentials"
         except Exception as e:
             logger.warning("Basic auth error: %s: %s", type(e).__name__, e)
             logger.debug("Basic auth error traceback", exc_info=True)
             return False, None, "Invalid basic auth format"
+
+    @staticmethod
+    def _record_bad_credentials(username: str, outcome) -> None:
+        """Log and (rate-limited) audit a rejected basic-auth credential, with the reason.
+
+        Operator-only: the reason is never part of the response. The presented secret is never
+        logged; ``username`` is the name the caller claimed, which may not exist.
+        """
+        reason = getattr(outcome, "value", None) or "invalid"
+        claimed = username[:_CLAIMED_USERNAME_MAX]
+        logger.info("Basic auth credentials rejected for %r (%s)", claimed, reason)
+        if _should_audit_denial(claimed, DENIAL_BAD_CREDENTIALS):
+            emit_audit_event(
+                DENIAL_AUDIT_EVENTS[DENIAL_BAD_CREDENTIALS],
+                actor=claimed,
+                resource_type="user",
+                resource_id=claimed,
+                detail={"reason": reason, "method": AUTH_METHOD_BASIC},
+                status="denied",
+            )
 
     def _maybe_provision_bearer_user(self, username: str, token: str, payload) -> None:
         """Issue #262 (Layer 2): create a permission-DB record on first bearer authentication.
@@ -752,7 +785,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
         try:
             token = auth_header.split(" ", 1)[1]
             # Validate token and extract user info
-            payload = validate_token(token)
+            # Off the event loop: a JWKS cache miss does synchronous HTTP to the IdP (#244). Only this
+            # pure-compute/network step moves; the ContextVar writes and DB lookups below must stay
+            # in this task so the markers reach ``dispatch``. ``to_thread`` copies the context.
+            payload = await asyncio.to_thread(validate_token, token)
 
             provider = self._provider_for(token)
             if provider is not None and not getattr(provider, "interactive", True):

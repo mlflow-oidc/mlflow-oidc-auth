@@ -57,6 +57,16 @@ Two units are reported:
 Bearer measurements exclude the JWKS network fetch, matching steady state in production where the
 key set is cached for `OIDC_JWKS_CACHE_TTL_SECONDS`. Signature verification is real.
 
+On a cache miss the fetch is single-flight per key (one IdP request however many requests miss at
+once), and bearer validation runs in a worker thread (`asyncio.to_thread`), so a slow IdP stalls
+only the requests that need its keys, not the event loop (#244). The database lookups in the
+bearer path (`_bearer_identity`, `_get_user_auth_facts`, provisioning) deliberately stay on the
+loop: they share the request task's context variables (`_BEARER_IDENTITY`, `_WORKLOAD_BEARER`),
+which a worker thread cannot write back, and the statement budget above is unchanged.
+
+A rejected basic-auth credential adds no statements: the reason (`TokenCheck`) comes from the
+lookup that already runs, and is only logged and audited (`auth.denied_bad_credentials`).
+
 ## Baseline
 
 Measured 2026-08-09 on `d1d44ef`, Apple M-series / macOS, Python 3.14, SQLAlchemy 2.0.46,

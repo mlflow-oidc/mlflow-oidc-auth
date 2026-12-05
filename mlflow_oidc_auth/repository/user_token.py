@@ -18,6 +18,7 @@ The plaintext is returned exactly once, from :meth:`create` and :meth:`replace`,
 """
 
 import secrets
+from enum import Enum
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable, List, Optional, Tuple
@@ -113,6 +114,24 @@ def parse_prefix(plaintext: str) -> Optional[str]:
     if len(parts) != 3 or parts[0] != TOKEN_SCHEME or len(parts[1]) != PREFIX_LENGTH or not parts[2]:
         return None
     return parts[1]
+
+
+class TokenCheck(str, Enum):
+    """Outcome of :meth:`UserTokenRepository.authenticate`.
+
+    Truthy only for ``OK``, so callers that only need a yes/no keep working. The failure reasons
+    exist for the operator's audit trail and debug log (#244); they must never reach the client,
+    where "unknown token" versus "wrong secret" would be a user-enumeration oracle.
+    """
+
+    OK = "ok"
+    MALFORMED = "malformed"
+    UNKNOWN = "unknown_token"  # no such user, or no token with the presented prefix
+    MISMATCH = "hash_mismatch"
+    EXPIRED = "expired"
+
+    def __bool__(self) -> bool:
+        return self is TokenCheck.OK
 
 
 @dataclass(frozen=True)
@@ -330,7 +349,11 @@ class UserTokenRepository:
             return count
 
     def authenticate(self, username: str, plaintext: str) -> bool:
-        """Whether ``plaintext`` is a live token of ``username``.
+        """Whether ``plaintext`` is a live token of ``username``."""
+        return bool(self.check(username, plaintext))
+
+    def check(self, username: str, plaintext: str) -> TokenCheck:
+        """Whether ``plaintext`` is a live token of ``username``: ``TokenCheck.OK``, else why not.
 
         One indexed lookup — by prefix, or for a carried-over secret by being the user's one
         prefix-less row — then one constant-time hash verification. The prefix is not secret, so
@@ -339,7 +362,7 @@ class UserTokenRepository:
         caller, on the profile it reads anyway.
         """
         if not isinstance(plaintext, str) or not plaintext:
-            return False
+            return TokenCheck.MALFORMED
         username = normalize_username(username)
         prefix = parse_prefix(plaintext)
         now = _now()
@@ -351,12 +374,12 @@ class UserTokenRepository:
                 query = query.filter(SqlUserToken.token_prefix.is_(None))
             row = query.order_by(SqlUserToken.id).first()
             if row is None:
-                return False
+                return TokenCheck.UNKNOWN
             if not check_password_hash(row.token_hash, plaintext):
-                return False
+                return TokenCheck.MISMATCH
             if row.expires_at <= now:
-                return False
+                return TokenCheck.EXPIRED
             if row.last_used_at is None or (now - row.last_used_at).total_seconds() >= LAST_USED_RESOLUTION_SECONDS:
                 row.last_used_at = now
                 session.flush()
-            return True
+            return TokenCheck.OK

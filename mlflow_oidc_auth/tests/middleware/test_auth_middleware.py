@@ -202,7 +202,7 @@ class TestAuthMiddleware:
             assert success is True
             assert username == "admin@example.com"
             assert error == ""
-            mock_store.authenticate_user.assert_called_once_with("admin@example.com", "admin_pass")
+            mock_store.check_user_token.assert_called_once_with("admin@example.com", "admin_pass")
 
     @pytest.mark.asyncio
     async def test_authenticate_basic_auth_failure(self, auth_middleware, mock_store):
@@ -215,7 +215,7 @@ class TestAuthMiddleware:
             assert success is False
             assert username is None
             assert error == "Invalid basic auth credentials"
-            mock_store.authenticate_user.assert_called_once_with("invalid", "invalid")
+            mock_store.check_user_token.assert_called_once_with("invalid", "invalid")
 
     @pytest.mark.asyncio
     async def test_authenticate_basic_auth_offloads_store_lookup(self, auth_middleware, mock_store):
@@ -226,7 +226,7 @@ class TestAuthMiddleware:
             verifying_threads.append(threading.current_thread())
             return True
 
-        mock_store.authenticate_user.side_effect = record_thread
+        mock_store.check_user_token.side_effect = record_thread
         with patch("mlflow_oidc_auth.middleware.auth_middleware.store", mock_store):
             auth_header = "Basic YWRtaW5AZXhhbXBsZS5jb206YWRtaW5fcGFzcw=="
 
@@ -235,7 +235,7 @@ class TestAuthMiddleware:
         assert success is True
         assert username == "admin@example.com"
         assert error == ""
-        mock_store.authenticate_user.assert_called_once_with("admin@example.com", "admin_pass")
+        mock_store.check_user_token.assert_called_once_with("admin@example.com", "admin_pass")
         assert len(verifying_threads) == 1
         assert verifying_threads[0] is not threading.current_thread()
         assert verifying_threads[0].name.startswith("mlflow-oidc-basic-auth")
@@ -273,7 +273,7 @@ class TestAuthMiddleware:
     @pytest.mark.asyncio
     async def test_authenticate_basic_auth_store_exception(self, auth_middleware, mock_store):
         """Test basic authentication when store raises exception."""
-        mock_store.authenticate_user.side_effect = Exception("Database error")
+        mock_store.check_user_token.side_effect = Exception("Database error")
 
         with patch("mlflow_oidc_auth.middleware.auth_middleware.store", mock_store):
             auth_header = "Basic YWRtaW5AZXhhbXBsZS5jb206YWRtaW5fcGFzcw=="
