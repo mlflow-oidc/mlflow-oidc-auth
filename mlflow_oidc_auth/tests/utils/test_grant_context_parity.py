@@ -770,9 +770,10 @@ def _manageable_both_ways(username: str, experiment_id: str):
     }
 
 
+@pytest.mark.parametrize("experiment_id", ["3", "1"])  # in "default", and in "ws-a" (a workspace the caller holds MANAGE on)
 @pytest.mark.parametrize("default", ["NO_PERMISSIONS", "MANAGE"])
 @pytest.mark.parametrize("granted", [True, False])
-def test_header_less_list_matches_single_check(world, default, granted):
+def test_header_less_list_matches_single_check(world, default, granted, experiment_id):
     """A header-less request is judged in the same workspace by every list and its single check.
 
     MLflow serves such a request from the provider's default workspace ("default" here), which the
@@ -783,6 +784,7 @@ def test_header_less_list_matches_single_check(world, default, granted):
     store.create_user("alice", "Alice")
     if granted:
         store.create_workspace_permission("default", "alice", "MANAGE")
+    store.create_workspace_permission("ws-a", "alice", "MANAGE")
 
     with (
         patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
@@ -790,16 +792,16 @@ def test_header_less_list_matches_single_check(world, default, granted):
         patch("mlflow.utils.workspace_context.get_request_workspace", return_value="default"),
         as_request("alice", None),
     ):
-        decisions = _manageable_both_ways("alice", "3")  # in "default", the provider's default workspace
+        decisions = _manageable_both_ways("alice", experiment_id)
 
     for resource, (single, listed) in decisions.items():
         assert listed == single, resource
-        # The grant on "default" is not a fallback of a request that names no workspace: only the global default decides.
+        # No workspace grant, on "default" or on the experiment's own workspace, is a fallback of a request that names no workspace: only the global default decides.
         assert single == (default == "MANAGE"), resource
 
 
 @pytest.mark.parametrize("granted", [True, False])
-def test_header_less_list_matches_single_check_with_header(world, granted):
+def test_list_matches_single_check_in_the_workspace_the_request_names(world, granted):
     """A request that names a workspace is judged in it by lists and single checks alike; without a grant there it stays denied."""
     store, _ = world
     store.create_user("alice", "Alice")
@@ -819,3 +821,57 @@ def test_header_less_list_matches_single_check_with_header(world, granted):
         assert listed == single, resource
         # Reached through the grant on ws-b, and only through it; the grant on "default" is not the request's.
         assert single == granted, resource
+
+
+def test_a_request_naming_a_workspace_gets_the_workspace_fallback_from_every_list(world):
+    """Lists of a request that names a workspace take the workspace's permission: kind "workspace", items listed."""
+    from mlflow_oidc_auth.utils.batch_permissions import (
+        batch_resolve_experiment_permissions,
+        batch_resolve_model_permissions,
+        batch_resolve_prompt_permissions,
+        filter_manageable_models,
+        filter_manageable_prompts,
+    )
+
+    store, _ = world
+    store.create_user("alice", "Alice")
+    store.create_workspace_permission("ws-b", "alice", "MANAGE")
+    named = [SimpleNamespace(name="m-1")]
+    experiments = [SimpleNamespace(experiment_id="2", name="beta-2", workspace="ws-b")]
+
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", "NO_PERMISSIONS"),
+        as_request("alice", "ws-b"),
+    ):
+        kinds = {
+            batch_resolve_experiment_permissions("alice", experiments)["2"].kind,
+            batch_resolve_model_permissions("alice", named)["m-1"].kind,
+            batch_resolve_prompt_permissions("alice", named)["m-1"].kind,
+        }
+        assert filter_manageable_models("alice", named) == named
+        assert filter_manageable_prompts("alice", named) == named
+    assert kinds == {"workspace"}
+
+
+def test_a_workspace_served_from_the_environment_is_the_batch_workspace(world, monkeypatch):
+    """A header-less request MLflow serves from ``MLFLOW_WORKSPACE`` is judged in it, by lists and single checks alike."""
+    store, _ = world
+    store.create_user("alice", "Alice")
+    store.create_workspace_permission("env-ws", "alice", "MANAGE")
+
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", "NO_PERMISSIONS"),
+        patch("mlflow_oidc_auth.bridge.user._environment_served_workspace", return_value="env-ws"),
+        as_request("alice", None),
+    ):
+        decisions = _manageable_both_ways("alice", "3")
+        decisions.pop("experiment")  # the fake tracking store does not model MLflow serving from the variable
+        from mlflow_oidc_auth.utils.batch_permissions import batch_resolve_model_permissions
+
+        kind = batch_resolve_model_permissions("alice", [SimpleNamespace(name="alpha-1")])["alpha-1"].kind
+    assert kind == "workspace"
+    for resource, (single, listed) in decisions.items():
+        assert listed == single, resource
+    assert decisions["registered_model"] == (True, True)

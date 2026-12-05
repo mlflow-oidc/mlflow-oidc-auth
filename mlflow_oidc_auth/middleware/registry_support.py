@@ -54,6 +54,9 @@ def can_create_in_request_workspace(username: str) -> bool:
     from mlflow_oidc_auth.utils.grant_workspace import current_grant_workspace
     from mlflow_oidc_auth.utils.workspace_cache import get_workspace_permission_cached
 
+    # Deliberately the workspace MLflow serves the request from, not the authorization workspace that
+    # resource decisions use: a creation lands in the served workspace, so the creation threshold must
+    # be held there. A header-less request has no "no workspace" to fall back to for this check.
     workspace = get_request_workspace()
     # MLflow's resolved workspace for a request that names none: its default, which a workspace
     # provider may call something other than ``default``.

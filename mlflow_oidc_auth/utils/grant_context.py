@@ -892,7 +892,7 @@ def resolve(
         name: For an experiment, its name when the caller has it (else looked up when a pattern
             source is reached); for a scorer, the scorer name (required).
         resource_workspace: The experiment's workspace when the caller has its entity. With
-            workspaces enabled, one of another workspace than the one the request is served from
+            workspaces enabled, one of another workspace than the one the request names
             is judged in its own workspace: only if the caller may access that workspace, with
             patterns scoped to it and its workspace permission as the fallback — never with the
             request workspace's patterns or permission. Omitted, the workspace fallback asks
@@ -914,7 +914,11 @@ def resolve(
         return known
     enabled = bool(config.MLFLOW_ENABLE_WORKSPACES)
     serving = ctx.request_workspace or ctx.grant_workspace
-    if enabled and resource_type in _EXPERIMENT_KEYED and resource_workspace is not None and resource_workspace != serving:
+    # A header-less request (no request workspace) applies no workspace fallback, so an entity of any
+    # workspace is decided exactly as the single check by id decides it: by its grants and the global
+    # default. Routing it to its own workspace would grant what the follow-up action then refuses.
+    entity_elsewhere = ctx.request_workspace is not None and resource_workspace is not None and resource_workspace != serving
+    if enabled and resource_type in _EXPERIMENT_KEYED and entity_elsewhere:
         result = _resolve_in_entity_workspace(ctx, resource_type, resource_id, name, resource_workspace)
     else:
         result = walk_sources(_lookups(ctx, resource_type, resource_id, name), config.PERMISSION_SOURCE_ORDER, config.DEFAULT_MLFLOW_PERMISSION)

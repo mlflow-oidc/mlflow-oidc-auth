@@ -209,6 +209,11 @@ def can_search_mcp_servers(username: str) -> bool:
     from mlflow_oidc_auth.utils.grant_workspace import current_grant_workspace
     from mlflow_oidc_auth.utils.workspace_cache import get_workspace_permission_cached
 
+    # Deliberately the workspace MLflow serves the request from (the header's, else the provider's
+    # default), not the authorization workspace that resource decisions use. This is a membership
+    # check on the registry the request will actually read, so a header-less request needs READ on
+    # the workspace it is served from; applying no workspace there, as a resource decision does,
+    # would open that registry to anyone. Served is the stricter choice, so it stays.
     permission = get_workspace_permission_cached(username, get_request_workspace() or current_grant_workspace())
     return permission is not None and permission.can_read
 

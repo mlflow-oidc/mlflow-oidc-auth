@@ -752,7 +752,7 @@ For workspace-specific permission behavior, see [Workspaces](workspaces).
 
 Key points:
 - Workspace permissions serve a dual role: workspace access control **and** resource-level fallback
-- When workspaces are enabled, `DEFAULT_MLFLOW_PERMISSION` is not used as a resource fallback — workspace permissions take that role
+- When workspaces are enabled, `DEFAULT_MLFLOW_PERMISSION` is not used as a resource fallback for a request that names a workspace — workspace permissions take that role. A request that names none (no `X-MLFLOW-WORKSPACE` header) keeps the global default, in single checks and in lists alike
 - With `MLFLOW_ENABLE_WORKSPACES=true` and `OIDC_WORKSPACE_DEFAULT_PERMISSION=EDIT`, users can update existing experiments/models through workspace fallback but cannot create new experiments/models (creation requires workspace `MANAGE`, unless `OIDC_WORKSPACE_CREATION_PERMISSION=EDIT`)
 - All workspace-isolated resources (experiments, models, webhooks, trash) are automatically scoped to the active workspace
 - Grants on a registered model, prompt or gateway resource belong to that resource's workspace, as MLflow keeps those names unique per workspace ([details](workspaces#grants-on-models-prompts-and-gateway-resources))
@@ -907,7 +907,7 @@ Upgrading from an earlier version affects you only if **all** of the following h
 - workspaces are disabled (`MLFLOW_ENABLE_WORKSPACES=false`), **and**
 - some users reach resources through the fallback rather than through a grant
 
-With workspaces enabled the global default is not used as a resource fallback at all — workspace permissions take that role — so workspace deployments are unaffected.
+With workspaces enabled the global default is not used as a resource fallback for requests that name a workspace — workspace permissions take that role — so such requests are unaffected. A request that names none still gets the global default.
 
 ### Keeping the previous behaviour
 

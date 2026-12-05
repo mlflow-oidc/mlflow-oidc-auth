@@ -6,6 +6,11 @@ per resource type — a fixed number of statements however many resources it res
 each resource in memory, with the same source order, ``NO_PERMISSIONS`` handling and workspace
 fallback as every other path. That includes the experiment-in-request-workspace check, from the
 experiment entity's own ``workspace`` where the caller passes entities.
+
+The workspace fallback applies in the workspace the request names (``X-MLFLOW-WORKSPACE``, or
+``MLFLOW_WORKSPACE`` when MLflow serves the request from it), exactly as the single checks decide it
+(issue #480). A header-less request gets no workspace fallback, whatever workspace MLflow serves it
+from, and an experiment entity of another workspace is then decided like the single check by id.
 """
 
 from typing import Any, Callable, Dict, List, Optional
@@ -200,8 +205,8 @@ def _filter_manageable_by_name(username: str, resource_type: str, items: List, n
 
     The workspace fallback applies in the workspace the request names, as the single-resource
     gateway checks (``can_manage_gateway_*``) decide it: a header-less request gets the global
-    default. Every batch and filter in this module judges in that same workspace. An item without a name, or one whose
-    resolution fails, is not manageable.
+    default. Every batch and filter in this module judges in that same workspace. An item without
+    a name, or one whose resolution fails, is not manageable.
     """
     ctx = load_grant_context(username, bulk=True)
     manageable = []
