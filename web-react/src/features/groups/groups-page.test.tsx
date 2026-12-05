@@ -151,12 +151,21 @@ vi.mock("./components/delete-group-modal", () => ({
   DeleteGroupModal: ({
     groupName,
     onDeleted,
+    directoryManaged,
   }: {
     groupName: string;
     onDeleted: () => void;
+    directoryManaged?: boolean;
   }) => {
     mockOnDeleted.current = onDeleted;
-    return <div data-testid="delete-group-modal">{groupName}</div>;
+    return (
+      <div
+        data-testid="delete-group-modal"
+        data-managed={String(directoryManaged)}
+      >
+        {groupName}
+      </div>
+    );
   },
 }));
 
@@ -478,6 +487,40 @@ describe("GroupsPage", () => {
       expect(
         screen.queryByTestId("delete-group-modal"),
       ).not.toBeInTheDocument();
+    });
+
+    it("passes the group's directory ownership to the delete modal", () => {
+      mockGroupDetails.mockReturnValue({
+        isLoading: false,
+        error: null,
+        refresh: vi.fn(),
+        groups: [scimGroup],
+      });
+      renderPage();
+      fireEvent.click(screen.getByRole("button", { name: "Delete group" }));
+      expect(screen.getByTestId("delete-group-modal")).toHaveAttribute(
+        "data-managed",
+        "true",
+      );
+    });
+
+    it("does not trigger a row click when Delete is clicked", () => {
+      mockGroupDetails.mockReturnValue({
+        isLoading: false,
+        error: null,
+        refresh: vi.fn(),
+        groups: [manualGroup],
+      });
+      const onRowClick = vi.fn();
+      render(
+        <MemoryRouter>
+          <div onClick={onRowClick}>
+            <GroupsPage />
+          </div>
+        </MemoryRouter>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Delete group" }));
+      expect(onRowClick).not.toHaveBeenCalled();
     });
 
     it("refreshes the group list when a group is created", () => {

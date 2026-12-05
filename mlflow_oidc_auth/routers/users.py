@@ -592,10 +592,6 @@ async def delete_user(
     username: str = Body(..., description="The username to delete", embed=True),
     admin_username: str = Depends(check_admin_permission),
     admin_override: Annotated[bool, Body(embed=True, description="Break glass: delete a row another source owns. Always audited.")] = False,
-    admin_override_query: Annotated[
-        bool,
-        Query(alias="admin_override", description="Same as the body field, for clients whose proxies drop a DELETE body. Either one being true overrides."),
-    ] = False,
 ) -> JSONResponse:
     """
     Delete a user from the system.
@@ -617,8 +613,6 @@ async def delete_user(
         The authenticated admin username (injected by dependency).
     admin_override : bool
         Break glass for a row another source owns. Defaults to False.
-    admin_override_query : bool
-        The same, as ``?admin_override=true``; either one being true overrides.
 
     Returns:
     --------
@@ -649,7 +643,7 @@ async def delete_user(
                 source="admin",
                 store=store,
                 written_by=MANUAL,
-                admin_override=admin_override is True or admin_override_query is True,
+                admin_override=admin_override is True,
             )
         except MlflowException as e:
             # The ownership guard (INVALID_PARAMETER_VALUE) and the last-active-admin invariant

@@ -18,15 +18,26 @@ describe("DeleteGroupModal", () => {
     } as unknown as ReturnType<typeof useToastModule.useToast>);
   });
 
-  const renderModal = (onDeleted = vi.fn()) =>
+  const renderModal = (onDeleted = vi.fn(), directoryManaged = false) =>
     render(
       <DeleteGroupModal
         isOpen={true}
         onClose={vi.fn()}
         onDeleted={onDeleted}
         groupName="data-team"
+        directoryManaged={directoryManaged}
       />,
     );
+
+  it("shows that a directory manages the group", () => {
+    renderModal(vi.fn(), true);
+    expect(screen.getByText("Managed by SCIM")).toBeInTheDocument();
+  });
+
+  it("does not claim SCIM management for a manual group", () => {
+    renderModal();
+    expect(screen.queryByText("Managed by SCIM")).not.toBeInTheDocument();
+  });
 
   it("deletes without the override by default", async () => {
     vi.spyOn(entityService, "deleteGroup").mockResolvedValue({ message: "ok" });

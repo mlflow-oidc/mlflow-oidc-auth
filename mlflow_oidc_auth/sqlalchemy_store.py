@@ -1752,16 +1752,17 @@ class SqlAlchemyStore:
 
             # One joined statement: the grant row only holds the group's internal id, and the admin
             # listing must report the group's name.
+            # An outer join, so a grant whose group row is missing still lists (named by its id).
             rows = (
                 session.query(SqlWorkspaceGroupRegexPermission, SqlGroup.group_name)
-                .join(SqlGroup, SqlGroup.id == SqlWorkspaceGroupRegexPermission.group_id)
+                .outerjoin(SqlGroup, SqlGroup.id == SqlWorkspaceGroupRegexPermission.group_id)
                 .order_by(*regex_grant_order(SqlWorkspaceGroupRegexPermission))
                 .all()
             )
             entities = []
             for row, group_name in rows:
                 entity = row.to_mlflow_entity()
-                entity.group_name = group_name
+                entity.group_name = group_name if group_name is not None else str(row.group_id)
                 entities.append(entity)
             return entities
 

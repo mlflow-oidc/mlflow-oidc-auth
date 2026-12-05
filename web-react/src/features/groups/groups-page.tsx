@@ -116,7 +116,7 @@ function AdminGroupsView() {
   } = usePagedList(fetchGroupDetailsPage, submittedTerm);
 
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
-  const [deletingGroup, setDeletingGroup] = useState<string | null>(null);
+  const [deletingGroup, setDeletingGroup] = useState<GroupDetails | null>(null);
 
   const tableData: GroupRow[] = groups.map((group) => ({
     ...group,
@@ -156,7 +156,7 @@ function AdminGroupsView() {
         <IconButton
           icon={faTrash}
           title="Delete group"
-          onClick={() => setDeletingGroup(group.group_name)}
+          onClick={() => setDeletingGroup(group)}
           muted
         />
       ),
@@ -210,7 +210,8 @@ function AdminGroupsView() {
             setDeletingGroup(null);
             refresh();
           }}
-          groupName={deletingGroup}
+          groupName={deletingGroup.group_name}
+          directoryManaged={deletingGroup.external_id !== null}
         />
       )}
 

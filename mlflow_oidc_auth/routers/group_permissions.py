@@ -8,13 +8,13 @@ experiment, model, and prompt permissions at the group level. The grant routes
 
 from typing import Annotated, Any, Callable, Dict, List, Tuple, Union
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Request, Response
 from fastapi.responses import JSONResponse
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import RESOURCE_DOES_NOT_EXIST
 from mlflow.server.handlers import _get_tracking_store
 
-from mlflow_oidc_auth.audit import emit_audit_event
+from mlflow_oidc_auth.audit import emit_audit_event, emit_audit_event_after_commit
 from mlflow_oidc_auth.dependencies import (
     check_admin_permission,
     check_experiment_manage_permission,
@@ -330,10 +330,6 @@ async def delete_group(
     group_name: str = Path(..., description="The name of the group to delete"),
     admin_username: str = Depends(check_admin_permission),
     admin_override: Annotated[bool, Body(embed=True, description="Break glass: delete a group or memberships another source owns. Always audited.")] = False,
-    admin_override_query: Annotated[
-        bool,
-        Query(alias="admin_override", description="Same as the body field, for clients whose proxies drop a DELETE body. Either one being true overrides."),
-    ] = False,
 ) -> StatusMessageResponse:
     """Delete a group outside SCIM, as an administrator.
 
@@ -345,8 +341,7 @@ async def delete_group(
     Parameters:
         group_name: The group to delete (path segment).
         admin_username: The authenticated administrator (injected by dependency).
-        admin_override: Break glass for rows another source owns (body). Defaults to False.
-        admin_override_query: The same, as the ``?admin_override=true`` query parameter.
+        admin_override: Break glass for rows another source owns. Body only: a flag in the URL would land in access logs. Defaults to False.
 
     Returns:
         StatusMessageResponse: A confirmation message. The audit event is emitted after the commit;
@@ -356,7 +351,7 @@ async def delete_group(
         HTTPException: 404 if the group does not exist, 409 if the ownership guard refuses the
             delete, 500 on any other failure.
     """
-    override = admin_override is True or admin_override_query is True
+    override = admin_override is True
     try:
         try:
             removed, grants = store.delete_directory_group(group_name, written_by=MANUAL, admin_override=override, actor=admin_username)
@@ -367,22 +362,19 @@ async def delete_group(
             if has_error_code(e, RESOURCE_DOES_NOT_EXIST):
                 raise HTTPException(status_code=404, detail=f"Group {group_name} not found")
             raise
-        # The delete is committed: a failing audit sink must not turn it into a 500.
-        try:
-            emit_audit_event(
-                "group.delete",
-                actor=admin_username,
-                resource_type="group",
-                resource_id=group_name,
-                detail={
-                    "source": MANUAL,
-                    "admin_override": override,
-                    "members_removed": [username for username, _ in removed],
-                    "grants_removed": grants,
-                },
-            )
-        except Exception:
-            logger.error("Group %s was deleted but its group.delete audit event could not be emitted", group_name, exc_info=True)
+        # The delete is committed: a failing audit sink must not turn it into a 500 (the record goes to the app log).
+        emit_audit_event_after_commit(
+            "group.delete",
+            actor=admin_username,
+            resource_type="group",
+            resource_id=group_name,
+            detail={
+                "source": MANUAL,
+                "admin_override": override,
+                "members_removed": [username for username, _ in removed],
+                "grants_removed": grants,
+            },
+        )
         return StatusMessageResponse(message=f"Group {group_name} has been successfully deleted")
     except HTTPException:
         raise

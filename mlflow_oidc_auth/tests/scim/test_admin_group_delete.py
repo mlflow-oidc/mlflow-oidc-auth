@@ -150,16 +150,15 @@ def test_report_mode_deletes_a_scim_owned_membership_and_records_it(client, admi
     assert [e for e in audit_events if e["event"] == "group.delete"]
 
 
-def test_admin_override_as_query_parameter(client, admin, bound_store, enforce):
+def test_admin_override_in_the_query_is_ignored(client, admin, bound_store, enforce):
     _seed(bound_store)
     bound_store.create_user("carol@example.com", "Carol")
     bound_store.add_user_to_group("carol@example.com", "eng", written_by="scim")
 
-    assert client.delete(f"{GROUPS}/eng?admin_override=false", headers=admin).status_code == 409
     response = client.delete(f"{GROUPS}/eng?admin_override=true", headers=admin)
 
-    assert response.status_code == 200
-    assert bound_store.get_group_detail("eng") is None
+    assert response.status_code == 409
+    assert bound_store.get_group_detail("eng") is not None
 
 
 def test_other_invalid_parameter_errors_are_not_a_conflict(client, admin, bound_store, monkeypatch):
@@ -174,29 +173,61 @@ def test_other_invalid_parameter_errors_are_not_a_conflict(client, admin, bound_
     assert client.delete(f"{GROUPS}/eng", headers=admin).status_code == 500
 
 
-def test_a_failing_audit_emitter_does_not_turn_a_committed_delete_into_a_500(client, admin, bound_store, monkeypatch):
+def _broken(*args, **kwargs):
+    raise RuntimeError("audit sink down")
+
+
+def test_a_failing_audit_emitter_does_not_turn_a_committed_delete_into_a_500(client, admin, bound_store, monkeypatch, caplog):
     _seed(bound_store)
+    monkeypatch.setattr("mlflow_oidc_auth.audit.emit_audit_event", _broken)
 
-    def broken(*args, **kwargs):
-        raise RuntimeError("audit sink down")
-
-    monkeypatch.setattr("mlflow_oidc_auth.routers.group_permissions.emit_audit_event", broken)
-
-    response = client.delete(f"{GROUPS}/eng", headers=admin)
+    with caplog.at_level("ERROR"):
+        response = client.delete(f"{GROUPS}/eng", headers=admin)
 
     assert response.status_code == 200
     assert bound_store.get_group_detail("eng") is None
+    record = next(r for r in caplog.records if "could not be emitted" in r.getMessage())
+    assert '"event": "group.delete"' in record.getMessage()
+    assert '"resource_id": "eng"' in record.getMessage()
+    assert ALICE in record.getMessage()
 
 
-def test_delete_user_accepts_admin_override_as_query_parameter(client, admin, scim, bound_store, enforce):
+def test_scim_group_delete_survives_a_failing_audit_emitter_the_same_way(client, scim, bound_store, monkeypatch, caplog):
+    bound_store.populate_groups(["scimg"], written_by="scim")
+    monkeypatch.setattr("mlflow_oidc_auth.audit.emit_audit_event", _broken)
+
+    with caplog.at_level("ERROR"):
+        response = client.delete("/scim/v2/Groups/scimg", headers=scim)
+
+    assert response.status_code == 204
+    assert bound_store.get_group_detail("scimg") is None
+    assert any('"event": "group.delete"' in r.getMessage() for r in caplog.records)
+
+
+def test_delete_user_ignores_admin_override_in_the_query(client, admin, scim, bound_store, enforce):
     assert client.post("/scim/v2/Users", headers=scim, json=user_body("scimuser@example.com")).status_code == 201
 
-    refused = client.request("DELETE", "/api/2.0/mlflow/users", headers=admin, json={"username": "scimuser@example.com"})
-    assert refused.status_code == 409
     response = client.request("DELETE", "/api/2.0/mlflow/users?admin_override=true", headers=admin, json={"username": "scimuser@example.com"})
 
-    assert response.status_code == 200
-    assert not bound_store.get_user_detail("scimuser@example.com")
+    assert response.status_code == 409
+    assert bound_store.get_user_detail("scimuser@example.com")
+
+
+def test_workspace_group_regex_store_listing_names_groups_and_falls_back_for_orphans(bound_store):
+    from sqlalchemy import text
+
+    from mlflow_oidc_auth.db.models.workspace import SqlWorkspaceGroupRegexPermission
+
+    bound_store.populate_groups(["ws-team"], written_by="manual")
+    bound_store.create_workspace_group_regex_permission("ws-team", "^a.*", 1, "READ")
+    with bound_store.ManagedSessionMaker(read_only=False) as session:
+        session.execute(text("PRAGMA foreign_keys=OFF"))
+        session.add(SqlWorkspaceGroupRegexPermission(regex="^b.*", priority=2, group_id=9999, permission="READ"))
+        session.flush()
+
+    names = {p.regex: p.group_name for p in bound_store.list_all_workspace_group_regex_permissions()}
+
+    assert names == {"^a.*": "ws-team", "^b.*": "9999"}
 
 
 def test_workspace_group_regex_listing_reports_group_names(bound_store, admin):

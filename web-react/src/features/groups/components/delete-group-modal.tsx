@@ -11,6 +11,8 @@ interface DeleteGroupModalProps {
   onClose: () => void;
   onDeleted: () => void;
   groupName: string;
+  /** The group carries a directory (SCIM) external id, so a sync owns it. */
+  directoryManaged?: boolean;
 }
 
 /**
@@ -23,6 +25,7 @@ export const DeleteGroupModal: React.FC<DeleteGroupModalProps> = ({
   onClose,
   onDeleted,
   groupName,
+  directoryManaged = false,
 }) => {
   const [adminOverride, setAdminOverride] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -54,6 +57,7 @@ export const DeleteGroupModal: React.FC<DeleteGroupModalProps> = ({
           it. This cannot be undone.
         </p>
         <div className="mb-4 p-3 rounded border border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-300 text-sm space-y-3">
+          {directoryManaged && <p className="font-semibold">Managed by SCIM</p>}
           <p>
             A group or membership a directory (SCIM) manages is refused unless
             you override the ownership guard.
