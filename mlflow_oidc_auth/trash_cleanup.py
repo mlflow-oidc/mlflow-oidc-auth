@@ -15,7 +15,7 @@ import posixpath
 import re
 import urllib.parse
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Callable, Dict, List, Optional, Set
 
@@ -77,7 +77,8 @@ class TrashPorts:
     resolve_artifact_repository: Callable[[str], Any]
     search_deleted_run_ids: Callable[[Any, Optional[List[str]]], List[str]]
     emit: Callable[..., None]
-    definitively_missing: Callable[..., Any] = experiments_definitively_missing
+    # default_factory, not a bare function default: a function stored on the class reads as a method there.
+    definitively_missing: Callable[..., Any] = field(default_factory=lambda: experiments_definitively_missing)
     audit_id_sample: int = AUDIT_ID_SAMPLE
 
 
