@@ -263,7 +263,9 @@ def filter_manageable_prompts(username: str, prompts: List) -> List:
     return [prompt for prompt in prompts if permissions[prompt.name].permission.can_manage]
 
 
-def resolve_named_rows(username: str, resource_type: str, items: List, name_of: Callable[[Any], str]) -> List[Tuple[Any, str, PermissionResult]]:
+def resolve_named_rows(
+    username: str, resource_type: str, items: List, name_of: Callable[[Any], str], *, strict: bool = False
+) -> List[Tuple[Any, str, PermissionResult]]:
     """The listed items of a name-keyed resource with ``username``'s gated permission, one bulk context.
 
     The workspace fallback applies in the workspace the request names, as the single-resource
@@ -272,12 +274,15 @@ def resolve_named_rows(username: str, resource_type: str, items: List, name_of: 
     A row whose resolution fails is skipped too (fail closed: it is neither manageable nor listed),
     and one log per request counts the failed rows by exception type, never by name (for a gateway
     secret the name is the secret's name): at debug when all of them are not-found, else a warning.
+    With ``strict`` only a not-found row is skipped and any other error propagates, so a listing view
+    answers with a server error rather than a silently shorter list.
 
     Parameters:
         username: The user whose permission is resolved.
         resource_type: A ``grant_context`` resource type.
         items: The listed resources.
         name_of: The name of one item ("" to skip it).
+        strict: Re-raise any error that is not a not-found (listing views); else skip the row (filters).
 
     Returns:
         ``(item, name, result)`` for each row that resolved.
@@ -294,6 +299,8 @@ def resolve_named_rows(username: str, resource_type: str, items: List, name_of: 
         try:
             rows.append((item, name, gate_header_less(ctx, resolve(ctx, resource_type, name, record_fallback=not ctx.names_no_workspace))))
         except Exception as error:
+            if strict and not is_not_found(error):
+                raise
             failed_rows += 1
             failures.add(type(error).__name__)
             all_not_found = all_not_found and is_not_found(error)

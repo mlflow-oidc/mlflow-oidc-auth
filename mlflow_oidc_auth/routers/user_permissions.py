@@ -556,10 +556,10 @@ def _gateway_routes(
         if other_user:
             # Drop what the caller cannot manage first, so only the survivors resolve the target user.
             resources = manageable(a.current_username, resources)
-        # One bulk context resolves every row; a row that fails is left out, not a 500. A header-less
+        # One bulk context resolves every row; a missing row is left out and any other error surfaces, as on main. A header-less
         # request's fallback rows are held to the served workspace and skip the fallback counters.
         results: list[NamedPermissionSummary] = []
-        for _, resource_name, perm_result in resolve_named_rows(a.username, resource_type, resources, name_of):
+        for _, resource_name, perm_result in resolve_named_rows(a.username, resource_type, resources, name_of, strict=True):
             if a.is_admin or other_user or perm_result.permission.name != NO_PERMISSIONS.name:
                 results.append(NamedPermissionSummary(name=resource_name, permission=perm_result.permission.name, kind=perm_result.kind))
         return results

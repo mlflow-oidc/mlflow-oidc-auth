@@ -177,6 +177,8 @@ The `kind` of a row in these lists can differ from the single check's:
 | The served permission is strictly lower than the global default | `workspace` (the capped permission) |
 | The caller cannot read the served workspace | `workspace-deny` (`NO_PERMISSIONS`) |
 
+MLflow's own search and list endpoints (the Flask hooks) are unchanged by this change; only the plugin's permission-management lists are gated and capped.
+
 **Behaviour change for API clients.** A client that calls the permission-management lists (experiments, registered models, prompts, gateway endpoints, secrets and model definitions) without `X-MLFLOW-WORKSPACE` can lose rows. They are rows of the served workspace that the header-less single check, the follow-up action, already refused or allowed only at a lower permission. Clients that send the header are unaffected. The web UI adds `X-MLFLOW-WORKSPACE` to every API call it makes, these list calls included, once a workspace is selected (the selection is restored from the browser's storage); before one is selected it sends no header, and these lists then show only a user's explicit grants plus what the served workspace's permission and the global default allow, as described above.
 
 Registry membership (MCP server search, MCP server and skill creation) and skill permissions intentionally keep using the workspace MLflow serves the request from, while resource decisions do not: they decide whether a caller may use the registry the request will actually touch, and applying no workspace there would open it to any caller. A header-less caller can therefore see something it cannot use; that is expected.

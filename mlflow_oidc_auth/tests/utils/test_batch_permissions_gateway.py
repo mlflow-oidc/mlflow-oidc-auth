@@ -281,3 +281,24 @@ class TestFailuresAreLoggedOncePerRequest:
             filter_manageable_gateway_endpoints("alice", [{"name": "a"}, {"name": "bad"}, {"name": "b"}])
         message = next(r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
         assert "1 item(s)" in message and "RuntimeError" in message
+
+
+class TestStrictRows:
+    def test_strict_reraises_a_store_error_but_skips_a_missing_row(self, monkeypatch):
+        from mlflow.exceptions import MlflowException
+        from mlflow.protos.databricks_pb2 import RESOURCE_DOES_NOT_EXIST
+
+        def decide(ctx, resource_type, name, **kwargs):
+            if name == "gone":
+                raise MlflowException("gone", RESOURCE_DOES_NOT_EXIST)
+            if name == "bad":
+                raise RuntimeError("store error")
+            return PermissionResult(MANAGE, "user")
+
+        monkeypatch.setattr(batch_permissions, "resolve", decide)
+        rows = batch_permissions.resolve_named_rows("alice", "gateway_endpoint", [{"name": "a"}, {"name": "gone"}], lambda e: e["name"], strict=True)
+        assert [name for _, name, _ in rows] == ["a"]
+        with pytest.raises(RuntimeError):
+            batch_permissions.resolve_named_rows("alice", "gateway_endpoint", [{"name": "bad"}], lambda e: e["name"], strict=True)
+        # The default mode fails closed per row.
+        assert batch_permissions.resolve_named_rows("alice", "gateway_endpoint", [{"name": "bad"}], lambda e: e["name"]) == []

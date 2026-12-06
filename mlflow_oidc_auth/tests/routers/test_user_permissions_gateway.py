@@ -626,19 +626,32 @@ def test_list_other_user_resolves_the_target_only_for_manageable_resources(authe
     assert resolve.call_count == len(items) + 1
 
 
-def test_a_row_that_fails_to_resolve_is_left_out_not_a_500(admin_client):
-    """The per-user list fails closed per row, like the manageable filters."""
+class TestListingViewsRaiseOnStoreErrors:
+    """As on main: a listing view answers with a server error for a store failure; a missing row is only skipped."""
 
-    def decide(ctx, resource_type, name, **kwargs):
-        if name == "bad":
-            raise RuntimeError("store error")
-        return _make_perm_result("MANAGE", "user")
+    @staticmethod
+    def _get(client, error_for):
+        def decide(ctx, resource_type, name, **kwargs):
+            if name in error_for:
+                raise error_for[name]
+            return _make_perm_result("MANAGE", "user")
 
-    endpoints = [{"name": "ep-1"}, {"name": "bad"}, {"name": "ep-2"}]
-    with (
-        patch(f"{_UP}.fetch_all_gateway_endpoints", return_value=endpoints),
-        patch("mlflow_oidc_auth.utils.batch_permissions.resolve", side_effect=decide),
-    ):
-        resp = admin_client.get(f"{USER_BASE}/user@example.com/gateways/endpoints")
-    assert resp.status_code == 200
-    assert [row["name"] for row in resp.json()] == ["ep-1", "ep-2"]
+        endpoints = [{"name": "ep-1"}, {"name": "bad"}, {"name": "ep-2"}]
+        with (
+            patch(f"{_UP}.fetch_all_gateway_endpoints", return_value=endpoints),
+            patch("mlflow_oidc_auth.utils.batch_permissions.resolve", side_effect=decide),
+        ):
+            return client.get(f"{USER_BASE}/user@example.com/gateways/endpoints")
+
+    def test_a_store_error_surfaces(self, admin_client):
+        from mlflow.exceptions import MlflowException
+
+        resp = self._get(admin_client, {"bad": MlflowException("database is down")})
+        assert resp.status_code >= 500
+
+    def test_a_missing_row_is_skipped(self, admin_client):
+        from mlflow.exceptions import MlflowException
+
+        resp = self._get(admin_client, {"bad": MlflowException("gone", RESOURCE_DOES_NOT_EXIST)})
+        assert resp.status_code == 200
+        assert [row["name"] for row in resp.json()] == ["ep-1", "ep-2"]
