@@ -156,7 +156,32 @@ Workspace permissions serve a dual role:
 3. If no workspace permission → NO_PERMISSIONS (denied)
 ```
 
-When workspaces are enabled, `DEFAULT_MLFLOW_PERMISSION` is **not** used as a resource fallback. The workspace permission takes that role, ensuring workspace boundaries are enforced.
+When workspaces are enabled and the request names a workspace, `DEFAULT_MLFLOW_PERMISSION` is **not** used as a resource fallback. The workspace permission takes that role, ensuring workspace boundaries are enforced. A request that names no workspace has no workspace to fall back to, so there the global `DEFAULT_MLFLOW_PERMISSION` applies (see below).
+
+The workspace the fallback applies in is the one the request names with the `X-MLFLOW-WORKSPACE` header (or `MLFLOW_WORKSPACE`, when MLflow serves the request from it). A request without the header gets **no workspace fallback for single-resource checks or for MLflow's own lists**; MLflow serving it from its provider's default workspace does not change that. The permission-management lists (experiments, registered models, prompts and gateway resources that a user can manage) of such a request are instead gated and capped by the served workspace, as described below.
+
+**Behaviour change.** The permission-management lists (`GET /api/2.0/mlflow/permissions/experiments`, the registered model and prompt lists, and the per-user lists) used to apply the fallback in the workspace MLflow served a header-less request from, normally `default`. They no longer do. For such a request:
+
+- A resource that only the global default would allow is held to what MLflow's own header-less search of the served workspace allows: **hidden unless the caller can read that workspace**, and otherwise capped at the caller's permission on it (the lower of that and `DEFAULT_MLFLOW_PERMISSION`). So a list is never wider than before, and narrower whenever the global default is below the caller's workspace permission or the caller cannot read the served workspace. A resource the caller holds an explicit grant on (user, group or pattern) stays listed whatever the caller's workspace permission is, as resource grants are decided before the workspace fallback and the single check allows them. Gateway lists follow the same rules. With a raised default these lists are intentionally **narrower** than the single check, which a direct action may allow. For rows of the served workspace a list shows no more than the header-less single check allows.
+- With `READ` on the served workspace, the lower of `DEFAULT_MLFLOW_PERMISSION` and the caller's permission there applies. A caller with `MANAGE` on `default`, no grant on a resource and `DEFAULT_MLFLOW_PERMISSION=NO_PERMISSIONS` no longer sees it as manageable, which is what the single action already decided. With a raised default (`READ` or `MANAGE`) a list never shows more than before: a caller with only `READ` on the served workspace sees `READ`, whatever the default.
+- An experiment whose entity is in another workspace is, as before, gated on `READ` of its own workspace and judged there: by its grants (that workspace's patterns), then the caller's permission on that workspace. The header-less single check cannot reach such an experiment (MLflow serves the `default` workspace); its follow-up action succeeds when sent with that workspace's `X-MLFLOW-WORKSPACE` header.
+
+For example, with `DEFAULT_MLFLOW_PERMISSION=MANAGE` and `READ` on the served workspace, a header-less list shows an ungranted resource capped at `READ` (not manageable), while a direct action is allowed; send `X-MLFLOW-WORKSPACE` to see it as manageable.
+
+The `kind` of a row in these lists can differ from the single check's:
+
+| Situation (header-less, workspaces on) | `kind` |
+|---|---|
+| Explicit grant (user, group, pattern) | the grant's own kind, as the single check |
+| Only the global default decided, and it is not above the served permission | `fallback` |
+| The served permission is strictly lower than the global default | `workspace` (the capped permission) |
+| The caller cannot read the served workspace | `workspace-deny` (`NO_PERMISSIONS`) |
+
+MLflow's own search and list endpoints (the Flask hooks) are unchanged by this change; only the plugin's permission-management lists are gated and capped.
+
+**Behaviour change for API clients.** A client that calls the permission-management lists (experiments, registered models, prompts, gateway endpoints, secrets and model definitions) without `X-MLFLOW-WORKSPACE` can lose rows. They are rows of the served workspace that the header-less single check, the follow-up action, already refused or allowed only at a lower permission. Clients that send the header are unaffected. The web UI adds `X-MLFLOW-WORKSPACE` to every API call it makes, these list calls included, once a workspace is selected (the selection is restored from the browser's storage); before one is selected it sends no header, and these lists then show only a user's explicit grants plus what the served workspace's permission and the global default allow, as described above.
+
+Registry membership (MCP server search, MCP server and skill creation) and skill permissions intentionally keep using the workspace MLflow serves the request from, while resource decisions do not: they decide whether a caller may use the registry the request will actually touch, and applying no workspace there would open it to any caller. A header-less caller can therefore see something it cannot use; that is expected.
 
 ### Example: Workspace Fallback
 

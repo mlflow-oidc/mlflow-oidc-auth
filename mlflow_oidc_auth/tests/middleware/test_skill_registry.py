@@ -342,6 +342,15 @@ class TestCreate:
         assert response.json()["created_by"] == ALICE
         assert _grants(store) == [(ALICE, "@acme/reviewer", "team-a", "MANAGE")]
 
+    def test_a_header_less_creation_is_judged_on_the_served_workspace(self, api, store, monkeypatch):
+        """The intentional exception to "no workspace fallback": a creation lands in the served workspace."""
+        monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", "MANAGE")  # a permissive default opens nothing
+        assert api.bob.post(API, json={"name": "reviewer"}).status_code == 403
+
+        store.create_workspace_permission("default", BOB, "MANAGE")
+        _clear_cache()
+        assert api.bob.post(API, json={"name": "reviewer"}).status_code == 200
+
     @pytest.mark.parametrize("permission", ["READ", "USE", "EDIT"])
     def test_less_than_manage_on_the_workspace_cannot_create(self, api, store, members, permission):
         store.update_workspace_permission("team-a", BOB, permission)

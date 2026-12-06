@@ -752,7 +752,7 @@ For workspace-specific permission behavior, see [Workspaces](workspaces).
 
 Key points:
 - Workspace permissions serve a dual role: workspace access control **and** resource-level fallback
-- When workspaces are enabled, `DEFAULT_MLFLOW_PERMISSION` is not used as a resource fallback — workspace permissions take that role
+- When workspaces are enabled, `DEFAULT_MLFLOW_PERMISSION` is not used as a resource fallback for a request that names a workspace — workspace permissions take that role. A request that names none (no `X-MLFLOW-WORKSPACE` header) keeps the global default in single checks; the permission-management lists of such a request are held to the served workspace (hidden without `READ` there, else capped at the caller's permission on it), so they can be narrower than the single check. This covers the experiment, registered model, prompt, gateway endpoint, gateway secret and gateway model definition lists; clients that send `X-MLFLOW-WORKSPACE` are unaffected. The registry membership checks and skill permissions are exceptions, see [Workspace Fallback](workspaces#workspace-permissions-as-resource-fallback).
 - With `MLFLOW_ENABLE_WORKSPACES=true` and `OIDC_WORKSPACE_DEFAULT_PERMISSION=EDIT`, users can update existing experiments/models through workspace fallback but cannot create new experiments/models (creation requires workspace `MANAGE`, unless `OIDC_WORKSPACE_CREATION_PERMISSION=EDIT`)
 - All workspace-isolated resources (experiments, models, webhooks, trash) are automatically scoped to the active workspace
 - Grants on a registered model, prompt or gateway resource belong to that resource's workspace, as MLflow keeps those names unique per workspace ([details](workspaces#grants-on-models-prompts-and-gateway-resources))
@@ -967,7 +967,7 @@ Upgrading from an earlier version affects you only if **all** of the following h
 - workspaces are disabled (`MLFLOW_ENABLE_WORKSPACES=false`), **and**
 - some users reach resources through the fallback rather than through a grant
 
-With workspaces enabled the global default is not used as a resource fallback at all — workspace permissions take that role — so workspace deployments are unaffected.
+With workspaces enabled the global default is not used as a resource fallback for requests that name a workspace — workspace permissions take that role — so such requests are unaffected. A request that names none still gets the global default in single checks; its permission-management lists are narrower (served-workspace gate and cap), see [Workspace Fallback](workspaces#workspace-permissions-as-resource-fallback).
 
 ### Keeping the previous behaviour
 
@@ -988,7 +988,7 @@ WARNING DEFAULT_MLFLOW_PERMISSION granted MANAGE on experiment=12 to alice
         because no explicit permission exists (1 such grants for experiment so far)
 ```
 
-Warnings are throttled (occurrences 1, 10, 100, 1000, …), so treat them as a signal to investigate, not a count. Enable `DEBUG` logging to see every occurrence with its resource and user.
+Warnings are throttled (occurrences 1, 10, 100, 1000, …), so treat them as a signal to investigate, not a count. Enable `DEBUG` logging to see every occurrence with its resource and user. With workspaces enabled, permission-management list requests that name no workspace (the lists of what a user can manage) do not count toward these counters or warnings, since they resolve many resources the caller did not name; single checks do.
 
 **2. Create the grants those users actually need.** For each resource that showed up, grant explicitly — to a user, a group, or a name-regex rule. Group and regex grants scale better than per-user ones:
 
