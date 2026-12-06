@@ -1,10 +1,11 @@
-from typing import Optional
+from typing import Optional, Tuple
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBasic, HTTPBasicCredentials, HTTPBearer
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE, UNAUTHENTICATED
 
+from mlflow_oidc_auth.entities.auth_context import AUTH_METHOD_BASIC, AUTH_METHOD_BEARER, AUTH_METHOD_WORKLOAD
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.store import store
 
@@ -67,19 +68,26 @@ async def get_username_from_session(request: Request) -> Optional[str]:
     return None
 
 
-def _identity_from_middleware(request: Optional[Request]) -> Optional[str]:
-    """The username ``AuthMiddleware`` already authenticated for this request, if it ran.
+def _identity_from_middleware(request: Optional[Request], methods: Tuple[str, ...]) -> Optional[str]:
+    """The username ``AuthMiddleware`` already authenticated for this request, if it ran and used one of ``methods``.
 
     Parameters:
         request: The request, or None when the caller has none.
+        methods: The credential kinds (``AUTH_METHOD_*``) the caller stands for. An identity the
+            middleware established with another credential is not returned: a request that
+            authenticated with a bearer token has no basic-auth username, and the reverse.
 
     Returns:
         ``request.state.username`` (set only by the middleware, after it verified a credential and
-        checked the account is active), or None.
+        checked the account is active) when ``request.state.auth_method`` is one of ``methods``,
+        otherwise None.
     """
     state = getattr(request, "state", None)
     username = getattr(state, "username", None)
-    return username if isinstance(username, str) and username else None
+    method = getattr(state, "auth_method", None)
+    if not (isinstance(username, str) and username):
+        return None
+    return username if isinstance(method, str) and method in methods else None
 
 
 async def get_username_from_basic_auth(
@@ -88,6 +96,9 @@ async def get_username_from_basic_auth(
 ) -> Optional[str]:
     """
     The username ``AuthMiddleware`` authenticated from basic auth for this request, if any.
+
+    Only a request the middleware authenticated with basic auth yields a username here; one it
+    authenticated with a bearer token or a session yields None.
 
     This helper never authenticates anything itself. A typed username is not an identity, and an
     endpoint on a prefix the middleware does not protect must not become a second authentication
@@ -102,9 +113,9 @@ async def get_username_from_basic_auth(
     Returns:
     --------
     Optional[str]
-        The middleware's verified username, or None.
+        The middleware's verified username when it authenticated this request with basic auth, or None.
     """
-    return _identity_from_middleware(request)
+    return _identity_from_middleware(request, (AUTH_METHOD_BASIC,))
 
 
 async def get_username_from_bearer_token(
@@ -113,6 +124,10 @@ async def get_username_from_bearer_token(
 ) -> Optional[str]:
     """
     The username ``AuthMiddleware`` authenticated from a bearer token for this request, if any.
+
+    Only a request the middleware authenticated with a bearer token (an identity provider's or a
+    workload issuer's) yields a username here; one it authenticated with basic auth or a session
+    yields None.
 
     Like :func:`get_username_from_basic_auth`, this never validates a token itself: a bearer header
     on a prefix the middleware does not protect does not authenticate the request.
@@ -125,9 +140,9 @@ async def get_username_from_bearer_token(
     Returns:
     --------
     Optional[str]
-        The middleware's verified username, or None.
+        The middleware's verified username when it authenticated this request with a bearer token, or None.
     """
-    return _identity_from_middleware(request)
+    return _identity_from_middleware(request, (AUTH_METHOD_BEARER, AUTH_METHOD_WORKLOAD))
 
 
 async def get_authenticated_username(

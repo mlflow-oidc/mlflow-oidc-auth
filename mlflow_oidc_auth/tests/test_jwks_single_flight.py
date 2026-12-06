@@ -892,7 +892,7 @@ class TestRotationByUnknownKidAndColdCache:
         assert calls == [False, True, False]
 
     @pytest.mark.asyncio
-    async def test_inside_the_window_a_forged_token_is_503_whatever_its_kid_and_401_once_a_fresh_set_rejects_it(self):
+    async def test_inside_the_window_an_unknown_kid_is_503_and_a_known_kid_without_time_claims_is_401(self):
         from joserfc.errors import BadSignatureError
 
         idp = FakeIdP()
@@ -905,7 +905,7 @@ class TestRotationByUnknownKidAndColdCache:
             for _ in range(4):
                 with pytest.raises(auth.JwksUnavailable):  # unknown kid: held keys predate the request
                     await auth.validate_token_async("forged-kid")
-                with pytest.raises(auth.JwksUnavailable):  # known kid, wrong signature: same rule, same answer
+                with pytest.raises(BadSignatureError):  # known kid, wrong signature, no iat/nbf to suggest a rotation: a verdict
                     await auth.validate_token_async("forged-sig")
             assert idp.calls == fetched, "the window still bounds refresh fetches to one per key per 5 seconds"
             auth._jwks_history[(("provider"), key)]["refresh_start"] -= int((auth._JWKS_REFRESH_COOLDOWN_SECONDS + 1) * 1e9)
@@ -1313,11 +1313,12 @@ class TestInsideTheWindowOnlyATokenThatMayPredateARotationIs503:
         assert auth._may_predate_rotation(self._token(iat=1100), BadSignatureError("bad"), 1000.0)
         assert auth._may_predate_rotation(self._token(iat=900, nbf=1100), BadSignatureError("bad"), 1000.0)
 
-    def test_no_time_claim_or_unreadable_token_or_unknown_fetch_time_keeps_503(self):
+    def test_no_time_claim_or_unreadable_token_is_401_but_unknown_fetch_time_keeps_503(self):
         from joserfc.errors import BadSignatureError
 
-        assert auth._may_predate_rotation(self._token(sub="x"), BadSignatureError("bad"), 1000.0)
-        assert auth._may_predate_rotation("not-a-jwt", BadSignatureError("bad"), 1000.0)
+        assert not auth._may_predate_rotation(self._token(sub="x"), BadSignatureError("bad"), 1000.0)
+        assert not auth._may_predate_rotation("not-a-jwt", BadSignatureError("bad"), 1000.0)
+        assert auth._may_predate_rotation(self._token(sub="x"), auth.UnknownKeyId("x"), 1000.0)
         assert auth._may_predate_rotation(self._token(iat=1), BadSignatureError("bad"), None)
 
     def test_the_fetch_time_is_recorded_for_the_decision(self, cache):

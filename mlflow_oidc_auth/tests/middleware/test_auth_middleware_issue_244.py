@@ -1201,25 +1201,55 @@ class TestBadSignatureIsLoggedOncePerWindowPerIssuer:
         assert levels == [logging.ERROR] + [logging.DEBUG] * 4 + [logging.ERROR]
 
 
-class TestBindingUsesItsOwnLocks:
-    def test_a_hung_group_detection_stripe_does_not_block_the_binding_step(self):
-        from mlflow_oidc_auth.middleware.auth_middleware import _external_binding_denial
+class TestBindingSharesTheProvisioningStripe:
+    """One lock family serializes every binder; the lock-free pass never waits on it."""
 
-        username = "svc@x"
+    @staticmethod
+    def _setup(username):
         repo = MagicMock()
         rows = []
         repo.list_identities_for_username.side_effect = lambda n: list(rows)
         repo.link.side_effect = lambda p, s, n, allow_additional_provider=False: rows.append((p, s))
         cache = MagicMock()
         cache.get.return_value = None
-        provider = MagicMock(id="p1")
+        return repo, rows, cache
+
+    def test_the_lock_free_pass_defers_a_first_binding_instead_of_waiting(self):
+        from mlflow_oidc_auth.middleware.auth_middleware import _external_binding_denial
+
+        username = "svc@x"
+        repo, rows, cache = self._setup(username)
         with (
             mw._PROVISION_LOCKS[hash(username) % len(mw._PROVISION_LOCKS)],  # held, as by a plugin that hangs
             patch.object(mw, "store", MagicMock(user_identity_repo=repo)),
             patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
             patch.object(mw, "emit_audit_event"),
         ):
-            assert _external_binding_denial(username, provider, "sub-1", False) == ""
+            with pytest.raises(mw._NeedsSlowPath):
+                _external_binding_denial(username, MagicMock(id="p1"), "sub-1", False, slow=False)
+        assert rows == []
+
+    def test_the_slow_pass_waits_for_a_provisioner_holding_the_stripe(self):
+        import threading
+        import time as _time
+
+        username = "svc@x"
+        repo, rows, cache = self._setup(username)
+        done = []
+        stripe = mw._PROVISION_LOCKS[hash(username) % len(mw._PROVISION_LOCKS)]
+        with (
+            patch.object(mw, "store", MagicMock(user_identity_repo=repo)),
+            patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
+            patch.object(mw, "emit_audit_event"),
+        ):
+            stripe.acquire()
+            t = threading.Thread(target=lambda: done.append(mw._external_binding_denial(username, MagicMock(id="p1"), "sub-1", False, slow=True)))
+            t.start()
+            _time.sleep(0.2)
+            assert not done and rows == []  # waiting behind the stripe
+            stripe.release()
+            t.join(5)
+        assert done == [""] and rows == [("p1", "sub-1")]
 
 
 class TestSchemaFaultsArePermanent:
@@ -1696,6 +1726,21 @@ class TestOnlyARealDecisionIsRemembered:
         assert first == (False, None, mw._UNAVAILABLE_MESSAGE) and not mw._NOT_PROVISIONABLE
         assert (await self._call(middleware, "s1", lambda fn, *a, **k: True))[0] is True
 
+    @pytest.mark.asyncio
+    async def test_an_unfinished_provisioning_is_refused_once_and_not_remembered(self, middleware):
+        mw._NOT_PROVISIONABLE.clear()
+        outcomes = [mw._ProvisioningUndecided(), True]  # a plugin raised once, then it worked
+
+        def behaviour(fn, *a, **k):
+            result = outcomes.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        first = await self._call(middleware, "s1", behaviour)
+        assert first[0] is False and not mw._NOT_PROVISIONABLE
+        assert (await self._call(middleware, "s1", behaviour))[0] is True
+
     def test_bound_to_identity_raises_unavailable_on_an_outage_and_propagates_other_faults(self):
         from sqlalchemy.exc import OperationalError
 
@@ -1762,3 +1807,85 @@ class TestRoutineBusyErrorsAreQuiet:
         with caplog.at_level(logging.DEBUG, logger=mw.logger.name):
             assert mw._is_store_unavailable(OperationalError("s", {}, Exception(text)))
         assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+class TestStoreOutagesAreUnavailableNotDecisions:
+    @staticmethod
+    def _outage():
+        from sqlalchemy.exc import OperationalError
+
+        return OperationalError("s", {}, Exception("database is locked"))
+
+    @pytest.mark.parametrize("call", ["_unbound_person", "_is_service_account"])
+    def test_single_user_probes_raise_unavailable_on_an_outage_and_fail_closed_otherwise(self, call):
+        fn = getattr(mw, call)
+        broken = MagicMock()
+        broken.get_user_profile.side_effect = self._outage()
+        with patch.object(mw, "store", broken):
+            with pytest.raises(auth_module.AuthUnavailable):
+                fn("a@example.com")
+        other = MagicMock()
+        other.get_user_profile.side_effect = RuntimeError("bug")
+        with patch.object(mw, "store", other):
+            assert fn("a@example.com") is False
+
+    def test_adoptable_by_raises_unavailable_on_an_outage_and_fails_closed_otherwise(self):
+        provider = MagicMock(id="p1")
+        with patch.object(mw, "_unbound_person", return_value=True):
+            broken = MagicMock()
+            broken.user_identity_repo.list_identities_for_username.side_effect = self._outage()
+            with patch.object(mw, "store", broken):
+                with pytest.raises(auth_module.AuthUnavailable):
+                    mw._adoptable_by(provider, "a@example.com")
+            other = MagicMock()
+            other.user_identity_repo.list_identities_for_username.side_effect = RuntimeError("bug")
+            with patch.object(mw, "store", other):
+                assert mw._adoptable_by(provider, "a@example.com") is False
+
+    def test_adoptable_by_is_false_while_the_account_is_being_provisioned(self):
+        with patch.object(mw, "_unbound_person", return_value=True), mw._provisioning("a@example.com"):
+            assert mw._adoptable_by(MagicMock(id="p1"), "a@example.com") is False
+
+    def test_resolving_an_identity_raises_unavailable_on_an_outage(self):
+        provider = MagicMock(id="p1", bearer_adopts_unbound_accounts=False)
+        broken = MagicMock()
+        broken.user_identity_repo.get_username_by_identity.side_effect = self._outage()
+        with (
+            patch.object(mw, "store", broken),
+            patch("mlflow_oidc_auth.identity_resolution.resolve_identity", side_effect=self._outage()),
+        ):
+            with pytest.raises(auth_module.AuthUnavailable):
+                mw._resolve_bearer_identity(provider, "s1", {"sub": "s1"}, "a@example.com")
+
+    def test_a_service_account_binding_check_raises_unavailable_on_an_outage(self):
+        provider = MagicMock(id="p1")
+        with patch.object(mw, "_external_binding_denial", side_effect=self._outage()):
+            with pytest.raises(auth_module.AuthUnavailable):
+                mw._service_account_denial("svc@x", True, "p1", mw.AUTH_METHOD_BEARER, (provider, "s1"))
+        with patch.object(mw, "_external_binding_denial", side_effect=RuntimeError("bug")):
+            assert "could not be checked" in mw._service_account_denial("svc@x", True, "p1", mw.AUTH_METHOD_BEARER, (provider, "s1"))
+
+    def test_provisioning_lets_a_store_outage_propagate(self):
+        broken = MagicMock()
+        broken.has_user.side_effect = self._outage()
+        with patch.object(mw, "store", broken), patch.object(mw.config, "OIDC_PROVISION_ON_BEARER_AUTH", True):
+            with pytest.raises(auth_module.AuthUnavailable):
+                AuthMiddleware(MagicMock())._maybe_provision_bearer_user("a@example.com", "tok", {})
+        with patch.object(mw, "store", broken), patch.object(mw.config, "OIDC_PROVISION_ON_BEARER_AUTH", True):
+            with pytest.raises(auth_module.AuthUnavailable):
+                AuthMiddleware(MagicMock())._provision_and_bind(MagicMock(), {}, "a@example.com", "tok", False, False)
+
+    def test_a_plugin_error_is_undecided_not_a_refusal(self):
+        provider = MagicMock(id="p1", audience="a", issuer="i", type="oidc")
+        ok = MagicMock()
+        ok.has_user.return_value = False
+        with (
+            patch.object(mw, "store", ok),
+            patch.object(mw.config, "OIDC_PROVISION_ON_BEARER_AUTH", True),
+            patch.object(mw.config, "OIDC_GROUP_DETECTION_PLUGIN", "x"),
+            patch.object(mw, "call_group_detection_plugin", side_effect=RuntimeError("plugin down")),
+            patch("mlflow_oidc_auth.auth.resolve_token_provider", return_value=provider),
+        ):
+            assert AuthMiddleware(MagicMock())._maybe_provision_bearer_user("a@example.com", "tok", {"sub": "s"}) is False
+            with pytest.raises(mw._ProvisioningUndecided):
+                AuthMiddleware(MagicMock())._provision_and_bind(provider, {"sub": "s"}, "a@example.com", "tok", True)

@@ -405,10 +405,12 @@ class TestUnprotectedPrefixesAreNotAnAuthenticationPath:
     def test_the_identity_the_middleware_established_is_used(self):
         async def run():
             request = MagicMock(spec=Request)
-            request.state = MagicMock(username="established@example.com")
-            basic = await get_username_from_basic_auth(request)
-            bearer = await get_username_from_bearer_token(request)
-            assert basic == bearer == "established@example.com"
+            request.state = MagicMock(username="established@example.com", auth_method="basic")
+            assert await get_username_from_basic_auth(request) == "established@example.com"
+            assert await get_username_from_bearer_token(request) is None
+            request.state = MagicMock(username="established@example.com", auth_method="bearer")
+            assert await get_username_from_bearer_token(request) == "established@example.com"
+            assert await get_username_from_basic_auth(request) is None
 
         asyncio.run(run())
 
@@ -440,3 +442,32 @@ class TestUnprotectedPrefixesAreNotAnAuthenticationPath:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestIdentityIsTiedToItsScheme(unittest.TestCase):
+    """A username the middleware set for one credential is not handed out as another's."""
+
+    @staticmethod
+    def _request(method):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(state=SimpleNamespace(username="alice", auth_method=method))
+
+    def test_basic_helper_only_for_basic(self):
+        import asyncio
+
+        from mlflow_oidc_auth.utils.request_helpers_fastapi import get_username_from_basic_auth
+
+        self.assertEqual(asyncio.run(get_username_from_basic_auth(self._request("basic"))), "alice")
+        for other in ("bearer", "workload", "session", None):
+            self.assertIsNone(asyncio.run(get_username_from_basic_auth(self._request(other))), other)
+
+    def test_bearer_helper_only_for_bearer(self):
+        import asyncio
+
+        from mlflow_oidc_auth.utils.request_helpers_fastapi import get_username_from_bearer_token
+
+        for ok in ("bearer", "workload"):
+            self.assertEqual(asyncio.run(get_username_from_bearer_token(self._request(ok))), "alice", ok)
+        for other in ("basic", "session", None):
+            self.assertIsNone(asyncio.run(get_username_from_bearer_token(self._request(other))), other)

@@ -1233,10 +1233,11 @@ def _may_predate_rotation(token: str, error: BaseException, fetched_wall: Option
     """Whether a token the held keys reject might be valid against keys rotated since they were fetched.
 
     Only consulted when the refresh window refused a fetch. 503 (not judged) when the token's ``kid``
-    is unknown to the held keys, or its ``iat`` / ``nbf`` is later than when they were fetched (so a
-    just-rotated key of the same ``kid`` could have signed it), or it carries no time claim to tell.
-    A known ``kid`` with a time claim from before the fetch (less ``_ROTATION_CLOCK_SKEW_SECONDS`` of clock skew) was signed, if at all, by a key the held
-    set already has: the signature is wrong, a 401. The claims are read unverified, only to choose
+    is unknown to the held keys, or its ``iat`` / ``nbf`` is within ``_ROTATION_CLOCK_SKEW_SECONDS`` of
+    or later than when they were fetched (so a just-rotated key of the same ``kid`` could have signed
+    it), or the fetch time is unknown. A known ``kid`` with a time claim from before the fetch, or with
+    no ``iat`` / ``nbf`` at all, was signed, if at all, by a key the held set already has: the signature
+    is wrong, a 401. The claims are read unverified, only to choose
     between two refusals, so a forged value can at worst turn a 401 into a retryable 503.
 
     Parameters:
@@ -1254,9 +1255,9 @@ def _may_predate_rotation(token: str, error: BaseException, fetched_wall: Option
         claims = json.loads(base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4)))
         times = [claims[name] for name in ("iat", "nbf") if isinstance(claims.get(name), (int, float)) and not isinstance(claims.get(name), bool)]
     except Exception:
-        return True
+        return False
     if not times:
-        return True
+        return False
     return max(times) >= fetched_wall - _ROTATION_CLOCK_SKEW_SECONDS
 
 

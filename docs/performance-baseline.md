@@ -80,8 +80,8 @@ request began still rejects it, or when it provably was not signed by a key rota
 were fetched.** Inside the window the refresh is suppressed and the held keys may predate a rotation, so a
 token they reject is answered with the retryable `503 TEMPORARILY_UNAVAILABLE` and `Retry-After`
 (nothing is granted) only if its `kid` is unknown to them, or its `iat` or `nbf` is within 60 seconds
-(clock skew) of the key fetch or later, or it carries no time claim. A token with a known `kid` and an
-`iat`/`nbf` more than 60 seconds before the fetch is a 401 at once. Once the window allows a refresh, a
+(clock skew) of the key fetch or later. A token with a known `kid` and an `iat`/`nbf` more than 60
+seconds before the fetch, or with no `iat`/`nbf` at all, is a 401 at once. Once the window allows a refresh, a
 key set fetched after the request rejecting the token is the verdict, a 401. Fetches stay bounded at
 one per key per window.
 
@@ -96,9 +96,21 @@ is denied. `AuthMiddleware` is the only place a bearer token is validated, throu
 the middleware established, or the session). The database lookups in the bearer path
 (`_bearer_identity`, `_get_user_auth_facts`, provisioning, the Kubernetes service-account lookup) run
 in a bounded pool of 8 threads (`mlflow-oidc-auth-db`), in a copy of the request's context, off
-the event loop. They never write the request's context variables (`_BEARER_IDENTITY`,
+the event loop. Which pool does what, and what bounds its queue (`0`, the default, is unbounded for each):
+
+| Pool | Threads | Work | Queue bound |
+|---|---|---|---|
+| `mlflow-oidc-basic-lookup` | 2 | the one cheap query behind a basic-auth credential | `BASIC_AUTH_MAX_QUEUED` |
+| basic-auth verifier | 1 | the password hash of a credential whose account and prefix matched | `BASIC_AUTH_MAX_QUEUED` |
+| `mlflow-oidc-auth-db` | up to 8 | bearer and facts lookups: identity binding read, the user's auth facts, service-account checks; the lock-free already-bound steady state | `AUTH_DB_MAX_QUEUED` |
+| `mlflow-oidc-auth-provision` | 2 | first-use provisioning, first-use adoption of an unbound account, the first binding of an external service account | `AUTH_PROVISION_MAX_QUEUED` |
+
+The provisioning pool is the only one that takes the per-username stripe lock (one lock family serializes provisioning and
+its identity link, adoption and external-service-account binding for a username), because a group-detection
+plugin can hold it for a long time; a request waits at most 30 seconds for it and then gets the retryable 503. A hung
+plugin therefore never parks the lock-free lookup threads. They never write the request's context variables (`_BEARER_IDENTITY`,
 `_WORKLOAD_BEARER`): those are set on the loop from what the lookups return. Overflow of the pool's
-queue is unbounded by default; the opt-in `AUTH_DB_MAX_QUEUED` makes its overflow the same retryable 503. First-use provisioning runs on a separate 2-thread pool, with an unbounded queue by default (opt-in bound `AUTH_PROVISION_MAX_QUEUED`), and an account it refuses is remembered for 30 seconds. These lookups add no statement to the budget above.
+queue is unbounded by default; the opt-in `AUTH_DB_MAX_QUEUED` makes its overflow the same retryable 503. First-use provisioning, adoption and external binding run on a separate 2-thread pool, with an unbounded queue by default (opt-in bound `AUTH_PROVISION_MAX_QUEUED`). An account that policy refused, or that another identity owns, is remembered for 30 seconds; a provisioning that did not finish (a plugin raised, a write failed) is refused for that request only and remembered by nothing. These lookups add no statement to the budget above.
 
 A failed access-token credential is made to cost the same time whichever way it fails, but only while
 the timing difference exists. Carried-over legacy secrets (the rows the token migration left behind,
@@ -130,6 +142,11 @@ The verification queue is unbounded by default. `BASIC_AUTH_MAX_QUEUED` (default
 never a 401. There is no per-client limit. The cost of a flood: junk credentials cost one cheap query plus
 a sleep that holds no thread; a guessed username with a matching prefix costs one hash on the single
 verification thread, bounded by `BASIC_AUTH_MAX_QUEUED` if set.
+
+While a prefix-less legacy secret exists for a username, **any** prefix-less password presented for that username costs one legacy
+hash on the verification thread, whether or not it is the right one. A flood naming such an account can therefore occupy the verifier with
+the slowest hashes. Set `BASIC_AUTH_MAX_QUEUED` (for example `512`) so a flood gets the retryable 503 instead of an unbounded queue, and
+migrate those users to access tokens (re-issue or delete the carried-over secrets), which removes the cost.
 
 The limit: the padding brings every failure up to the slowest legacy hash, so a row cheaper than that
 but dearer than the cheap dummy is still equalised only up to the padding.

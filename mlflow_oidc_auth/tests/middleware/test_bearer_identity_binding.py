@@ -1058,3 +1058,68 @@ def auth_middleware_resolution_create():
     from mlflow_oidc_auth.identity_resolution import Resolution
 
     return Resolution.CREATE
+
+
+class TestAdoptionAndProvisioningNeverInterleave:
+    def test_an_adopter_waits_for_the_provisioner_and_cannot_take_its_account(self):
+        import threading
+
+        rows = []
+        rows_lock = threading.Lock()
+        groups = {"a": ["a-group"]}
+
+        class Repo:
+            def list_identities_for_username(self, name):
+                with rows_lock:
+                    return list(rows)
+
+            def link(self, provider_id, subject, name, allow_additional_provider=False):
+                with rows_lock:
+                    rows.append((provider_id, subject))
+
+            def providers_in_email_domain(self, domain, exclude_username=None):
+                return []
+
+        fake_store = MagicMock(user_identity_repo=Repo(), has_user=MagicMock(return_value=True))
+        username = "someone@example.com"
+        created = threading.Event()
+        proceed = threading.Event()
+        result = {}
+
+        def provisioner():
+            # What _provision_and_bind does: stripe, marker, create the user, (groups), then link.
+            with auth_middleware._PROVISION_LOCKS[hash(username) % len(auth_middleware._PROVISION_LOCKS)]:
+                with auth_middleware._provisioning(username):
+                    created.set()
+                    proceed.wait(10)
+                    fake_store.user_identity_repo.link("a", "sub-a", username)
+
+        provider_b = MagicMock(id="b", bearer_adopts_unbound_accounts=True)
+        decision = MagicMock()
+        decision.resolution = auth_middleware_resolution_create()
+        with (
+            patch.object(auth_middleware, "store", fake_store),
+            patch.object(auth_middleware, "_unbound_person", return_value=True),
+            patch.object(auth_middleware, "_is_service_account", return_value=False),
+            patch("mlflow_oidc_auth.identity_resolution.resolve_identity", return_value=decision),
+            patch.object(auth_middleware, "emit_audit_event"),
+            patch("mlflow_oidc_auth.provisioning_policy._squats_a_domain", return_value=None),
+        ):
+            a = threading.Thread(target=provisioner)
+            a.start()
+            assert created.wait(5)
+            # The lock-free pass does not judge it: it defers to the slow path rather than refuse or bind.
+            with pytest.raises(auth_middleware._NeedsSlowPath):
+                auth_middleware._resolve_bearer_identity(provider_b, "sub-b", {"sub": "sub-b"}, username, slow=False)
+            b = threading.Thread(
+                target=lambda: result.update(b=auth_middleware._resolve_bearer_identity(provider_b, "sub-b", {"sub": "sub-b"}, username, slow=True))
+            )
+            b.start()
+            b.join(0.3)
+            assert b.is_alive(), "the adopter must wait behind the provisioner's stripe"
+            proceed.set()
+            a.join(5)
+            b.join(5)
+        assert rows == [("a", "sub-a")], rows
+        assert result["b"] == (None, False)
+        assert groups["a"] == ["a-group"]  # B was refused: it reached nothing of A's

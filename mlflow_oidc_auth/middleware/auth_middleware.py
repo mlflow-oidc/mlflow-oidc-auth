@@ -157,11 +157,25 @@ class _NeedsProvisioning(Exception):
         self.account = account
 
 
-# Striped, so memory is bounded however many usernames appear: first-request provisioning of one account is serialized.
+# Striped, so memory is bounded however many usernames appear. ONE family serializes every writer of an
+# account's creation or identity binding in this process: first-use provisioning (and its link), first-use
+# adoption of an unbound account, and the first binding of an external service account. No two of them
+# interleave for one username, so an identity cannot adopt or bind an account another is creating. Because
+# a hung group-detection plugin holds a stripe, all of them run on ``_PROVISION_POOL`` (a deadline, then
+# 503), never on ``_AUTH_DB_POOL``; the already-bound steady state is read lock-free on ``_AUTH_DB_POOL``.
+# Residual: the lock is per process. Two replicas (or workers) can still race on one unbound account, and
+# no database constraint can express "one binder wins" (several providers may legitimately bind one
+# user), so the earliest real binding is re-read after a bind and a loser unlinks itself
+# (:func:`_external_binding_denial`).
 _PROVISION_LOCKS = [threading.Lock() for _ in range(64)]
-# A separate family for the external-binding step: it must never wait behind group detection (a plugin that
-# hangs would otherwise park auth-facts threads), and the bound steady state takes no lock at all.
-_BINDING_LOCKS = [threading.Lock() for _ in range(64)]
+
+
+class _ProvisioningUndecided(Exception):
+    """Provisioning could not reach a decision (a plugin error, a failed write): refused for this request, remembered by nothing."""
+
+
+class _NeedsSlowPath(Exception):
+    """Raised by the lock-free pass when the decision must write an identity binding (see ``_PROVISION_POOL``)."""
 
 
 # Misconfiguration or a missing schema: waiting does not fix it, so it is a 401 logged at ERROR.
@@ -638,7 +652,7 @@ def _bearer_identity_is_trivial() -> bool:
     return len(config.AUTH_PROVIDERS.providers) <= 1
 
 
-def _bearer_identity(provider, payload, username: str) -> Tuple[Optional[str], bool]:
+def _bearer_identity(provider, payload, username: str, slow: bool = True) -> Tuple[Optional[str], bool]:
     """The local user a bearer token may act as, or None to refuse it.
 
     With a single provider in the registry there is one identity space, and the username the claims
@@ -654,6 +668,12 @@ def _bearer_identity(provider, payload, username: str) -> Tuple[Optional[str], b
         provider: The provider that validated the token, or None if it could not be identified.
         payload: The validated claims.
         username: The username the configured claim fields produce.
+        slow: False on the lock-free pass (``_AUTH_DB_POOL``), which raises :class:`_NeedsSlowPath`
+            instead of writing a binding; True where writing is allowed (``_PROVISION_POOL``).
+
+    Raises:
+        _NeedsSlowPath: ``slow`` is False and the decision is to adopt an unbound account.
+        AuthUnavailable: The user store could not be read.
 
     Returns:
         ``(username, creating)``: the username to authenticate as, or None when the token must be
@@ -676,10 +696,23 @@ def _bearer_identity(provider, payload, username: str) -> Tuple[Optional[str], b
     cached = cache.get(key)
     if cached is not None:
         return cached or None, False
-    resolved, creating = _resolve_bearer_identity(provider, subject, payload, username)
+    resolved, creating = _resolve_bearer_identity(provider, subject, payload, username, slow)
     if not creating:
         cache.set(key, resolved or "")
     return resolved, creating
+
+
+def _raise_if_store_unavailable(error: BaseException) -> None:
+    """Turn a store outage into :class:`AuthUnavailable` (a 503, nothing remembered); any other error is left to the caller's fail-closed handling.
+
+    Parameters:
+        error: The exception being handled.
+
+    Raises:
+        AuthUnavailable: ``error`` (unwrapped) is a store outage.
+    """
+    if _is_store_unavailable(error):
+        raise AuthUnavailable("the user store is unavailable") from error
 
 
 def _unbound_person(username: str) -> bool:
@@ -694,7 +727,8 @@ def _unbound_person(username: str) -> bool:
         if getattr(profile, "is_service_account", False) or getattr(profile, "is_admin", False) or not getattr(profile, "active", True):
             return False
         return not store.user_identity_repo.has_real_binding(username)
-    except Exception:
+    except Exception as e:
+        _raise_if_store_unavailable(e)
         return False
 
 
@@ -705,10 +739,16 @@ def _adoptable_by(provider, username: str) -> bool:
     placeholder, so a person from before identities were recorded is not adoptable; an administrator
     who means it removes the placeholder first (``DELETE /users/{username}/identities``) — and only
     where the email-domain rule lets this provider create the account: never in a domain other
-    providers' accounts own, unless listed in its ``allowed_email_domains``.
+    providers' accounts own, unless listed in its ``allowed_email_domains``. Never while the account
+    is being provisioned (:func:`_is_provisioning`): it has no binding yet, but is about to.
+
+    Raises:
+        AuthUnavailable: The user store could not be read (not a decision).
     """
     from mlflow_oidc_auth.provisioning_policy import _squats_a_domain
 
+    if _is_provisioning(username):
+        return False
     if not _unbound_person(username):
         return False
     try:
@@ -716,18 +756,27 @@ def _adoptable_by(provider, username: str) -> bool:
             return False
         owners = lambda domain: store.user_identity_repo.providers_in_email_domain(domain, exclude_username=username)  # noqa: E731
         return _squats_a_domain(provider, username, owners) is None
-    except Exception:
+    except Exception as e:
+        _raise_if_store_unavailable(e)
         return False
 
 
 def _is_service_account(username: str) -> bool:
+    """Whether ``username`` is a service account.
+
+    Raises:
+        AuthUnavailable: The user store could not be read.
+    """
     try:
         return bool(getattr(store.get_user_profile(username), "is_service_account", False))
-    except Exception:
+    except Exception as e:
+        _raise_if_store_unavailable(e)
         return False
 
 
-def _service_account_denial(username: str, is_service_account: bool, source: Optional[str], method: str, bearer_identity, is_admin: bool = False) -> str:
+def _service_account_denial(
+    username: str, is_service_account: bool, source: Optional[str], method: str, bearer_identity, is_admin: bool = False, slow: bool = True
+) -> str:
     """Why a service account may not use this credential, or ``""`` when it may.
 
     A service account signs in one way only (``users.service_account_source``):
@@ -748,6 +797,11 @@ def _service_account_denial(username: str, is_service_account: bool, source: Opt
         method: The credential (``AUTH_METHOD_*``).
         bearer_identity: :data:`_BEARER_IDENTITY` for this request.
         is_admin: Whether the account is an administrator: one is never bound by a first token.
+        slow: False on the lock-free pass, which raises :class:`_NeedsSlowPath` rather than bind a first subject.
+
+    Raises:
+        _NeedsSlowPath: ``slow`` is False and an external account has no subject bound yet.
+        AuthUnavailable: The user store could not be read.
     """
     if not is_service_account:
         return ""
@@ -783,15 +837,29 @@ def _service_account_denial(username: str, is_service_account: bool, source: Opt
     if not subject:
         return "the token asserts no subject"
     try:
-        return _external_binding_denial(username, provider, subject, is_admin)
+        return _external_binding_denial(username, provider, subject, is_admin, slow)
+    except (_NeedsSlowPath, AuthUnavailable):
+        raise
     except Exception as e:
+        _raise_if_store_unavailable(e)
         # Fail closed: a binding that cannot be read or written is no binding.
         logger.warning("Could not check the binding of service account %s: %s", username, type(e).__name__)
         return "the service account's binding could not be checked"
 
 
-def _external_binding_denial(username: str, provider, subject: str, is_admin: bool) -> str:
-    """The subject check of :func:`_service_account_denial` for an external service account."""
+def _external_binding_denial(username: str, provider, subject: str, is_admin: bool, slow: bool = True) -> str:
+    """The subject check of :func:`_service_account_denial` for an external service account.
+
+    Parameters:
+        username: The service account.
+        provider: The provider that validated the token.
+        subject: The token's subject.
+        is_admin: Whether the account is an administrator.
+        slow: False on the lock-free pass: binding a first subject raises :class:`_NeedsSlowPath`.
+
+    Raises:
+        _NeedsSlowPath: ``slow`` is False and no subject is bound yet.
+    """
     from mlflow_oidc_auth.utils.bearer_identity_cache import bearer_identity_cache
 
     cache = bearer_identity_cache()
@@ -807,10 +875,12 @@ def _external_binding_denial(username: str, provider, subject: str, is_admin: bo
             # An administrator account is bound when created; whoever could mint a token naming
             # it first must not get to choose its subject.
             return "an external administrator service account has no subject bound"
-        # The slow path, once per account: serialized per username (the stripe provisioning uses), so
+        # The slow path, once per account: serialized per username on the stripe provisioning uses, so
         # two first tokens with different subjects cannot both bind. The bound steady state above
         # never gets here and takes no lock.
-        with _BINDING_LOCKS[hash(username) % len(_BINDING_LOCKS)]:
+        if not slow:
+            raise _NeedsSlowPath()
+        with _PROVISION_LOCKS[hash(username) % len(_PROVISION_LOCKS)]:
             current = [
                 s for p, s in store.user_identity_repo.list_identities_for_username(username) if p == provider.id and not (p == "default" and s == username)
             ]
@@ -866,8 +936,25 @@ def _bound_to_identity(provider, payload, username: str) -> bool:
         raise
 
 
-def _resolve_bearer_identity(provider, subject: str, payload, username: str) -> Tuple[Optional[str], bool]:
+def _resolve_bearer_identity(provider, subject: str, payload, username: str, slow: bool = True) -> Tuple[Optional[str], bool]:
     """The uncached decision behind :func:`_bearer_identity`.
+
+    Adopting an unbound account is the one write here. It runs under the per-username stripe every
+    binder shares (:data:`_PROVISION_LOCKS`), re-checks inside it that no identity is bound and
+    nobody is provisioning the account, then links, so of two identities racing for one account
+    exactly one binds it and the other is refused. Across processes the same race is not
+    serialized (see :data:`_PROVISION_LOCKS`).
+
+    Parameters:
+        provider: The provider that validated the token.
+        subject: The token's stripped ``sub`` (possibly empty).
+        payload: The validated claims.
+        username: The username the claims produce.
+        slow: False on the lock-free pass: adopting then raises :class:`_NeedsSlowPath`.
+
+    Raises:
+        _NeedsSlowPath: ``slow`` is False and the decision is to adopt an account.
+        AuthUnavailable: The user store could not be read.
 
     Returns:
         ``(username or None, creating)``. A decision to reach an existing user, and a refusal, are
@@ -892,7 +979,8 @@ def _resolve_bearer_identity(provider, subject: str, payload, username: str) -> 
         def providers_bound_to(name: str) -> list:
             try:
                 return list(store.user_identity_repo.list_providers_for_username(name))
-            except Exception:
+            except Exception as e:
+                _raise_if_store_unavailable(e)
                 # An unknown binding set must not read as "bound to nobody".
                 return ["<unknown>"]
 
@@ -904,13 +992,17 @@ def _resolve_bearer_identity(provider, subject: str, payload, username: str) -> 
                 return username, False
             # (Not over a refusal: an email-bound provider's domain policy still decides.)
             adoptable = decision.resolution is Resolution.CREATE and getattr(provider, "bearer_adopts_unbound_accounts", False)
-            if adoptable and _adoptable_by(provider, username):
+            # An account being provisioned right now is about to be bound by whoever creates it: wait for that
+            # (under the lock below) rather than judge it unadoptable from a moment's state.
+            if adoptable and (_is_provisioning(username) or _adoptable_by(provider, username)):
+                if not slow:
+                    raise _NeedsSlowPath()  # a write (or a wait for one): not on the lock-free pool, and not cached
                 # The provider opted in: bind the account to this identity on first use (for one
                 # its bearer provisioning created before identities were bound), so afterwards
                 # only this identity reaches it. Serialized per username, and checked again inside the
                 # lock: of two identities racing for one unbound account exactly one binds it. An
                 # account already bound never gets here, so the bound steady state takes no lock.
-                with _BINDING_LOCKS[hash(username) % len(_BINDING_LOCKS)]:
+                with _PROVISION_LOCKS[hash(username) % len(_PROVISION_LOCKS)]:
                     if not _adoptable_by(provider, username):
                         logger.warning("Refusing a bearer token from provider '%s': the account was bound to another identity first", provider.id)
                         return None, False  # a genuine decision: cached by the caller
@@ -928,7 +1020,10 @@ def _resolve_bearer_identity(provider, subject: str, payload, username: str) -> 
             providers_bound_to=providers_bound_to,
             providers_in_domain=lambda domain: store.user_identity_repo.providers_in_email_domain(domain),
         )
+    except (_NeedsSlowPath, AuthUnavailable):
+        raise
     except Exception as e:
+        _raise_if_store_unavailable(e)
         logger.warning("Refusing a bearer token from provider '%s': identity could not be resolved (%s)", provider.id, type(e).__name__)
         # Not cached: a transient failure must not refuse the identity for a whole TTL.
         return None, True
@@ -1126,6 +1221,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 try:
                     exists = store.has_user(username)
                 except Exception as e:  # as in _maybe_provision_bearer_user: skip provisioning, still check the binding
+                    _raise_if_store_unavailable(e)
                     logger.warning("Provisioning skipped; has_user check failed for %s: %s", username, type(e).__name__)
                     exists = True
                 # A row that exists for an account being provisioned right now may not have its groups
@@ -1136,10 +1232,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return not creating or _bound_to_identity(provider, payload, username)
         with _PROVISION_LOCKS[hash(username) % len(_PROVISION_LOCKS)]:
             with _provisioning(username):
-                self._maybe_provision_bearer_user(username, token, payload)
-            return not creating or _bound_to_identity(provider, payload, username)
+                decided = self._maybe_provision_bearer_user(username, token, payload)
+            bound = not creating or _bound_to_identity(provider, payload, username)
+            if not bound and decided is False:
+                # Provisioning did not finish (a plugin raised, a write failed): that is not a ruling that
+                # this identity may not have the account, so nothing is remembered about it.
+                raise _ProvisioningUndecided()
+            return bound
 
-    def _maybe_provision_bearer_user(self, username: str, token: str, payload) -> None:
+    def _maybe_provision_bearer_user(self, username: str, token: str, payload) -> bool:
         """Issue #262 (Layer 2): create a permission-DB record on first bearer authentication.
 
         API-first users who never logged in through the browser have no user record, so the
@@ -1155,17 +1256,25 @@ class AuthMiddleware(BaseHTTPMiddleware):
           * a one-time insert guarded by has_user (no per-request re-sync / demotion);
           * failures never grant access — an unprovisioned user is still denied creates by the
             before_request existence gate.
+
+        Returns:
+            False when provisioning could not reach a decision (a group-detection plugin raised, a
+            write failed), True otherwise: the account exists or was created, or policy declined to
+            create it. Only the second is a ruling worth remembering.
+
+        Raises:
+            AuthUnavailable: The user store could not be read or written (a 503, nothing remembered).
         """
         if not config.OIDC_PROVISION_ON_BEARER_AUTH:
-            return
+            return True
         try:
             if store.has_user(username):
-                return
+                return True
         except Exception as e:
             if _is_store_unavailable(e):
                 raise AuthUnavailable("the user store is unavailable") from e  # not a decision: 503, nothing remembered
             logger.warning("Provisioning skipped; has_user check failed for %s: %s", username, type(e).__name__)
-            return
+            return False
 
         # Hardening: never provision from a token that is not scoped by both aud and iss.
         #
@@ -1180,7 +1289,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             provider = resolve_token_provider(token)
         except Exception as e:
             logger.warning("Provisioning skipped; could not identify the provider for %s: %s", username, type(e).__name__)
-            return
+            return False
 
         if not (provider.audience and provider.issuer):
             logger.warning(
@@ -1189,14 +1298,14 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 "no audience" if not provider.audience else "no issuer",
                 username,
             )
-            return
+            return True
 
         # A Kubernetes service account never reaches here: _authenticate_bearer_token sends it
         # to _authenticate_service_account instead, which applies its own policy (#314). Guarded
         # rather than assumed, because the two resolve the provider independently.
         if provider.type == "k8s":
             logger.debug("Not provisioning %s here; a service account is handled on its own path", username)
-            return
+            return True
 
         # Derive groups from the token, mirroring the login flow's group resolution. A plugin
         # that declares a ``token_response`` parameter also receives the validated claims under
@@ -1210,7 +1319,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             user_groups = normalize_group_values(user_groups)
         except Exception as e:
             logger.warning("Failed to read groups for bearer provisioning of %s: %s", username, type(e).__name__)
-            return
+            return False
 
         from mlflow_oidc_auth.provisioning_policy import admin_from_claims, groups_to_apply
 
@@ -1224,7 +1333,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         admission = None if may_be_admin else admitting_rule(user_groups, config.OIDC_GROUP_NAME, config.OIDC_GROUP_NAME_PATTERN)
         if not may_be_admin and admission is None:
             logger.info("Bearer user %s is in no authorized group; not provisioning (parity with interactive login)", username)
-            return
+            return True
 
         # Login creates an unknown user only for a provider whose provisioning is ``jit``; with
         # ``scim`` the directory decides who exists, and a token must not either.
@@ -1232,7 +1341,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             logger.info(
                 "Not provisioning %s: provider '%s' has provisioning '%s' (parity with interactive login)", username, provider.id, provider.provisioning
             )
-            return
+            return True
 
         # Admin is conferred from a token only when the operator has explicitly opted in as well.
         is_admin = may_be_admin and config.OIDC_TRUST_BEARER_GROUP_CLAIMS
@@ -1264,10 +1373,13 @@ class AuthMiddleware(BaseHTTPMiddleware):
             # that fails (the subject already names another account) leaves the account unbound:
             # with several providers its token is then refused (_bound_to_identity).
             subject = payload.get("sub")
+            decided = True
             if isinstance(subject, str) and subject.strip():
                 try:
                     store.user_identity_repo.link(provider.id, subject.strip(), username)
                 except Exception as e:
+                    _raise_if_store_unavailable(e)
+                    decided = False  # a failed write is not a ruling on this identity
                     logger.warning("Bearer provisioning of %s could not bind its identity: %s", username, type(e).__name__)
             logger.info("Provisioned bearer user %s (admin=%s, groups=%d) on first authentication", username, is_admin, len(groups or []))
             if admission is not None and admission.kind == BY_PATTERN:
@@ -1283,6 +1395,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 raise AuthUnavailable("the user store is unavailable") from e  # not a decision: 503, nothing remembered
             # A concurrent first request may have inserted the row (unique constraint) — benign.
             logger.warning("Bearer provisioning of %s did not complete (may already exist): %s", username, type(e).__name__)
+            return False
+        return decided
 
     @staticmethod
     def _provider_for(token: str):
@@ -1474,7 +1588,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
             if _bearer_identity_is_trivial():
                 creating = False  # one identity space: no lookup, as _bearer_identity itself concludes, so no hop
             else:
-                username, creating = await _AUTH_DB_POOL.run(_bearer_identity, provider, payload, username)
+                try:
+                    username, creating = await _AUTH_DB_POOL.run(_bearer_identity, provider, payload, username, False)
+                except _NeedsSlowPath:
+                    # Adopting an unbound account writes a binding under the stripe every binder shares.
+                    username, creating = await _PROVISION_POOL.run(_bearer_identity, provider, payload, username, True, timeout=PROVISION_WAIT_SECONDS)
             if username is None:
                 return False, None, "This account cannot be used here"
 
@@ -1491,11 +1609,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     if refused in _NOT_PROVISIONABLE:
                         bound = False  # refused a moment ago: no hop, no plugin call
                     else:
-                        bound = await _PROVISION_POOL.run(
-                            self._provision_and_bind, provider, payload, username, token, creating, timeout=PROVISION_WAIT_SECONDS
-                        )
-                        if not bound:
-                            _NOT_PROVISIONABLE[refused] = True
+                        try:
+                            bound = await _PROVISION_POOL.run(
+                                self._provision_and_bind, provider, payload, username, token, creating, timeout=PROVISION_WAIT_SECONDS
+                            )
+                            if not bound:
+                                _NOT_PROVISIONABLE[refused] = True  # a ruling: policy refused, or another identity owns the name
+                        except _ProvisioningUndecided:
+                            bound = False  # provisioning did not finish: refused now, remembered by nothing
+                            logger.warning("Bearer provisioning of %s did not finish; refused for this request only", username)
             if not bound:
                 return False, None, "This account cannot be used here"
             subject = payload.get("sub")
@@ -1849,7 +1971,22 @@ class AuthMiddleware(BaseHTTPMiddleware):
                         method = _auth_method(request, workload_bearer=workload_bearer)
                         # May list, link, unlink and audit (external bindings): blocking database work.
                         if account[0]:
-                            refusal = await _AUTH_DB_POOL.run(_service_account_denial, username, account[0], account[1], method, bearer_identity, is_admin)
+                            try:
+                                refusal = await _AUTH_DB_POOL.run(
+                                    _service_account_denial, username, account[0], account[1], method, bearer_identity, is_admin, False
+                                )
+                            except _NeedsSlowPath:  # a first subject to bind: under the shared stripe, off the lock-free pool
+                                refusal = await _PROVISION_POOL.run(
+                                    _service_account_denial,
+                                    username,
+                                    account[0],
+                                    account[1],
+                                    method,
+                                    bearer_identity,
+                                    is_admin,
+                                    True,
+                                    timeout=PROVISION_WAIT_SECONDS,
+                                )
                         else:
                             refusal = _service_account_denial(username, account[0], account[1], method, bearer_identity, is_admin)  # no lookup for a person
                 except AuthUnavailable as e:
@@ -2006,7 +2143,6 @@ def _reset_after_fork() -> None:
     _PROVISIONING.clear()
     _NOT_PROVISIONABLE.clear()
     _PROVISION_LOCKS[:] = [threading.Lock() for _ in range(len(_PROVISION_LOCKS))]
-    _BINDING_LOCKS[:] = [threading.Lock() for _ in range(len(_BINDING_LOCKS))]
     _refusal_log_lock = threading.Lock()
     _denial_audit_lock = threading.Lock()
     _bad_credentials_lock = threading.Lock()
