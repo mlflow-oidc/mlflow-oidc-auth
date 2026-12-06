@@ -925,7 +925,7 @@ class TestSignatureFailureLogLevels:
         from joserfc.errors import BadSignatureError
 
         provider = MagicMock(id="p1")
-        auth._unknown_kid_log.update(start=None, suppressed=0)
+        auth._unknown_kid_log.clear()
         with caplog.at_level(logging.DEBUG, logger=auth.logger.name):
             for _ in range(3):
                 auth._log_signature_failure(provider, auth.UnknownKeyId("x"))
@@ -1285,3 +1285,54 @@ def test_a_failed_refresh_after_the_ttl_lapsed_backs_off_and_a_burst_costs_one_f
                 _load(*cache, force_refresh=True)
         assert idp.calls == 1
         assert "failure" in auth._jwks_history[("test", "k")]
+
+
+class TestInsideTheWindowOnlyATokenThatMayPredateARotationIs503:
+    @staticmethod
+    def _token(**claims):
+        import base64
+        import json
+
+        def seg(obj):
+            return base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=").decode()
+
+        return ".".join((seg({"alg": "RS256", "kid": "k1"}), seg(claims), "sig"))
+
+    def test_an_unknown_kid_is_503(self):
+        assert auth._may_predate_rotation(self._token(iat=1), auth.UnknownKeyId("x"), 1000.0)
+
+    def test_a_known_kid_with_an_iat_before_the_fetch_is_401(self):
+        from joserfc.errors import BadSignatureError
+
+        assert not auth._may_predate_rotation(self._token(iat=900), BadSignatureError("bad"), 1000.0)
+        assert not auth._may_predate_rotation(self._token(iat=900, nbf=950), BadSignatureError("bad"), 1000.0)
+
+    def test_an_iat_or_nbf_after_the_fetch_is_503(self):
+        from joserfc.errors import BadSignatureError
+
+        assert auth._may_predate_rotation(self._token(iat=1100), BadSignatureError("bad"), 1000.0)
+        assert auth._may_predate_rotation(self._token(iat=900, nbf=1100), BadSignatureError("bad"), 1000.0)
+
+    def test_no_time_claim_or_unreadable_token_or_unknown_fetch_time_keeps_503(self):
+        from joserfc.errors import BadSignatureError
+
+        assert auth._may_predate_rotation(self._token(sub="x"), BadSignatureError("bad"), 1000.0)
+        assert auth._may_predate_rotation("not-a-jwt", BadSignatureError("bad"), 1000.0)
+        assert auth._may_predate_rotation(self._token(iat=1), BadSignatureError("bad"), None)
+
+    def test_the_fetch_time_is_recorded_for_the_decision(self, cache):
+        idp = FakeIdP()
+        with patch.object(auth.http_client, "get", idp.get):
+            _load(*cache)
+        assert auth._jwks_history[("test", "k")]["fetched_wall"] > 0
+
+
+def test_the_unknown_kid_log_is_per_provider(caplog):
+    import logging
+
+    auth._unknown_kid_log.clear()
+    with caplog.at_level(logging.DEBUG, logger=auth.logger.name):
+        auth._log_signature_failure(MagicMock(id="p1"), auth.UnknownKeyId("x"))
+        auth._log_signature_failure(MagicMock(id="p2"), auth.UnknownKeyId("x"))
+        auth._log_signature_failure(MagicMock(id="p1"), auth.UnknownKeyId("x"))
+    assert [r.levelno for r in caplog.records if "unknown signing key id" in r.getMessage()] == [logging.WARNING, logging.WARNING, logging.DEBUG]

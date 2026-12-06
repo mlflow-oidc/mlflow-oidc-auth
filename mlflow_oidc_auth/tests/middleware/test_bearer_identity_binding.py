@@ -949,3 +949,54 @@ class TestPlaceholderIsIgnoredWhenReadingTheFirstBinding:
         ):
             assert _external_binding_denial(username, provider, "real-subject", False) == ""
         assert ("default", "real-subject") in rows
+
+
+class TestDefaultProviderBinding:
+    @staticmethod
+    def _run(rows, provider_id, subject, username="svc@x"):
+        from mlflow_oidc_auth.middleware.auth_middleware import _external_binding_denial
+
+        class Repo:
+            def list_identities_for_username(self, name):
+                return list(rows)
+
+            def link(self, p, s, name, allow_additional_provider=False):
+                if (p, s) not in rows:
+                    rows.append((p, s))
+
+            def unlink(self, p, s, name):
+                rows.remove((p, s))
+
+        cache = MagicMock()
+        cache.get.return_value = None
+        with (
+            patch.object(auth_middleware, "store", MagicMock(user_identity_repo=Repo())),
+            patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
+            patch.object(auth_middleware, "emit_audit_event"),
+        ):
+            return _external_binding_denial(username, MagicMock(id=provider_id), subject, False)
+
+    def test_default_with_a_subject_equal_to_the_username_passes_and_repeats(self):
+        rows = [("default", "svc@x")]  # the placeholder IS this binding
+        assert self._run(rows, "default", "svc@x") == ""
+        assert self._run(rows, "default", "svc@x") == ""
+        assert rows == [("default", "svc@x")]
+
+    def test_default_with_another_subject_binds_the_real_one_and_a_third_is_refused(self):
+        rows = [("default", "svc@x")]
+        assert self._run(rows, "default", "real-sub") == ""
+        assert ("default", "real-sub") in rows
+        assert "another subject" in self._run(rows, "default", "someone-else")
+
+    def test_no_binding_at_all_after_link_is_a_refusal_not_a_stop_iteration(self):
+        from mlflow_oidc_auth.middleware.auth_middleware import _external_binding_denial
+
+        repo = MagicMock()
+        repo.list_identities_for_username.return_value = []
+        cache = MagicMock()
+        cache.get.return_value = None
+        with (
+            patch.object(auth_middleware, "store", MagicMock(user_identity_repo=repo)),
+            patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
+        ):
+            assert "could not be checked" in _external_binding_denial("svc@x", MagicMock(id="p1"), "s", False)

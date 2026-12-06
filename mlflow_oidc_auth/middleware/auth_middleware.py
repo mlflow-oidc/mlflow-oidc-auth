@@ -152,6 +152,11 @@ _PERMANENT_STORE_MARKERS = (
     "unknown database",
     "no such table",
     "unable to open database file",
+    # A schema that does not match the code is a setup fault, not an outage.
+    "no such column",
+    "has no column",
+    "undefined column",
+    "undefined table",
 )
 _TRANSIENT_MYSQL_CODES = frozenset({1040, 1053, 2002, 2003, 2006, 2013, 2055})
 _PERMANENT_MYSQL_CODES = frozenset({1044, 1045, 1049, 1130, 1142, 1146})
@@ -189,7 +194,7 @@ def _is_store_unavailable(error: BaseException) -> bool:
     if isinstance(sqlstate, str) and sqlstate:
         if sqlstate.startswith(("08", "57P")) or sqlstate in ("53300", "53400"):
             return True
-        if sqlstate.startswith(("28", "3D", "42")):
+        if sqlstate.startswith(("28", "3D", "42")) or sqlstate in ("42703", "42P01"):
             return False
     code = original.args[0] if original is not None and original.args and isinstance(original.args[0], int) else None
     if code in _TRANSIENT_MYSQL_CODES:
@@ -694,9 +699,15 @@ def _external_binding_denial(username: str, provider, subject: str, is_admin: bo
                 # The first token from its provider binds the account to that subject.
                 store.user_identity_repo.link(provider.id, subject, username, allow_additional_provider=True)
                 # Still checked afterwards: another replica is not behind this lock, and the earliest binding wins.
-                first = next(
-                    s for p, s in store.user_identity_repo.list_identities_for_username(username) if p == provider.id and not (p == "default" and s == username)
-                )
+                # The earliest real binding wins. The migration's placeholder ``(default, username)`` is a
+                # binding of an existing account to the subject equal to its own name, so it decides only
+                # when there is no real one (a ``default`` token whose subject is that name, for which
+                # ``link`` wrote nothing new).
+                bound = [s for p, s in store.user_identity_repo.list_identities_for_username(username) if p == provider.id]
+                real = [s for s in bound if not (provider.id == "default" and s == username)]
+                first = real[0] if real else (bound[0] if bound else None)
+                if first is None:
+                    return "the service account's binding could not be checked"
                 if first != subject:
                     store.user_identity_repo.unlink(provider.id, subject, username)
                     return "this service account is bound to another subject of its provider"
@@ -1675,7 +1686,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     if is_active:
                         method = _auth_method(request, workload_bearer=workload_bearer)
                         # May list, link, unlink and audit (external bindings): blocking database work.
-                        refusal = await _AUTH_DB_POOL.run(_service_account_denial, username, account[0], account[1], method, bearer_identity, is_admin)
+                        if account[0]:
+                            refusal = await _AUTH_DB_POOL.run(_service_account_denial, username, account[0], account[1], method, bearer_identity, is_admin)
+                        else:
+                            refusal = _service_account_denial(username, account[0], account[1], method, bearer_identity, is_admin)  # no lookup for a person
                 except AuthUnavailable as e:
                     _log_refusal("auth_db", "Authentication lookup refused, queue full: %s" % type(e).__name__)
                     return self._unavailable(request, path)
@@ -1735,11 +1749,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         else:
             # Authentication failed - for API routes return 401 JSON, else redirect to login
-            logger.info(f"Authentication failed for {path}: {error_msg}")
             if error_msg == _UNAVAILABLE_MESSAGE:
+                logger.debug("Authentication unavailable for %s", path)  # _log_refusal already reports it, throttled
                 # A distinct, retryable answer: the token was not judged, so it must not read as
                 # "invalid credentials" and make a client drop a good one.
                 return self._unavailable(request, path)
+            logger.info(f"Authentication failed for {path}: {error_msg}")
             return await self._deny(request, path)
 
     def _unavailable(self, request: Request, path: str) -> Response:

@@ -59,7 +59,7 @@ _JWKS_CACHE_KEY = "jwks"
 class _JwksFlight:
     """One JWKS fetch in progress; concurrent callers for the same key wait on it (#244)."""
 
-    __slots__ = ("done", "future", "result", "error", "refresh", "started", "key")
+    __slots__ = ("done", "future", "result", "error", "refresh", "started", "started_wall", "key")
 
     def __init__(self, refresh: bool = False) -> None:
         # Started by a caller whose signature check failed (key rotation), not by a TTL miss.
@@ -68,6 +68,7 @@ class _JwksFlight:
         # Monotonic ns at which this fetch began; a refresh caller only accepts a fetch that began
         # after it asked.
         self.started = time.monotonic_ns()
+        self.started_wall = time.time()  # the same moment on the wall clock, to compare with a token's ``iat``
         self.done = threading.Event()
         # Completed (never with an exception) when the fetch ends, so an async caller can await
         # it without occupying a thread.
@@ -311,6 +312,7 @@ def _load_jwks(
                         suppressed = _jwks_refresh_suppressed.get()
                         if suppressed is not None:
                             suppressed["yes"] = True  # the refresh was refused by the window, not performed
+                            suppressed["fetched_wall"] = history.get("fetched_wall")  # when the keys held were fetched
                     return cached
             elif cached is not None:
                 return cached
@@ -352,6 +354,7 @@ def _load_jwks(
         # The fetch begins now, not when the flight was registered (on the loop, for a pool leader):
         # a refresh in the same validation accepts a fetch that began after the validation did.
         flight.started = time.monotonic_ns()
+        flight.started_wall = time.time()
         jwks = _fetch_jwks(url, label=label, direct=direct, verify=verify, auth_token=auth_token)
         with lock:
             cache[cache_key] = jwks
@@ -367,6 +370,7 @@ def _load_jwks(
             record = _jwks_history.setdefault(flight_key, {})
             if flight.error is None:
                 record["start"] = flight.started
+                record["fetched_wall"] = flight.started_wall
                 record.pop("failure", None)
                 if flight.refresh:
                     record["refresh_start"] = flight.started
@@ -1172,9 +1176,43 @@ _jwks_refresh_suppressed: contextvars.ContextVar[Optional[dict]] = contextvars.C
 _jwks_validation_started: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("jwks_validation_started", default=None)
 
 
-_unknown_kid_log = {"start": None, "suppressed": 0}
+_unknown_kid_log: dict = {}  # per provider id, like _bad_signature_log
 _unknown_kid_log_lock = threading.Lock()
 _UNKNOWN_KID_LOG_WINDOW_SECONDS = 60.0
+
+
+def _may_predate_rotation(token: str, error: BaseException, fetched_wall: Optional[float]) -> bool:
+    """Whether a token the held keys reject might be valid against keys rotated since they were fetched.
+
+    Only consulted when the refresh window refused a fetch. 503 (not judged) when the token's ``kid``
+    is unknown to the held keys, or its ``iat`` / ``nbf`` is later than when they were fetched (so a
+    just-rotated key of the same ``kid`` could have signed it), or it carries no time claim to tell.
+    A known ``kid`` with a time claim from before the fetch was signed, if at all, by a key the held
+    set already has: the signature is wrong, a 401. The claims are read unverified, only to choose
+    between two refusals, so a forged value can at worst turn a 401 into a retryable 503.
+
+    Parameters:
+        token: The compact JWT.
+        error: What the decode raised.
+        fetched_wall: Wall-clock time the held keys' fetch began, or None if unknown.
+
+    Returns:
+        True to answer 503; False to answer 401.
+    """
+    if isinstance(error, UnknownKeyId) or fetched_wall is None:
+        return True
+    try:
+        import base64
+        import json
+
+        segment = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4)))
+        times = [claims[name] for name in ("iat", "nbf") if isinstance(claims.get(name), (int, float)) and not isinstance(claims.get(name), bool)]
+    except Exception:
+        return True
+    if not times:
+        return True
+    return max(times) > fetched_wall
 
 
 _bad_signature_log: dict = {}
@@ -1217,7 +1255,7 @@ def _log_signature_failure(provider, error: BaseException) -> None:
         return
     now = time.monotonic()
     with _unknown_kid_log_lock:
-        state = _unknown_kid_log
+        state = _unknown_kid_log.setdefault(provider.id, {"start": None, "suppressed": 0})
         if state["start"] is None or now - state["start"] >= _UNKNOWN_KID_LOG_WINDOW_SECONDS:
             held_back, state["start"], state["suppressed"] = state["suppressed"], now, 0
             loud = True
@@ -1283,12 +1321,13 @@ def _validate_token(token: str):
         _log_signature_failure(provider, e)
         try:
             payload = decoder.decode(token, jwks, claims_options=claims_options)
-        except (BadSignatureError, UnknownKeyId):
+        except (BadSignatureError, UnknownKeyId) as e2:
             # One rule: a token is a 401 only if a key set fetched after this request began still
             # rejects it. If the window suppressed the refresh, the keys held may predate a rotation
             # (an unknown kid, the same kid re-keyed, a single key replaced), so the token is not
             # judged: a retryable 503 once the window allows a refresh. Nothing is granted either way.
-            if (_jwks_refresh_suppressed.get() or {}).get("yes"):
+            marker = _jwks_refresh_suppressed.get() or {}
+            if marker.get("yes") and _may_predate_rotation(token, e2, marker.get("fetched_wall")):
                 raise JwksRefreshSuppressed("signing keys may have rotated; retry shortly") from None
             raise
         payload.validate()

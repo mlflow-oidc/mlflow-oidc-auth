@@ -1212,3 +1212,81 @@ class TestBindingUsesItsOwnLocks:
             patch.object(mw, "emit_audit_event"),
         ):
             assert _external_binding_denial(username, provider, "sub-1", False) == ""
+
+
+class TestSchemaFaultsArePermanent:
+    @pytest.mark.parametrize(
+        "text", ["no such column: users.active", "table users has no column named active", 'column "active" does not exist', 'relation "users" does not exist']
+    )
+    def test_schema_mismatch_text_is_not_an_outage(self, text):
+        from sqlalchemy.exc import OperationalError
+
+        assert not mw._is_store_unavailable(OperationalError("s", {}, Exception(text)))
+
+    @pytest.mark.parametrize("code", ["42703", "42P01"])
+    def test_schema_sqlstates_are_not_an_outage(self, code):
+        from sqlalchemy.exc import OperationalError
+
+        class Driver(Exception):
+            pgcode = code
+
+        assert not mw._is_store_unavailable(OperationalError("s", {}, Driver("x")))
+
+
+class TestOrdinaryUsersDoNotHopToThePool:
+    @pytest.mark.asyncio
+    async def test_a_person_is_checked_inline_and_a_service_account_on_the_pool(self):
+        import httpx
+        from fastapi import FastAPI
+
+        app = FastAPI()
+        app.add_middleware(AuthMiddleware)
+
+        @app.get("/api/2.0/mlflow/experiments/search")
+        async def search():
+            return {}
+
+        async def fake_validate(token, validator=None):
+            return {"email": "user@example.com"}
+
+        hops = []
+        real_run = mw._AUTH_DB_POOL.run
+
+        async def spy(fn, *args):
+            hops.append(fn.__name__)
+            return await real_run(fn, *args)
+
+        for facts, expected in (
+            ((False, True, "", (False, None)), 1),
+            ((False, True, "", (True, "oidc")), 2),
+        ):
+            hops.clear()
+            with (
+                patch.object(mw, "validate_token_async", fake_validate),
+                patch.object(AuthMiddleware, "_provider_for", return_value=None),
+                patch.object(AuthMiddleware, "_get_user_auth_facts", lambda self, u, f=facts: f),
+                patch.object(mw, "_service_account_denial", lambda *a, **k: ""),
+                patch.object(mw._AUTH_DB_POOL, "run", spy),
+            ):
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                    assert (await client.get("/api/2.0/mlflow/experiments/search", headers={"Authorization": "Bearer tok"})).status_code == 200
+            assert len(hops) == expected, hops  # the facts lookup, plus the denial check for a service account only
+
+
+class TestUnavailableIsNotLoggedPerRequestAtInfo:
+    @pytest.mark.asyncio
+    async def test_a_503_is_not_an_info_line(self, caplog):
+        import httpx
+        from fastapi import FastAPI
+
+        app = FastAPI()
+        app.add_middleware(AuthMiddleware)
+
+        async def refuse(token, validator=None):
+            raise auth_module.JwksUnavailable("down")
+
+        with patch.object(mw, "validate_token_async", refuse), caplog.at_level(logging.INFO):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                for _ in range(3):
+                    assert (await client.get("/api/2.0/mlflow/experiments/search", headers={"Authorization": "Bearer tok"})).status_code == 503
+        assert not [r for r in caplog.records if "Authentication failed for" in r.getMessage()]
