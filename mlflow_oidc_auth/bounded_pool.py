@@ -15,7 +15,7 @@ import asyncio
 import contextvars
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 from mlflow_oidc_auth.auth import AuthUnavailable
 
@@ -40,18 +40,21 @@ class BoundedPool:
         self._pending = 0
         self._lock = threading.Lock()
 
-    async def run(self, fn: Callable[..., Any], *args: Any) -> Any:
+    async def run(self, fn: Callable[..., Any], *args: Any, timeout: Optional[float] = None) -> Any:
         """Run ``fn(*args)`` on a worker thread in a copy of the current context and return its result.
 
         Parameters:
             fn: The blocking function.
             args: Its arguments.
+            timeout: Longest this caller waits for the result, in seconds; None waits for it. On expiry the
+                caller gets :class:`AuthPoolSaturated`, but the worker is not interrupted: it runs to the end
+                and releases whatever it holds (a lock) itself.
 
         Returns:
             What ``fn`` returned.
 
         Raises:
-            AuthPoolSaturated: The queue is full, or the pool could not take the work.
+            AuthPoolSaturated: The queue is full, the pool could not take the work, or ``timeout`` passed.
             Exception: Whatever ``fn`` raised.
         """
         limit = int(self._max_queued())
@@ -74,4 +77,11 @@ class BoundedPool:
             release(None)  # type: ignore[arg-type]
             raise
         work.add_done_callback(release)
-        return await asyncio.wrap_future(work)
+        waiting = asyncio.wrap_future(work)
+        if timeout is None:
+            return await waiting
+        try:
+            # Shielded: giving up on the wait must not cancel the worker's future, which still has to finish.
+            return await asyncio.wait_for(asyncio.shield(waiting), timeout)
+        except asyncio.TimeoutError:
+            raise AuthPoolSaturated("the authentication lookup did not finish in time") from None

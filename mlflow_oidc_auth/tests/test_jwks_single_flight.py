@@ -1305,7 +1305,7 @@ class TestInsideTheWindowOnlyATokenThatMayPredateARotationIs503:
         from joserfc.errors import BadSignatureError
 
         assert not auth._may_predate_rotation(self._token(iat=900), BadSignatureError("bad"), 1000.0)
-        assert not auth._may_predate_rotation(self._token(iat=900, nbf=950), BadSignatureError("bad"), 1000.0)
+        assert not auth._may_predate_rotation(self._token(iat=900, nbf=920), BadSignatureError("bad"), 1000.0)
 
     def test_an_iat_or_nbf_after_the_fetch_is_503(self):
         from joserfc.errors import BadSignatureError
@@ -1336,3 +1336,44 @@ def test_the_unknown_kid_log_is_per_provider(caplog):
         auth._log_signature_failure(MagicMock(id="p2"), auth.UnknownKeyId("x"))
         auth._log_signature_failure(MagicMock(id="p1"), auth.UnknownKeyId("x"))
     assert [r.levelno for r in caplog.records if "unknown signing key id" in r.getMessage()] == [logging.WARNING, logging.WARNING, logging.DEBUG]
+
+
+class TestClockSkewAndOrigin:
+    def test_an_idp_clock_ten_seconds_behind_still_reads_as_possibly_rotated(self):
+        from joserfc.errors import BadSignatureError
+
+        token = TestInsideTheWindowOnlyATokenThatMayPredateARotationIs503._token(iat=990)  # minted 10s "before" the fetch by a slow clock
+        assert auth._may_predate_rotation(token, BadSignatureError("bad"), 1000.0)
+        old = TestInsideTheWindowOnlyATokenThatMayPredateARotationIs503._token(iat=900)
+        assert not auth._may_predate_rotation(old, BadSignatureError("bad"), 1000.0)
+
+    @pytest.mark.asyncio
+    async def test_every_attempt_of_one_validation_shares_the_first_attempts_start(self):
+        flight = auth._JwksFlight()
+        flight.key = ("t", "k")
+        seen = []
+
+        def validator(token):
+            seen.append(auth._jwks_validation_origin.get())
+            if len(seen) == 1:
+                auth._jwks_flights[flight.key] = flight
+                raise auth.JwksNeedsFetch("fetch", lead=flight)  # the inline pass hands over to a pool leader
+            return {"ok": True}
+
+        assert await auth.validate_token_async("t", validator) == {"ok": True}
+        assert len(seen) == 2 and seen[0] is not None and seen[0] == seen[1]
+
+    def test_validate_token_measures_from_the_origin_when_there_is_one(self):
+        seen = []
+
+        def fake(token):
+            seen.append(auth._jwks_validation_started.get())
+            return {}
+
+        marker = auth._jwks_validation_origin.set(12345)
+        try:
+            with patch.object(auth, "_validate_token", fake):
+                auth.validate_token("t")
+        finally:
+            auth._jwks_validation_origin.reset(marker)
+        assert seen == [12345]

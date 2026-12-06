@@ -1290,3 +1290,58 @@ class TestUnavailableIsNotLoggedPerRequestAtInfo:
                 for _ in range(3):
                     assert (await client.get("/api/2.0/mlflow/experiments/search", headers={"Authorization": "Bearer tok"})).status_code == 503
         assert not [r for r in caplog.records if "Authentication failed for" in r.getMessage()]
+
+
+class TestProvisioningWaitHasADeadline:
+    @pytest.mark.asyncio
+    async def test_a_hung_provisioning_is_503_for_its_waiter_and_others_proceed(self):
+        gate = threading.Event()
+        finished = threading.Event()
+
+        def hung():
+            assert gate.wait(10)
+            finished.set()
+
+        waiter = asyncio.create_task(mw._PROVISION_POOL.run(hung, timeout=0.2))
+        with pytest.raises(auth_module.AuthUnavailable):
+            await waiter
+        assert not finished.is_set(), "the worker was not interrupted"
+        assert await mw._PROVISION_POOL.run(lambda: "other", timeout=5) == "other"  # the second worker is free
+        gate.set()
+        assert await asyncio.get_running_loop().run_in_executor(None, finished.wait, 5), "and it ran to its end, releasing what it held"
+
+    def test_the_wait_is_a_documented_constant(self):
+        assert mw.PROVISION_WAIT_SECONDS == 30.0
+
+
+class TestAuthUnavailableLogCarriesTheReason:
+    @pytest.mark.asyncio
+    async def test_the_refusal_log_names_the_exception_not_a_fixed_cause(self, caplog):
+        import httpx
+        from fastapi import FastAPI
+
+        app = FastAPI()
+        app.add_middleware(AuthMiddleware)
+
+        async def fake_validate(token, validator=None):
+            return {"email": "user@example.com"}
+
+        async def refuse(*a, **k):
+            raise auth_module.AuthUnavailable("the user store is unavailable")
+
+        with (
+            patch.object(mw, "validate_token_async", fake_validate),
+            patch.object(AuthMiddleware, "_provider_for", return_value=None),
+            patch.object(mw._AUTH_DB_POOL, "run", refuse),
+            caplog.at_level(logging.WARNING),
+        ):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                await client.get("/api/2.0/mlflow/experiments/search", headers={"Authorization": "Bearer tok"})
+        assert "the user store is unavailable" in caplog.text and "queue full" not in caplog.text
+
+
+class TestAuthStateNeverRaises:
+    def test_state_and_admin_status_fail_closed_when_the_store_is_unavailable(self, middleware):
+        with patch.object(AuthMiddleware, "_get_user_auth_facts", side_effect=auth_module.AuthUnavailable("down")):
+            assert middleware._get_user_auth_state("a@example.com") == (False, False, mw.DENIAL_LOOKUP_ERROR)
+            assert middleware._get_user_admin_status("a@example.com") is False

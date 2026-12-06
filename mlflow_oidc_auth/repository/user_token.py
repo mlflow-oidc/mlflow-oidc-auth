@@ -220,6 +220,8 @@ def _measure_legacy_hashes(hashes: List[str]) -> Tuple[bool, float]:
 _unmeasurable_warned: set = set()
 
 
+# False only in tests, so that no background scan races a measurement; ownership is still recorded.
+_refresher_autostart = True
 _refresher: dict = {"thread": None, "stop": None, "owner": None, "pid": None}
 _refresher_lock = threading.Lock()
 
@@ -273,7 +275,8 @@ def _start_refresher(repo: "UserTokenRepository") -> None:
         _refresher.update(thread=thread, stop=stop, owner=owner, pid=os.getpid())
     if previous_stop is not None:
         previous_stop.set()
-    thread.start()
+    if _refresher_autostart:
+        thread.start()
 
 
 def stop_legacy_refresher(join: bool = False) -> None:
@@ -308,7 +311,10 @@ def _restart_refresher_if_forked() -> None:
 
 
 def _reinit_locks_in_child() -> None:
-    """A lock another thread held at ``fork`` stays held in the child forever: replace both."""
+    """A lock another thread held at ``fork`` stays held in the child forever: replace both.
+
+    Runs in the child right after ``fork`` (``os.register_at_fork``); takes and returns nothing.
+    """
     global _legacy_lock, _refresher_lock
     _legacy_lock = threading.Lock()
     _refresher_lock = threading.Lock()

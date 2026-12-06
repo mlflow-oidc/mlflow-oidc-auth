@@ -168,6 +168,22 @@ def _reset_jwks_fetch_state():
     _reset_auth_process_state()
 
 
+@pytest.fixture(autouse=True)
+def _no_background_legacy_scan(request):
+    """No test has the legacy-token scan thread racing its measurements (the perf gate counts statements).
+
+    Ownership of the state is still recorded, so a direct ``refresh_legacy_state()`` works; only the
+    thread is not started. Tests of the scan itself are marked ``legacy_refresher``.
+    """
+    from mlflow_oidc_auth.repository import user_token as _user_token
+
+    enabled = request.node.get_closest_marker("legacy_refresher") is not None
+    previous = _user_token._refresher_autostart
+    _user_token._refresher_autostart = enabled
+    yield
+    _user_token._refresher_autostart = previous
+
+
 def _reset_legacy_state(user_token):
     user_token.stop_legacy_refresher()
     user_token._legacy_state.update(exists=None, checked=0.0, cost=0.0, rescan_soon=False)

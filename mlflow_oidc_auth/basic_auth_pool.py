@@ -43,6 +43,14 @@ def _timed(check: Callable[[str, str], Any], username: str, password: str) -> Tu
     The padding is counted from here, not from when the request queued, so a wait for the single
     verification thread never eats into it (a failure answered after queueing must still cost as
     much as the slowest legacy verification).
+
+    Parameters:
+        check: The synchronous verification.
+        username: The normalised username.
+        password: The presented secret (never logged).
+
+    Returns:
+        ``(outcome of check, perf_counter reading when it began)``.
     """
     began = time.perf_counter()
     return check(username, password), began

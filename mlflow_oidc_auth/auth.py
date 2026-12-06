@@ -395,7 +395,11 @@ def _load_jwks(
 
 
 def _release_flight(flight: _JwksFlight) -> None:
-    """Wake everyone waiting on ``flight``, once; safe to call again or against a racing release."""
+    """Wake everyone waiting on ``flight``, once; safe to call again or against a racing release.
+
+    Parameters:
+        flight: The flight to release (its ``done`` event is set and its future resolved).
+    """
     flight.done.set()
     if not flight.future.done():
         try:
@@ -405,7 +409,15 @@ def _release_flight(flight: _JwksFlight) -> None:
 
 
 def _failed_recently(history: dict, asked_at: int) -> bool:
-    """Whether a cache-miss fetch for this key failed within the backoff window (see ``_JWKS_FAILURE_BACKOFF_SECONDS``)."""
+    """Whether a cache-miss fetch for this key failed within the backoff window (see ``_JWKS_FAILURE_BACKOFF_SECONDS``).
+
+    Parameters:
+        history: The key's record in ``_jwks_history``.
+        asked_at: Monotonic nanoseconds at which the caller asked.
+
+    Returns:
+        True while the recorded failure is recent enough that another fetch should not be started.
+    """
     failure = history.get("failure")
     return failure is not None and asked_at - failure[0] < min(_JWKS_FAILURE_BACKOFF_SECONDS, float(config.OIDC_HTTP_TIMEOUT_SECONDS)) * 1e9
 
@@ -415,6 +427,9 @@ def _abandon_flight(flight: _JwksFlight) -> None:
 
     Waiters are woken without keys or an error; async ones retry inline and re-evaluate, and a
     blocked one fails closed (:func:`_await_jwks_flight`).
+
+    Parameters:
+        flight: The registered flight to release.
     """
     with _jwks_flights_lock:
         if _jwks_flights.get(flight.key) is flight:
@@ -423,7 +438,19 @@ def _abandon_flight(flight: _JwksFlight) -> None:
 
 
 def _run_as_leader(validator: Callable[[str], Any], token: str, flight: _JwksFlight) -> Any:
-    """Run ``validator(token)`` as the leader of ``flight``, releasing it whatever happens."""
+    """Run ``validator(token)`` as the leader of ``flight``, releasing it whatever happens.
+
+    Parameters:
+        validator: The synchronous validation to run.
+        token: The bearer token.
+        flight: The flight this call was registered to run.
+
+    Returns:
+        What ``validator`` returned.
+
+    Raises:
+        Exception: Whatever ``validator`` raised; the flight is released first.
+    """
     marker = _jwks_lead.set(flight)
     try:
         return validator(token)
@@ -631,7 +658,14 @@ _PROXY_AUTH_PATTERN = re.compile(r"tunnel connection failed:\s*407\b", re.IGNORE
 
 
 def _causes(error: BaseException):
-    """``error`` and everything it wraps (cause, context, exception arguments, ``reason``), each once."""
+    """``error`` and everything it wraps (cause, context, exception arguments, ``reason``), each once.
+
+    Parameters:
+        error: The exception to start from.
+
+    Returns:
+        A generator of the exceptions reachable from ``error``, including itself.
+    """
     seen, pending = set(), [error]
     while pending:
         current = pending.pop()
@@ -647,7 +681,14 @@ def _causes(error: BaseException):
 
 
 def _proxy_fault_is_permanent(error: BaseException) -> bool:
-    """Whether a ``ProxyError`` is the proxy refusing our credentials (HTTP 407 on CONNECT), judged from the wrapped cause."""
+    """Whether a ``ProxyError`` is the proxy refusing our credentials (HTTP 407 on CONNECT), judged from the wrapped cause.
+
+    Parameters:
+        error: The ``requests`` proxy error.
+
+    Returns:
+        True for proxy authentication (configuration); False for a proxy that is down or resets (transient).
+    """
     return any(_PROXY_AUTH_PATTERN.search(str(c)) for c in _causes(error) if isinstance(c, OSError))
 
 
@@ -1173,6 +1214,9 @@ def _jwt_for(provider) -> _TokenDecoder:
 # Set by ``validate_token`` to a dict that ``_load_jwks`` marks when a refresh it asked for was
 # suppressed by the window (it was answered with the keys already held, not fresh ones).
 _jwks_refresh_suppressed: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("jwks_refresh_suppressed", default=None)
+# When the first attempt of an async validation began, carried across its retries (inline pass, leader on a
+# pool thread, the pass after a wait), so "a fetch completed since this request began" counts from the request.
+_jwks_validation_origin: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("jwks_validation_origin", default=None)
 _jwks_validation_started: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("jwks_validation_started", default=None)
 
 
@@ -1187,7 +1231,7 @@ def _may_predate_rotation(token: str, error: BaseException, fetched_wall: Option
     Only consulted when the refresh window refused a fetch. 503 (not judged) when the token's ``kid``
     is unknown to the held keys, or its ``iat`` / ``nbf`` is later than when they were fetched (so a
     just-rotated key of the same ``kid`` could have signed it), or it carries no time claim to tell.
-    A known ``kid`` with a time claim from before the fetch was signed, if at all, by a key the held
+    A known ``kid`` with a time claim from before the fetch (less ``_ROTATION_CLOCK_SKEW_SECONDS`` of clock skew) was signed, if at all, by a key the held
     set already has: the signature is wrong, a 401. The claims are read unverified, only to choose
     between two refusals, so a forged value can at worst turn a 401 into a retryable 503.
 
@@ -1212,7 +1256,12 @@ def _may_predate_rotation(token: str, error: BaseException, fetched_wall: Option
         return True
     if not times:
         return True
-    return max(times) > fetched_wall
+    return max(times) >= fetched_wall - _ROTATION_CLOCK_SKEW_SECONDS
+
+
+# An IdP's clock may run behind ours (the claims carry its clock, the fetch time is ours): a token minted
+# just after a rotation can read as older than the keys' fetch. A minute of leeway, at least the usual JWT skew.
+_ROTATION_CLOCK_SKEW_SECONDS = 60.0
 
 
 _bad_signature_log: dict = {}
@@ -1220,7 +1269,11 @@ _bad_signature_log_lock = threading.Lock()
 
 
 def _log_bad_signature(provider) -> None:
-    """A bad signature: ERROR once per window per issuer, DEBUG after (anyone can send forged tokens)."""
+    """A bad signature: ERROR once per window per issuer, DEBUG after (anyone can send forged tokens).
+
+    Parameters:
+        provider: The provider whose keys rejected the token.
+    """
     now = time.monotonic()
     with _bad_signature_log_lock:
         state = _bad_signature_log.setdefault(provider.id, {"start": None, "suppressed": 0})
@@ -1287,7 +1340,7 @@ def validate_token(token: str):
         ValueError: If no provider matches the token's issuer.
         Exception: Whatever joserfc raises for a token that does not validate.
     """
-    started = _jwks_validation_started.set(time.monotonic_ns())
+    started = _jwks_validation_started.set(_jwks_validation_origin.get() or time.monotonic_ns())
     marker = _jwks_refresh_suppressed.set({})
     try:
         return _validate_token(token)
@@ -1409,6 +1462,15 @@ async def validate_token_async(token: str, validator: Optional[Callable[[str], A
 
 async def _validate_token_async(token: str, validator: Callable[[str], Any]) -> Any:
     """The body of :func:`validate_token_async`, before fetch failures are classified."""
+    origin = _jwks_validation_origin.set(time.monotonic_ns())
+    try:
+        return await _validate_token_attempts(token, validator)
+    finally:
+        _jwks_validation_origin.reset(origin)
+
+
+async def _validate_token_attempts(token: str, validator: Callable[[str], Any]) -> Any:
+    """Every attempt of one async validation, all measured from the first (see ``_jwks_validation_origin``)."""
     global _bearer_pending
     deadline = time.monotonic() + _jwks_wait_limit()
     lead = None
@@ -1448,7 +1510,7 @@ async def _validate_token_async(token: str, validator: Callable[[str], Any]) -> 
     # Submitted directly, and released by the future's own completion: a cancelled caller that
     # leaves a running validation behind keeps its slot until the thread is actually free.
     try:
-        work = _BEARER_AUTH_EXECUTOR.submit(_run_as_leader, validator, token, lead)
+        work = _BEARER_AUTH_EXECUTOR.submit(contextvars.copy_context().run, _run_as_leader, validator, token, lead)
     except Exception as e:  # e.g. the executor was shut down: give back the slot and the flight
         with _bearer_pending_lock:
             _bearer_pending -= 1

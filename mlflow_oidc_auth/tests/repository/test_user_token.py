@@ -27,6 +27,8 @@ ALICE = "alice@example.com"
 BOB = "bob@example.com"
 LEGACY_SECRET = "aB3dE6gH9jK2mN5pQ8sT1vW4"  # shaped like a pre-#189 secret; only ever in a tmp db
 
+pytestmark = pytest.mark.legacy_refresher
+
 
 def _in(days: float) -> datetime:
     return datetime.now(timezone.utc) + timedelta(days=days)

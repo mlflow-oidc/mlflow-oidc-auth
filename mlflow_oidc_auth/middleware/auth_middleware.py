@@ -84,6 +84,9 @@ def _auth_db_workers() -> int:
     SQLAlchemy's own defaults of 5 and 10 where a setting is 0) less those 3, and at least 1. A
     thread without a connection waits for ``pool_timeout`` and then fails as a 503. SQLite uses the
     same arithmetic; its connections are cheap.
+
+    Returns:
+        The worker count, between 1 and 8.
     """
     size = int(getattr(config, "DB_POOL_SIZE", 0) or 0) or 5
     overflow = int(getattr(config, "DB_POOL_MAX_OVERFLOW", 0) or 0) or 10
@@ -95,6 +98,9 @@ _AUTH_DB_POOL = BoundedPool(workers=_auth_db_workers(), name="mlflow-oidc-auth-d
 # a burst of first logins for one account must not occupy the threads that read every other
 # user's auth facts. Only the accounts that do not exist yet come here: every request first looks the account up on
 # ``_AUTH_DB_POOL``, without a lock, so steady-state traffic never queues behind provisioning.
+# Longest a request waits for first-use provisioning (a stripe lock held by a slow or hung group-detection
+# plugin included) before it is answered 503; the worker itself runs on and releases its lock when done.
+PROVISION_WAIT_SECONDS = 30.0
 _PROVISION_POOL = BoundedPool(workers=2, name="mlflow-oidc-auth-provision")  # unbounded: only first-use provisioning waits here
 
 
@@ -107,7 +113,14 @@ _provisioning_lock = threading.Lock()
 
 @contextlib.contextmanager
 def _provisioning(username: str):
-    """Mark ``username`` as mid-provisioning for the duration of the block (the caller holds its stripe)."""
+    """Mark ``username`` as mid-provisioning for the duration of the block (the caller holds its stripe).
+
+    Parameters:
+        username: The account being provisioned.
+
+    Yields:
+        Nothing; the marker is removed (and its event set) when the block ends, however it ends.
+    """
     done = threading.Event()
     with _provisioning_lock:
         _PROVISIONING[username] = done
@@ -121,7 +134,14 @@ def _provisioning(username: str):
 
 
 def _is_provisioning(username: str) -> bool:
-    """Whether ``username`` is being provisioned right now (a row that exists may not have its groups yet)."""
+    """Whether ``username`` is being provisioned right now (a row that exists may not have its groups yet).
+
+    Parameters:
+        username: The account to ask about.
+
+    Returns:
+        True while a provisioning of exactly this username is in progress.
+    """
     with _provisioning_lock:
         return username in _PROVISIONING
 
@@ -234,7 +254,12 @@ def _describe_error(error: BaseException) -> str:
 
 
 def _log_traceback(message: str, error: BaseException) -> None:
-    """DEBUG traceback, except for a database error whose text would carry the statement parameters."""
+    """DEBUG traceback, except for a database error whose text would carry the statement parameters.
+
+    Parameters:
+        message: The log message.
+        error: The exception being handled (its traceback is attached unless it is a SQLAlchemy error).
+    """
     from sqlalchemy import exc as sa_exc
 
     if not isinstance(error, sa_exc.SQLAlchemyError):
@@ -1321,7 +1346,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 try:
                     return await _AUTH_DB_POOL.run(self._authenticate_service_account, token, payload, provider, False)
                 except _NeedsProvisioning as needed:
-                    await _PROVISION_POOL.run(self._provision_service_account_once, needed.account, provider)
+                    await _PROVISION_POOL.run(self._provision_service_account_once, needed.account, provider, timeout=PROVISION_WAIT_SECONDS)
                     logger.debug("Service account %s authenticated via bearer token", needed.account.username)
                     return True, needed.account.username, ""
 
@@ -1346,7 +1371,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 try:
                     bound = await _AUTH_DB_POOL.run(self._provision_and_bind, provider, payload, username, token, creating, False)
                 except _NeedsProvisioning:
-                    bound = await _PROVISION_POOL.run(self._provision_and_bind, provider, payload, username, token, creating)
+                    bound = await _PROVISION_POOL.run(self._provision_and_bind, provider, payload, username, token, creating, timeout=PROVISION_WAIT_SECONDS)
             if not bound:
                 return False, None, "This account cannot be used here"
             subject = payload.get("sub")
@@ -1534,8 +1559,16 @@ class AuthMiddleware(BaseHTTPMiddleware):
         return is_admin and is_active
 
     def _get_user_auth_state(self, username: str) -> Tuple[bool, bool, str]:
-        """``(is_admin, is_active, denial_reason)``; see :meth:`_get_user_auth_facts`."""
-        is_admin, is_active, denial_reason, _ = self._get_user_auth_facts(username)
+        """``(is_admin, is_active, denial_reason)``; see :meth:`_get_user_auth_facts`.
+
+        Never raises (fail closed): where the facts lookup reports the store unavailable, this returns
+        the deny tuple ``(False, False, DENIAL_LOOKUP_ERROR)``.
+        """
+        try:
+            is_admin, is_active, denial_reason, _ = self._get_user_auth_facts(username)
+        except AuthUnavailable:
+            # Never raises: a store that cannot be read is an account that may not authenticate here.
+            return False, False, DENIAL_LOOKUP_ERROR
         return is_admin, is_active, denial_reason
 
     def _get_user_auth_facts(self, username: str) -> Tuple[bool, bool, str, Tuple[bool, Optional[str]]]:
@@ -1556,6 +1589,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
             Any failure yields ``(False, False, ...)``: an account that cannot be read is not an
             account that may authenticate. Erring the other way would let a lookup error grant
             access, which is the fallback this repository forbids.
+
+        Raises:
+            AuthUnavailable: The database is unreachable or its pool timed out. That is no verdict on
+                the account, so it is not a ``lookup_error`` denial; the request path answers a
+                retryable 503. :meth:`_get_user_auth_state` and :meth:`_get_user_admin_status` catch it.
         """
         try:
             user = store.get_user_profile(username)
@@ -1691,7 +1729,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                         else:
                             refusal = _service_account_denial(username, account[0], account[1], method, bearer_identity, is_admin)  # no lookup for a person
                 except AuthUnavailable as e:
-                    _log_refusal("auth_db", "Authentication lookup refused, queue full: %s" % type(e).__name__)
+                    _log_refusal("auth_db", "Authentication lookup refused: %s: %s" % (type(e).__name__, e))
                     return self._unavailable(request, path)
                 if is_active:
                     if refusal:
@@ -1763,6 +1801,13 @@ class AuthMiddleware(BaseHTTPMiddleware):
         The REST surfaces (``/api``, ``/ajax-api``) and subresource fetches get the JSON body; a
         top-level page navigation gets an HTML page, so a browser shows a message rather than raw JSON.
         Both carry ``Retry-After``, and neither says why (no reason is revealed to the caller).
+
+        Parameters:
+            request: The request being refused.
+            path: Its path.
+
+        Returns:
+            An HTML or JSON 503 with ``Retry-After``.
         """
         headers = {"Retry-After": str(_UNAVAILABLE_RETRY_AFTER_SECONDS)}
         if not path.startswith(API_PATH_PREFIXES) and self._is_document_request(request):
