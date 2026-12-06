@@ -83,8 +83,10 @@ def test_get_oidc_jwks_request_exception(monkeypatch):
 
     monkeypatch.setattr(http_client, "get", fake_get)
 
-    with pytest.raises(requests.exceptions.RequestException):
+    # An unclassified request failure is not a transient transport fault: the source is refused as permanent.
+    with pytest.raises(auth.JwksFetchPermanent) as caught:
         auth._get_oidc_jwks()
+    assert isinstance(caught.value.__cause__, requests.exceptions.RequestException)
 
 
 class Payload:
