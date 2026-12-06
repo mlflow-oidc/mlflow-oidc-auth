@@ -31,7 +31,7 @@ from typing import Any, Callable, Tuple
 
 from mlflow_oidc_auth.auth import AuthUnavailable
 from mlflow_oidc_auth.config import config
-from mlflow_oidc_auth.bounded_pool import BoundedPool
+from mlflow_oidc_auth.bounded_pool import BoundedPool, _consume, _retrieve
 from mlflow_oidc_auth.daemon_pool import DaemonThreadPool
 from mlflow_oidc_auth.repository.user_token import TokenCheck, cheap_verification_seconds, legacy_padding_seconds
 
@@ -40,6 +40,9 @@ from mlflow_oidc_auth.repository.user_token import TokenCheck, cheap_verificatio
 _BASIC_AUTH_EXECUTOR = DaemonThreadPool(1, "mlflow-oidc-basic-auth")
 _pending = 0
 _pending_lock = threading.Lock()
+#: Longest a basic-auth request waits for the lookup stage and, separately, for the verification thread. Past it the
+#: request is answered 503 (never 401) and its work is dropped if it has not started.
+BASIC_AUTH_WAIT_SECONDS = 30.0
 # The cheap lookup stage of a staged verification (see :func:`verify_basic_credential_staged`): junk is answered from here.
 _LOOKUP_POOL = BoundedPool(workers=2, name="mlflow-oidc-basic-lookup", max_queued=lambda: config.BASIC_AUTH_MAX_QUEUED)
 #: Returned by a lookup stage that cannot split (a store without the two stages): the caller verifies in one piece on the verification thread.
@@ -92,7 +95,15 @@ async def _run_on_verifier(fn: Callable[..., Any], *args: Any) -> Any:
         release(None)  # type: ignore[arg-type]
         raise
     work.add_done_callback(release)
-    return await asyncio.wrap_future(work)
+    waiting = asyncio.wrap_future(work)
+    work.add_done_callback(_retrieve)
+    waiting.add_done_callback(_consume)
+    try:
+        # Shielded: giving up must not cancel the worker's future, which still has to finish and release its slot.
+        return await asyncio.wait_for(asyncio.shield(waiting), BASIC_AUTH_WAIT_SECONDS)
+    except asyncio.TimeoutError:
+        work.cancel()  # not started: dropped; running: left to finish
+        raise BasicAuthSaturated("a basic-auth verification did not start or finish in time") from None
 
 
 async def verify_basic_credential(check: Callable[[str, str], Any], username: str, password: str) -> Any:
@@ -155,7 +166,7 @@ async def verify_basic_credential_staged(
     # request (junk included) is the same 503, so the answer says nothing about the account.
     if verifier_saturated():
         raise BasicAuthSaturated("too many basic-auth verifications are waiting")
-    found, looked_up = await _LOOKUP_POOL.run(_timed_seconds, lookup, username, password)
+    found, looked_up = await _LOOKUP_POOL.run(_timed_seconds, lookup, username, password, timeout=BASIC_AUTH_WAIT_SECONDS)
     if found is RUN_UNSPLIT:
         return await verify_basic_credential(unsplit, username, password)
     if isinstance(found, TokenCheck):

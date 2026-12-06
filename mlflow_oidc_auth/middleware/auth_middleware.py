@@ -156,9 +156,10 @@ def _is_provisioning(username: str) -> bool:
 class _NeedsProvisioning(Exception):
     """Raised by the lock-free check of the bearer path when the account has to be created first (see ``_PROVISION_POOL``)."""
 
-    def __init__(self, account=None) -> None:
+    def __init__(self, account=None, exists: bool = False) -> None:
         super().__init__("account needs provisioning")
         self.account = account
+        self.exists = exists  # the row is there already (being provisioned by someone else): nothing to compute for it
 
 
 # Striped, so memory is bounded however many usernames appear. ONE family serializes every writer of an
@@ -185,18 +186,18 @@ _plugin_alive = 0
 _plugin_alive_lock = threading.Lock()
 _PLUGIN_FAILED = object()  # the plugin raised: provisioning failed (not a ruling)
 _UNSET = object()  # no groups computed ahead: the claims (or an inline call) decide
+_SKIPPED = object()  # no decision would read them: not computed
 
 
-async def _detect_groups(token: str, payload) -> object:
-    """Run the group-detection plugin (when one applies) on its own daemon thread, under a hard deadline.
+async def _run_group_plugin(token: str, payload) -> object:
+    """Run the group-detection plugin on its own daemon thread, under a hard deadline.
 
     Parameters:
         token: The raw bearer token (the plugin's input).
         payload: The validated claims.
 
     Returns:
-        The normalized group names; :data:`_UNSET` when no plugin applies (the caller reads the claims);
-        :data:`_PLUGIN_FAILED` when the plugin raised.
+        The normalized group names, or :data:`_PLUGIN_FAILED` when the plugin raised.
 
     Raises:
         AuthUnavailable: The plugin did not finish within :data:`PROVISION_WAIT_SECONDS` (abandoned), or
@@ -204,8 +205,6 @@ async def _detect_groups(token: str, payload) -> object:
     """
     global _plugin_alive
     plugin = config.OIDC_GROUP_DETECTION_PLUGIN
-    if not (config.OIDC_PROVISION_ON_BEARER_AUTH and plugin):
-        return _UNSET
     with _plugin_alive_lock:
         if _plugin_alive >= _PLUGIN_MAX_ALIVE:
             _log_refusal("group_plugin_cap", "Group detection refused: %d calls are still running (a hung plugin?)" % _plugin_alive, level=logging.ERROR)
@@ -245,6 +244,67 @@ async def _detect_groups(token: str, payload) -> object:
         logger.warning("Failed to read groups for bearer provisioning: %s", value)
         return _PLUGIN_FAILED
     return value
+
+
+_plugin_inflight: dict = {}  # (provider id, username) -> the shared outcome of the call in flight; touched on the event loop only
+
+
+async def _detect_groups(provider, token: str, payload, username: str, exists: bool) -> object:
+    """Groups for a first-use provisioning: computed once, and only when the plugin's answer can matter.
+
+    The plugin is not called when no decision could use its answer: the account already exists (it is being
+    provisioned by another request), the provider's token is not scoped by both audience and issuer, the
+    provider is a Kubernetes one, or its provisioning is not ``jit``; those decisions do not read groups.
+    Concurrent first requests for one ``(provider, username)`` share one call (and its outcome).
+
+    Parameters:
+        provider: The provider that validated the token.
+        token: The raw bearer token (the plugin's input).
+        payload: The validated claims.
+        username: The account being provisioned.
+        exists: The lock-free pass already found the row.
+
+    Returns:
+        The normalized group names; :data:`_UNSET` when no plugin is configured (the claims decide);
+        :data:`_SKIPPED` when no decision would read them; :data:`_PLUGIN_FAILED` when the plugin raised.
+
+    Raises:
+        AuthUnavailable: The call did not finish within :data:`PROVISION_WAIT_SECONDS` (abandoned), or too many
+            calls are alive: a 503, never remembered.
+    """
+    if not (config.OIDC_PROVISION_ON_BEARER_AUTH and config.OIDC_GROUP_DETECTION_PLUGIN):
+        return _UNSET
+    if (
+        exists
+        or provider is None
+        or not (getattr(provider, "audience", None) and getattr(provider, "issuer", None))
+        or getattr(provider, "type", None) == "k8s"
+        or getattr(provider, "provisioning", None) != "jit"
+    ):
+        return _SKIPPED
+    key = (provider.id, username)
+    shared = _plugin_inflight.get(key)
+    if shared is not None:
+        try:
+            return await asyncio.wait_for(asyncio.shield(shared), PROVISION_WAIT_SECONDS)
+        except asyncio.TimeoutError:
+            raise AuthUnavailable("group detection did not finish in time") from None
+    outcome: asyncio.Future = asyncio.get_running_loop().create_future()
+    outcome.add_done_callback(lambda f: f.cancelled() or f.exception())  # never reported as unretrieved
+    _plugin_inflight[key] = outcome
+    try:
+        result = await _run_group_plugin(token, payload)
+    except BaseException as e:
+        if not outcome.done():
+            # A leader that was cancelled must not cancel the requests sharing its call.
+            outcome.set_exception(AuthUnavailable("group detection was interrupted") if isinstance(e, asyncio.CancelledError) else e)
+        raise
+    else:
+        outcome.set_result(result)
+        return result
+    finally:
+        if _plugin_inflight.get(key) is outcome:
+            del _plugin_inflight[key]
 
 
 @contextlib.contextmanager
@@ -1360,7 +1420,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 # yet (user created, groups not attached): wait for it rather than proceed. Judged per
                 # username, so an unrelated user on the same stripe is never sent to the slow path.
                 if not exists or _is_provisioning(username):
-                    raise _NeedsProvisioning()
+                    raise _NeedsProvisioning(exists=exists)
             return not creating or _bound_to_identity(provider, payload, username)
         with _stripe(username):
             with _provisioning(username):
@@ -1451,8 +1511,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # ``claims``; a plugin written against the original single-argument signature is
         # unaffected (#250).
         try:
-            if user_groups is _PLUGIN_FAILED:
-                return _FAILED  # the plugin raised (already logged by _detect_groups)
+            if user_groups is _PLUGIN_FAILED or user_groups is _SKIPPED:
+                return _FAILED  # the plugin raised (logged), or it was skipped and the account vanished since: retry, nothing remembered
             if user_groups is _UNSET:
                 if config.OIDC_GROUP_DETECTION_PLUGIN:
                     # Not computed ahead (a direct caller). The request path always does, off the pool and outside the stripe.
@@ -1598,6 +1658,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             try:
                 exists = store.has_user(account.username)
             except Exception as e:  # as in _provision_service_account: skip provisioning
+                _raise_if_store_unavailable(e)
                 logger.warning("Provisioning skipped; has_user check failed for %s: %s", account.username, type(e).__name__)
                 exists = True
             if not exists or _is_provisioning(account.username):  # see _provision_and_bind
@@ -1748,15 +1809,16 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     bound = await _AUTH_DB_POOL.run(
                         self._provision_and_bind, provider, payload, username, token, creating, False, timeout=PROVISION_WAIT_SECONDS
                     )
-                except _NeedsProvisioning:
+                except _NeedsProvisioning as needs:
                     subject = payload.get("sub")
                     refused = (provider.id if provider is not None else "", username, subject.strip() if isinstance(subject, str) else "")
-                    if refused in _NOT_PROVISIONABLE:
-                        bound = _NOT_PROVISIONABLE[refused]  # decided a moment ago: no hop, no plugin call, the same answer
+                    remembered = _NOT_PROVISIONABLE.get(refused, _UNSET)  # one lookup: the entry can expire between two
+                    if remembered is not _UNSET:
+                        bound = remembered  # decided a moment ago: no hop, no plugin call, the same answer
                     else:
                         try:
                             # The plugin first: on its own daemon thread, outside any stripe, never on a pool worker.
-                            groups = await _detect_groups(token, payload)
+                            groups = await _detect_groups(provider, token, payload, username, needs.exists)
                             bound = await _PROVISION_POOL.run(
                                 self._provision_and_bind, provider, payload, username, token, creating, True, groups, timeout=PROVISION_WAIT_SECONDS
                             )
@@ -2316,6 +2378,7 @@ def _reset_after_fork() -> None:
     global _provisioning_lock, _refusal_log_lock, _denial_audit_lock, _bad_credentials_lock
     _provisioning_lock = threading.Lock()
     _PROVISIONING.clear()
+    _plugin_inflight.clear()
     global _plugin_alive, _plugin_alive_lock
     _plugin_alive = 0
     _plugin_alive_lock = threading.Lock()

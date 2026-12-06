@@ -2316,3 +2316,166 @@ class TestAbandonedWorkIsRetrievedOnEveryPath:
         gc.collect()
         await asyncio.sleep(0.1)
         assert not [m for m in reported if m and "never retrieved" in m], reported
+
+
+class TestBasicAuthHasDeadlines:
+    @pytest.mark.asyncio
+    async def test_a_verification_that_never_gets_the_verifier_is_a_503_and_is_dropped(self):
+        from mlflow_oidc_auth import basic_auth_pool
+
+        gate = threading.Event()
+        ran = []
+        blocker = basic_auth_pool._BASIC_AUTH_EXECUTOR.submit(gate.wait, 10)  # the one verifier thread is busy
+        try:
+            with patch.object(basic_auth_pool, "BASIC_AUTH_WAIT_SECONDS", 0.2):
+                with pytest.raises(basic_auth_pool.BasicAuthSaturated):
+                    await basic_auth_pool.verify_basic_credential_staged(
+                        lambda u, p: "candidate", lambda c, p: ran.append(1) or TokenCheck.OK, lambda u, p: TokenCheck.OK, "alice", "pw"
+                    )
+        finally:
+            gate.set()
+            blocker.result(5)
+        await asyncio.sleep(0.2)
+        assert ran == [], "work that never started was dropped"
+        assert basic_auth_pool._pending == 0
+
+    @pytest.mark.asyncio
+    async def test_a_hung_lookup_is_a_503_not_a_401(self):
+        from mlflow_oidc_auth import basic_auth_pool
+
+        gate = threading.Event()
+        store = MagicMock()
+        store.lookup_user_token.side_effect = lambda u, p: gate.wait(10) and TokenCheck.UNKNOWN_USER
+        mw._refusal_log.clear()
+        try:
+            with patch.object(mw, "_real_store", return_value=store), patch.object(basic_auth_pool, "BASIC_AUTH_WAIT_SECONDS", 0.2):
+                import base64
+
+                header = "Basic " + base64.b64encode(b"alice:secret").decode()
+                answer = await AuthMiddleware(MagicMock())._authenticate_basic_auth(header)
+        finally:
+            gate.set()
+        assert answer == (False, None, mw._UNAVAILABLE_MESSAGE)
+
+
+class TestGroupPluginIsCalledOnceAndOnlyWhenNeeded:
+    @staticmethod
+    def _env(audience="aud", issuer="iss", exists=False, provisioning="jit"):
+        from types import SimpleNamespace
+
+        provider = SimpleNamespace(
+            id="default",
+            interactive=True,
+            type="oidc",
+            audience=audience,
+            issuer=issuer,
+            provisioning=provisioning,
+            admin_source="groups",
+            group_sync="enforce",
+        )
+        users = set(["existing@example.com"]) if exists else set()
+        store = MagicMock()
+        store.has_user.side_effect = lambda name: name in users
+        created = []
+
+        def create_user(username, **kw):
+            created.append(username)
+            users.add(username)
+
+        async def fake_validate(token, validator=None):
+            return {"email": f"{token}@example.com", "sub": token}
+
+        return provider, store, created, create_user, fake_validate
+
+    @pytest.mark.asyncio
+    async def test_twenty_parallel_first_requests_call_the_plugin_once_and_all_succeed(self):
+        provider, store, created, create_user, fake_validate = self._env()
+        calls = []
+
+        def plugin(plugin_name, token, kwargs):
+            calls.append(token)
+            threading.Event().wait(0.2)  # slow enough that every request is in flight
+            return ["g"]
+
+        async def validate(token, validator=None):
+            return {"email": "newbie@example.com", "sub": "s1"}  # one user, twenty tokens
+
+        mw._NOT_PROVISIONABLE.clear()
+        middleware = AuthMiddleware(MagicMock())
+        with contextlib.ExitStack() as stack:
+            for p in (
+                patch.object(mw, "validate_token_async", validate),
+                patch.object(AuthMiddleware, "_provider_for", return_value=provider),
+                patch.object(mw.config.AUTH_PROVIDERS, "providers", [provider]),
+                patch.object(mw.config, "OIDC_PROVISION_ON_BEARER_AUTH", True),
+                patch.object(mw.config, "OIDC_GROUP_DETECTION_PLUGIN", "plugin"),
+                patch.object(mw.config, "OIDC_GROUP_NAME", ["g"]),
+                patch.object(mw, "store", store),
+                patch.object(mw, "call_group_detection_plugin", plugin),
+                patch("mlflow_oidc_auth.auth.resolve_token_provider", return_value=provider),
+                patch("mlflow_oidc_auth.user.create_user", create_user),
+                patch("mlflow_oidc_auth.user.populate_groups", return_value=[]),
+                patch("mlflow_oidc_auth.user.update_user"),
+                patch("mlflow_oidc_auth.provisioning_policy.groups_to_apply", return_value=["g"]),
+            ):
+                stack.enter_context(p)
+            results = await asyncio.gather(*[middleware._authenticate_bearer_token(f"Bearer t{i}") for i in range(20)])
+        assert len(calls) == 1, calls
+        assert all(r == (True, "newbie@example.com", "") for r in results), results
+        assert created == ["newbie@example.com"]
+        assert not mw._plugin_inflight
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("variant", [{"audience": None}, {"issuer": None}, {"exists": True}, {"provisioning": "scim"}])
+    async def test_a_token_policy_would_decline_or_an_existing_account_never_reaches_the_plugin(self, variant):
+        provider, store, created, create_user, fake_validate = self._env(**variant)
+        plugin = MagicMock(return_value=["g"])
+
+        async def validate(token, validator=None):
+            return {"email": "existing@example.com" if variant.get("exists") else "x@example.com", "sub": "s1"}
+
+        mw._NOT_PROVISIONABLE.clear()
+        with contextlib.ExitStack() as stack:
+            for p in (
+                patch.object(mw, "validate_token_async", validate),
+                patch.object(AuthMiddleware, "_provider_for", return_value=provider),
+                patch.object(mw.config.AUTH_PROVIDERS, "providers", [provider]),
+                patch.object(mw.config, "OIDC_PROVISION_ON_BEARER_AUTH", True),
+                patch.object(mw.config, "OIDC_GROUP_DETECTION_PLUGIN", "plugin"),
+                patch.object(mw, "store", store),
+                patch.object(mw, "call_group_detection_plugin", plugin),
+                patch("mlflow_oidc_auth.auth.resolve_token_provider", return_value=provider),
+            ):
+                stack.enter_context(p)
+            await AuthMiddleware(MagicMock())._authenticate_bearer_token("Bearer tok")
+        plugin.assert_not_called()
+
+
+class TestLockFreeServiceAccountPassStoreOutage:
+    def test_a_store_outage_is_a_503_not_a_skipped_provisioning(self):
+        from sqlalchemy.exc import OperationalError
+        from types import SimpleNamespace
+
+        provider = SimpleNamespace(id="cluster", type="k8s", audience="a", issuer="i", namespace_allowlist=("team-a",))
+        broken = MagicMock()
+        broken.has_user.side_effect = OperationalError("s", {}, Exception("database is locked"))
+        with patch.object(mw, "store", broken), patch.object(mw.config, "OIDC_PROVISION_ON_BEARER_AUTH", True):
+            with pytest.raises(auth_module.AuthUnavailable):
+                AuthMiddleware(MagicMock())._authenticate_service_account("tok", {"sub": "system:serviceaccount:team-a:trainer"}, provider, False)
+
+
+class TestCredentialFilesThatCannotBeRead:
+    @pytest.mark.parametrize("failure", [FileNotFoundError("ca.crt"), PermissionError("token")])
+    def test_an_oserror_from_the_ca_or_credential_callable_is_permanent_and_logged_once(self, failure, caplog):
+        auth_module._fetch_fault_log.clear()
+
+        def unreadable():
+            raise failure
+
+        with caplog.at_level(logging.DEBUG, logger=auth_module.logger.name):
+            for verify, token in ((unreadable, None), (None, unreadable)):
+                for _ in range(2):
+                    with pytest.raises(auth_module.JwksFetchPermanent):
+                        auth_module._fetch_jwks("https://idp/jwks", label="provider p1", direct=True, verify=verify, auth_token=token)
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert len(errors) == 1, "logged once per window per source"

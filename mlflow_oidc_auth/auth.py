@@ -572,10 +572,16 @@ def _fetch_jwks(
     # cluster's CA or token is file I/O that a cache hit must not pay for, and a missing CA bundle
     # (a ``ValueError``) is configuration, answered like any other permanent fault.
     try:
-        if callable(verify):
-            verify = verify()
-        if callable(auth_token):
-            auth_token = auth_token()
+        try:
+            if callable(verify):
+                verify = verify()
+            if callable(auth_token):
+                auth_token = auth_token()
+        except OSError as e:
+            # The cluster's CA bundle or credential could not be read (missing, unreadable): this server's
+            # own configuration, which a retry does not fix.
+            _log_permanent_fetch_fault(label, e)
+            raise JwksFetchPermanent(f"JWKS source for {label} is misconfigured: {type(e).__name__}") from e
         if verify is None:
             verify = config.OIDC_VERIFY_SSL
         # Only sent when there is one: the API server needs the pod's credential, a public IdP must
