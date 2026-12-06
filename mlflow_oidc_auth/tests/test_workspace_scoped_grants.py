@@ -668,6 +668,31 @@ class TestTheExperimentListAgreesWithTheSingleCheck:
         _clear_cache()
         assert [row["name"] for row in api.alice.get(f"{USERS_API}/{ALICE}/gateways/endpoints").json()] == ["ep"]
 
+    def test_the_per_user_gateway_list_counts_fallbacks_as_on_main_except_header_less(self, api, store, monkeypatch):
+        from mlflow_oidc_auth.utils import permissions
+
+        counts = {}
+        monkeypatch.setattr(permissions, "_FALLBACK_COUNTS", counts)
+        monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", "READ")
+        monkeypatch.setattr("mlflow_oidc_auth.routers.user_permissions.fetch_all_gateway_endpoints", lambda: [{"name": "ep"}])
+        store.create_workspace_permission("default", ALICE, "READ")
+        store.create_workspace_permission("team-a", ALICE, "EDIT")
+        _clear_cache()
+
+        # Header-less with workspaces on: exempt from the counters.
+        assert [row["name"] for row in api.alice.get(f"{USERS_API}/{ALICE}/gateways/endpoints").json()] == ["ep"]
+        assert counts == {}
+
+        # A request naming a workspace: the workspace permission decides, the row is the same as before.
+        named = api.alice.get(f"{USERS_API}/{ALICE}/gateways/endpoints", headers={"X-MLFLOW-WORKSPACE": "team-a"}).json()
+        assert named == [{"name": "ep", "permission": "EDIT", "kind": "workspace"}]
+
+        # Workspaces off: the list counts the default-permission fallback, as on main.
+        monkeypatch.setattr(config, "MLFLOW_ENABLE_WORKSPACES", False)
+        _clear_cache()
+        assert [row["name"] for row in api.alice.get(f"{USERS_API}/{ALICE}/gateways/endpoints").json()] == ["ep"]
+        assert counts == {"gateway_endpoint": 1}
+
     def test_a_request_naming_a_workspace_lists_its_experiments(self, api, store, listing, monkeypatch):
         monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", "NO_PERMISSIONS")
         store.create_workspace_permission("team-b", ALICE, "MANAGE")

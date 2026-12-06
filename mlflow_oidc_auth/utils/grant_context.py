@@ -572,7 +572,14 @@ def _request_workspace() -> str | None:
 
 
 def grants_read(permission: Optional[Permission]) -> bool:
-    """Whether a workspace permission (None: none held) is at least ``READ``: the one workspace-access test."""
+    """Whether a workspace permission (None: none held) is at least ``READ``: the one workspace-access test.
+
+    Parameters:
+        permission: The caller's permission on a workspace, or None when none is held.
+
+    Returns:
+        True when the permission grants read access.
+    """
     return permission is not None and permission.can_read
 
 
@@ -690,11 +697,22 @@ class GrantContext:
         ``grant_workspace`` (``current_grant_workspace()``) is the same name, since both read MLflow's
         normalized request workspace, then ``MLFLOW_WORKSPACE``, then ``default`` (a parity test pins
         that for a provider default, the variable and a padded variable).
+
+        Returns:
+            The workspace name.
         """
         return self.grant_workspace
 
     def experiment_in_served_workspace(self, experiment_id: str, lookup: Callable[[str], bool]) -> bool:
-        """Whether MLflow finds the experiment in the served workspace, asked once per experiment id."""
+        """Whether MLflow finds the experiment in the served workspace, asked once per experiment id.
+
+        Parameters:
+            experiment_id: The experiment to look for.
+            lookup: Asks MLflow whether it finds an experiment id in the request's workspace.
+
+        Returns:
+            The answer, memoized for this context.
+        """
         key = str(experiment_id)
         if key not in self._in_served_workspace:
             self._in_served_workspace[key] = bool(lookup(key))
@@ -715,6 +733,9 @@ class GrantContext:
         MLflow's own search of the served workspace is denied to a caller without ``READ`` there
         (``hooks.after_request._search_scope_denied``). False when workspaces are off or the request
         names a workspace (its fallback gates it).
+
+        Returns:
+            True when the caller cannot read the served workspace of a header-less request.
         """
         if not self.names_no_workspace:
             return False

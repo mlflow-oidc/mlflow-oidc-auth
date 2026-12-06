@@ -250,3 +250,34 @@ class TestFailuresAreLoggedOncePerRequest:
         assert len(warnings) == 1
         assert "RuntimeError" in warnings[0].getMessage()
         assert "secret-name" not in warnings[0].getMessage()
+
+    def test_the_count_is_of_failed_rows_and_missing_resources_log_only_at_debug(self, monkeypatch, caplog):
+        import logging
+
+        from mlflow.exceptions import MlflowException
+        from mlflow.protos.databricks_pb2 import RESOURCE_DOES_NOT_EXIST
+
+        def decide(ctx, resource_type, name, **kwargs):
+            if name == "gone":
+                raise MlflowException("gone", RESOURCE_DOES_NOT_EXIST)
+            return PermissionResult(MANAGE, "user")
+
+        monkeypatch.setattr(batch_permissions, "resolve", decide)
+        with caplog.at_level(logging.WARNING):
+            result = filter_manageable_gateway_endpoints("alice", [{"name": "a"}, {"name": "gone"}, {"name": "b"}])
+        assert [e["name"] for e in result] == ["a", "b"]
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    def test_the_warning_counts_only_the_rows_that_failed(self, monkeypatch, caplog):
+        import logging
+
+        def decide(ctx, resource_type, name, **kwargs):
+            if name == "bad":
+                raise RuntimeError("boom")
+            return PermissionResult(MANAGE, "user")
+
+        monkeypatch.setattr(batch_permissions, "resolve", decide)
+        with caplog.at_level(logging.WARNING):
+            filter_manageable_gateway_endpoints("alice", [{"name": "a"}, {"name": "bad"}, {"name": "b"}])
+        message = next(r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+        assert "1 item(s)" in message and "RuntimeError" in message

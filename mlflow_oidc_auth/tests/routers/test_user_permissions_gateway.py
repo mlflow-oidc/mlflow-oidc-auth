@@ -443,7 +443,7 @@ class TestUserGatewayEndpointPermissionsList:
         with (
             patch(f"{_UP}.fetch_all_gateway_endpoints", return_value=endpoints),
             patch(
-                f"{_UP}.effective_gateway_endpoint_permission",
+                f"{_UP}.resolve",
                 side_effect=[
                     _make_perm_result("MANAGE", "user"),
                     _make_perm_result("READ", "regex"),
@@ -464,7 +464,7 @@ class TestUserGatewayEndpointPermissionsList:
         with (
             patch(f"{_UP}.fetch_all_gateway_endpoints", return_value=endpoints),
             patch(
-                f"{_UP}.effective_gateway_endpoint_permission",
+                f"{_UP}.resolve",
                 side_effect=[
                     _make_perm_result("READ", "user"),
                     _make_perm_result("NO_PERMISSIONS", "default"),
@@ -494,7 +494,7 @@ class TestUserGatewayModelDefinitionPermissionsList:
         with (
             patch(f"{_UP}.fetch_all_gateway_model_definitions", return_value=models),
             patch(
-                f"{_UP}.effective_gateway_model_definition_permission",
+                f"{_UP}.resolve",
                 side_effect=[
                     _make_perm_result("MANAGE", "user"),
                     _make_perm_result("READ", "regex"),
@@ -514,7 +514,7 @@ class TestUserGatewayModelDefinitionPermissionsList:
         with (
             patch(f"{_UP}.fetch_all_gateway_model_definitions", return_value=models),
             patch(
-                f"{_UP}.effective_gateway_model_definition_permission",
+                f"{_UP}.resolve",
                 side_effect=[
                     _make_perm_result("READ", "user"),
                     _make_perm_result("NO_PERMISSIONS", "default"),
@@ -544,7 +544,7 @@ class TestUserGatewaySecretPermissionsList:
         with (
             patch(f"{_UP}.fetch_all_gateway_secrets", return_value=secrets),
             patch(
-                f"{_UP}.effective_gateway_secret_permission",
+                f"{_UP}.resolve",
                 side_effect=[
                     _make_perm_result("MANAGE", "user"),
                     _make_perm_result("READ", "regex"),
@@ -565,7 +565,7 @@ class TestUserGatewaySecretPermissionsList:
         with (
             patch(f"{_UP}.fetch_all_gateway_secrets", return_value=secrets),
             patch(
-                f"{_UP}.effective_gateway_secret_permission",
+                f"{_UP}.resolve",
                 side_effect=[
                     _make_perm_result("READ", "user"),
                     _make_perm_result("NO_PERMISSIONS", "default"),
@@ -615,8 +615,7 @@ def test_list_other_user_resolves_the_target_only_for_manageable_resources(authe
     resolve = MagicMock(side_effect=lambda name, user: _make_perm_result("MANAGE" if name == manageable else "READ", "user"))
     with (
         patch(f"{_UP}.{fetch}", return_value=items),
-        patch(f"{_UP}.{resolver}", resolve),
-        patch(f"mlflow_oidc_auth.utils.permissions.{resolver}", resolve),
+        patch(f"{_UP}.resolve", side_effect=lambda ctx, resource_type, name, **kwargs: resolve(name, ctx.username)),
         # The caller's filter resolves every row against one bulk grant context (issue #460).
         patch("mlflow_oidc_auth.utils.batch_permissions.resolve", side_effect=lambda ctx, resource_type, name, **kwargs: resolve(name, ctx.username)),
     ):

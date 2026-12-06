@@ -69,12 +69,7 @@ from mlflow_oidc_auth.utils.batch_permissions import (
     filter_manageable_gateway_secrets,
     gate_header_less,
 )
-from mlflow_oidc_auth.utils.grant_context import load_grant_context
-from mlflow_oidc_auth.utils.permissions import (
-    effective_gateway_endpoint_permission,
-    effective_gateway_model_definition_permission,
-    effective_gateway_secret_permission,
-)
+from mlflow_oidc_auth.utils.grant_context import GATEWAY_ENDPOINT, GATEWAY_MODEL_DEFINITION, GATEWAY_SECRET, load_grant_context, resolve
 
 from ._permission_routes import ADMIN, CALLER, SCORER_KEYS, USER, Failure, Route, add_route, exact_routes, pattern_fields, regex_names, regex_routes
 from ._prefix import USER_PERMISSIONS_ROUTER_PREFIX
@@ -537,7 +532,7 @@ def _gateway_routes(
     paths: Tuple[str, str, str, str],
     fetch: Callable[[], List[dict]],
     name_of: Callable[[dict], str],
-    effective: Callable[[str, str], Any],
+    resource_type: str,
     manageable: Callable[[str, List[dict]], List[dict]],
     calls: Dict[str, Callable[..., Any]],
 ) -> None:
@@ -548,7 +543,7 @@ def _gateway_routes(
     :param paths: The listing, grant, pattern and pattern-detail paths.
     :param fetch: Lists the gateway resources.
     :param name_of: The name of one listed resource ("" to skip it).
-    :param effective: Resolves a user's effective permission on a resource.
+    :param resource_type: The grant-context resource type the listed resources are resolved as.
     :param manageable: Keeps the listed resources a user can manage.
     :param calls: The store methods, by op (``create``, ``get``, ...; ``*_pattern`` for pattern grants).
     """
@@ -562,13 +557,14 @@ def _gateway_routes(
             # Drop what the caller cannot manage first, so only the survivors resolve the target user.
             resources = manageable(a.current_username, resources)
         results: list[NamedPermissionSummary] = []
-        # A header-less request's fallback rows are held to the served workspace, as every list is.
+        # One bulk context resolves every row. A header-less request's fallback rows are held to the served
+        # workspace and do not count toward the fallback counters, as in every other list.
         ctx = load_grant_context(a.username, bulk=True)
         for resource in resources:
             resource_name = name_of(resource)
             if not resource_name:
                 continue
-            perm_result = gate_header_less(ctx, effective(resource_name, a.username))
+            perm_result = gate_header_less(ctx, resolve(ctx, resource_type, resource_name, record_fallback=not ctx.names_no_workspace))
             if a.is_admin or other_user or perm_result.permission.name != NO_PERMISSIONS.name:
                 results.append(NamedPermissionSummary(name=resource_name, permission=perm_result.permission.name, kind=perm_result.kind))
         return results
@@ -650,7 +646,7 @@ _gateway_routes(
     ),
     fetch=lambda: fetch_all_gateway_endpoints(),
     name_of=lambda ep: ep.get("name", ""),
-    effective=lambda name, username: effective_gateway_endpoint_permission(name, username),
+    resource_type=GATEWAY_ENDPOINT,
     manageable=lambda username, resources: filter_manageable_gateway_endpoints(username, resources),
     calls={
         "create": lambda **kw: store.create_gateway_endpoint_permission(**kw),
@@ -682,7 +678,7 @@ _gateway_routes(
     ),
     fetch=lambda: fetch_all_gateway_model_definitions(),
     name_of=lambda md: md.get("name", ""),
-    effective=lambda name, username: effective_gateway_model_definition_permission(name, username),
+    resource_type=GATEWAY_MODEL_DEFINITION,
     manageable=lambda username, resources: filter_manageable_gateway_model_definitions(username, resources),
     calls={
         "create": lambda **kw: store.create_gateway_model_definition_permission(**kw),
@@ -714,7 +710,7 @@ _gateway_routes(
     ),
     fetch=lambda: fetch_all_gateway_secrets(),
     name_of=lambda secret: secret.get("secret_name") or secret.get("name") or secret.get("key", ""),
-    effective=lambda name, username: effective_gateway_secret_permission(name, username),
+    resource_type=GATEWAY_SECRET,
     manageable=lambda username, resources: filter_manageable_gateway_secrets(username, resources),
     calls={
         "create": lambda **kw: store.create_gateway_secret_permission(**kw),

@@ -39,6 +39,7 @@ from mlflow_oidc_auth.utils.grant_context import (
     REGISTERED_MODEL,
     GrantContext,
     grants_read,
+    is_not_found,
     load_grant_context,
     resolve,
 )
@@ -61,6 +62,15 @@ def gate_header_less(ctx: GrantContext, result: PermissionResult, in_served_work
     A list of a header-less request resolves many resources the caller did not name, so its
     fallbacks do not count toward the default-permission fallback counters and warnings (single
     checks do). With workspaces off, or a request naming a workspace, lists count as before.
+
+    Parameters:
+        ctx: The caller's grant context.
+        result: The resolved permission of one listed resource.
+        in_served_workspace: For an experiment whose entity names no workspace, asks whether MLflow
+            finds it in the served workspace.
+
+    Returns:
+        ``result``, a capped copy of it, or a ``workspace-deny`` result.
     """
     if result.kind != "fallback" or not ctx.names_no_workspace:
         return result
@@ -269,6 +279,8 @@ def _filter_manageable_by_name(username: str, resource_type: str, items: List, n
     ctx = load_grant_context(username, bulk=True)
     manageable = []
     failures: set = set()
+    failed_rows = 0
+    all_not_found = True
     for item in items:
         name = name_of(item)
         if not name:
@@ -279,9 +291,12 @@ def _filter_manageable_by_name(username: str, resource_type: str, items: List, n
         except Exception as error:
             # Fail closed per row: an error means the row is not manageable. Logged once per request,
             # by exception type only: for a gateway secret the name is the secret's name.
+            failed_rows += 1
             failures.add(type(error).__name__)
-    if failures:
-        logger.warning("Gateway permission check failed for %d item(s) (%s); treating them as not manageable", len(items), ", ".join(sorted(failures)))
+            all_not_found = all_not_found and is_not_found(error)
+    if failed_rows:
+        level = logger.debug if all_not_found else logger.warning
+        level("Gateway permission check failed for %d item(s) (%s); treating them as not manageable", failed_rows, ", ".join(sorted(failures)))
     return manageable
 
 
