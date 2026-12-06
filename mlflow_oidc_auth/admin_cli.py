@@ -181,12 +181,11 @@ def _warn_if_cache_not_shared(removed_rows: int) -> None:
     if not removed_rows or _cache_warned or getattr(config, "CACHE_BACKEND", "local") == "redis":
         return
     _cache_warned = True
+    # Fixed text only: no configuration value is logged.
     logger.warning(
-        "Removed %d permission row(s) with CACHE_BACKEND=%s: the permission cache is not shared with the tracking server, "
-        "so the tracking server may keep serving these grants for up to PERMISSION_CACHE_TTL_SECONDS (%s).",
+        "Removed %d permission row(s), but CACHE_BACKEND is not redis: the permission cache is not shared with the tracking server, "
+        "so the tracking server may keep serving these grants for up to PERMISSION_CACHE_TTL_SECONDS.",
         removed_rows,
-        getattr(config, "CACHE_BACKEND", "local"),
-        getattr(config, "PERMISSION_CACHE_TTL_SECONDS", "?"),
     )
 
 
