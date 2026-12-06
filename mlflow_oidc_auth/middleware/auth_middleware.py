@@ -24,6 +24,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
 from mlflow_oidc_auth import basic_auth_pool
+from mlflow_oidc_auth.bounded_pool import BoundedPool
 from mlflow_oidc_auth.audit import emit_audit_event
 from mlflow_oidc_auth.auth import AuthUnavailable, validate_token, validate_token_async
 from mlflow_oidc_auth.config import config
@@ -67,6 +68,13 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 # database/hash verification at a time while also blocking every unrelated request (issue #244).
 # Verification now runs on the one bounded thread in ``basic_auth_pool``: one at a time, a bounded
 # queue, and a retryable 503 when it is full. The FastAPI dependencies verify nothing (identity-only).
+
+
+# The blocking database lookups of the bearer path (identity binding, provisioning, the user's
+# auth facts) run here, off the event loop, in a copy of the request's context. They never write the
+# ContextVars the request needs (``_WORKLOAD_BEARER``, ``_BEARER_IDENTITY``): those are set on the
+# loop from what the lookups return. The statement count is unchanged: the same calls, elsewhere.
+_AUTH_DB_POOL = BoundedPool(workers=8, name="mlflow-oidc-auth-db")
 
 
 def _is_store_unavailable(error: BaseException) -> bool:
@@ -1044,8 +1052,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
             # A token whose keys are cached is validated right here: that is CPU only, so it neither
             # waits for nor occupies a pool thread. Only one that needs the IdP (a cache miss, a
             # fetch already in flight, or a key rotation) goes to the bounded pool, where the
-            # synchronous HTTP cannot block the event loop (#244). Only validation moves; the
-            # ContextVar writes and DB lookups below must stay in this task so the markers reach
+            # synchronous HTTP cannot block the event loop (#244). The DB lookups below run in
+            # ``_AUTH_DB_POOL`` too; the ContextVar writes stay in this task so the markers reach
             # ``dispatch``.
             payload = await validate_token_async(token, validate_token)
 
@@ -1063,7 +1071,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 # other provider's tokens are named.
                 _WORKLOAD_BEARER.set(True)
                 _BEARER_IDENTITY.set((_KUBERNETES_BEARER, provider))
-                return self._authenticate_service_account(token, payload, provider)
+                return await _AUTH_DB_POOL.run(self._authenticate_service_account, token, payload, provider)
 
             # Extract username from configured fields. extract_username guarantees a
             # non-empty, normalized username whenever it returns no error.
@@ -1071,12 +1079,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
             if error_msg:
                 return False, None, error_msg
 
-            username, creating = _bearer_identity(provider, payload, username)
+            username, creating = await _AUTH_DB_POOL.run(_bearer_identity, provider, payload, username)
             if username is None:
                 return False, None, "This account cannot be used here"
 
-            self._maybe_provision_bearer_user(username, token, payload)
-            if creating and not _bound_to_identity(provider, payload, username):
+            await _AUTH_DB_POOL.run(self._maybe_provision_bearer_user, username, token, payload)
+            if creating and not await _AUTH_DB_POOL.run(_bound_to_identity, provider, payload, username):
                 return False, None, "This account cannot be used here"
             subject = payload.get("sub")
             _BEARER_IDENTITY.set((provider, subject.strip() if isinstance(subject, str) else ""))
@@ -1392,7 +1400,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
                         )
                     return await self._deny(request, path)
             else:
-                is_admin, is_active, denial_reason, account = self._get_user_auth_facts(username)
+                try:
+                    is_admin, is_active, denial_reason, account = await _AUTH_DB_POOL.run(self._get_user_auth_facts, username)
+                except AuthUnavailable as e:
+                    _log_refusal("auth_db", "Authentication lookup refused, queue full: %s" % type(e).__name__)
+                    return JSONResponse(
+                        status_code=503,
+                        content=auth_unavailable_body(),
+                        headers={"Retry-After": str(_UNAVAILABLE_RETRY_AFTER_SECONDS)},
+                    )
                 if is_active:
                     method = _auth_method(request, workload_bearer=workload_bearer)
                     refusal = _service_account_denial(username, account[0], account[1], method, bearer_identity, is_admin)

@@ -4,7 +4,6 @@ import asyncio
 import base64
 import logging
 import threading
-import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -84,23 +83,23 @@ class TestBearerValidationOffTheLoop:
 
     @pytest.mark.asyncio
     async def test_a_slow_jwks_fetch_does_not_block_the_loop(self, middleware):
+        gate = threading.Event()
+        observed = []
+
         def slow(token):
-            time.sleep(0.5)  # stands in for a synchronous JWKS fetch
+            observed.append(gate.wait(10))  # stands in for a synchronous JWKS fetch; ends only when the loop has run
             raise ValueError("stop here")
 
-        ticks = 0
+        async def loop_progress():
+            for _ in range(3):
+                await asyncio.sleep(0)
+            gate.set()  # reachable only if the event loop is free while the validator waits
 
-        async def ticker():
-            nonlocal ticks
-            while True:
-                await asyncio.sleep(0.01)
-                ticks += 1
-
-        task = asyncio.create_task(ticker())
+        task = asyncio.create_task(loop_progress())
         with patch.object(mw, "validate_token", _needs_fetch_once(slow)):
             await middleware._authenticate_bearer_token("Bearer tok")
-        task.cancel()
-        assert ticks >= 10, "the event loop stalled while the token was being validated"
+        await task
+        assert observed == [True], "the event loop stalled while the token was being validated"
 
 
 class TestFailedBasicAuthCredentials:
@@ -402,74 +401,100 @@ class TestBasicAuthVerificationIsBoundedAndNeverStarvedByDummies:
         asyncio.run(run())
         assert basic_auth_pool._pending == before
 
+    class _Clock:
+        """A controllable ``time`` for the pool: only what the pool reads."""
+
+        def __init__(self):
+            self.now = 0.0
+
+        def perf_counter(self):
+            return self.now
+
     @pytest.mark.asyncio
     async def test_a_failure_is_padded_with_asyncio_sleep_only_while_legacy_secrets_exist(self):
         from mlflow_oidc_auth import basic_auth_pool
 
-        sleeps = []
+        clock, sleeps = self._Clock(), []
 
         async def fake_sleep(seconds):
             sleeps.append(seconds)
 
-        with patch.object(basic_auth_pool.asyncio, "sleep", fake_sleep):
+        def verify(outcome, took=0.1):
+            def check(u, p):
+                clock.now += took  # what the verification itself costs
+                return outcome
+
+            return check
+
+        with patch.object(basic_auth_pool, "time", clock), patch.object(basic_auth_pool.asyncio, "sleep", fake_sleep):
             with patch.object(basic_auth_pool, "legacy_padding_seconds", return_value=0.0):
-                assert await basic_auth_pool.verify_basic_credential(lambda u, p: TokenCheck.UNKNOWN_USER, "a", "b") is TokenCheck.UNKNOWN_USER
+                await basic_auth_pool.verify_basic_credential(verify(TokenCheck.UNKNOWN_USER), "a", "b")
             assert sleeps == [], "nothing is padded when the flag is false"
             with patch.object(basic_auth_pool, "legacy_padding_seconds", return_value=0.5):
-                assert await basic_auth_pool.verify_basic_credential(lambda u, p: TokenCheck.OK, "a", "b") is TokenCheck.OK
+                assert await basic_auth_pool.verify_basic_credential(verify(TokenCheck.OK), "a", "b") is TokenCheck.OK
                 assert sleeps == [], "a success is never padded"
-                await basic_auth_pool.verify_basic_credential(lambda u, p: TokenCheck.MISMATCH, "a", "b")
-        assert len(sleeps) == 1 and 0.4 < sleeps[0] <= 0.5, "the remaining time to the measured legacy cost"
+                await basic_auth_pool.verify_basic_credential(verify(TokenCheck.MISMATCH), "a", "b")
+        assert sleeps == [pytest.approx(0.4)], "the measured cost minus what the verification already took"
 
     @pytest.mark.asyncio
     async def test_a_failure_already_as_slow_as_a_legacy_verify_is_not_padded(self):
         from mlflow_oidc_auth import basic_auth_pool
 
-        sleeps = []
+        clock, sleeps = self._Clock(), []
 
         async def fake_sleep(seconds):
             sleeps.append(seconds)
 
         def slow(u, p):
-            time.sleep(0.05)
+            clock.now += 0.05
             return TokenCheck.MISMATCH
 
-        with patch.object(basic_auth_pool.asyncio, "sleep", fake_sleep), patch.object(basic_auth_pool, "legacy_padding_seconds", return_value=0.01):
-            await basic_auth_pool.verify_basic_credential(slow, "a", "b")
+        with patch.object(basic_auth_pool, "time", clock), patch.object(basic_auth_pool.asyncio, "sleep", fake_sleep):
+            with patch.object(basic_auth_pool, "legacy_padding_seconds", return_value=0.01):
+                await basic_auth_pool.verify_basic_credential(slow, "a", "b")
         assert sleeps == []
 
     @pytest.mark.asyncio
     async def test_the_padding_holds_no_thread_so_a_valid_verification_is_not_delayed(self):
         from mlflow_oidc_auth import basic_auth_pool
 
-        with patch.object(basic_auth_pool, "legacy_padding_seconds", return_value=1.5):
+        release = asyncio.Event()
+        parked = []
+
+        async def parked_sleep(seconds):
+            parked.append(seconds)
+            await release.wait()  # a padded failure waits here, on the loop
+
+        with patch.object(basic_auth_pool.asyncio, "sleep", parked_sleep), patch.object(basic_auth_pool, "legacy_padding_seconds", return_value=1.5):
             failures = [asyncio.create_task(basic_auth_pool.verify_basic_credential(lambda u, p: TokenCheck.UNKNOWN_USER, f"u{i}", "x")) for i in range(20)]
-            await asyncio.sleep(0.1)  # every failure has been verified and is now sleeping on the loop
-            started = time.perf_counter()
+            while len(parked) < 20:
+                await asyncio.get_running_loop().run_in_executor(None, threading.Event().wait, 0)  # yield to the loop and the pool
             assert await basic_auth_pool.verify_basic_credential(lambda u, p: TokenCheck.OK, "a", "b") is TokenCheck.OK
-            assert time.perf_counter() - started < 0.5, "the single verification thread is free while failures are padded"
-            for t in failures:
-                t.cancel()
-            await asyncio.gather(*failures, return_exceptions=True)
+            assert not any(t.done() for t in failures), "the failures are still parked while the valid verification completed"
+            release.set()
+            await asyncio.gather(*failures)
 
     @pytest.mark.asyncio
     async def test_queue_delay_does_not_eat_the_padding(self):
         from mlflow_oidc_auth import basic_auth_pool
 
-        sleeps = []
+        clock, sleeps = self._Clock(), []
+        real_sleep = asyncio.sleep
 
         async def fake_sleep(seconds):
             sleeps.append(seconds)
 
         release = threading.Event()
         blocker = asyncio.get_running_loop().run_in_executor(basic_auth_pool._BASIC_AUTH_EXECUTOR, release.wait, 10)
-        with patch.object(basic_auth_pool.asyncio, "sleep", fake_sleep), patch.object(basic_auth_pool, "legacy_padding_seconds", return_value=0.5):
-            waiting = asyncio.ensure_future(basic_auth_pool.verify_basic_credential(lambda u, p: TokenCheck.MISMATCH, "a", "b"))
-            await asyncio.get_running_loop().run_in_executor(None, time.sleep, 0.3)  # it sits in the queue for 0.3s
-            release.set()
-            await blocker
-            await waiting
-        assert len(sleeps) == 1 and sleeps[0] > 0.4, f"the 0.3s queue wait must not be subtracted: {sleeps}"
+        with patch.object(basic_auth_pool, "time", clock), patch.object(basic_auth_pool.asyncio, "sleep", fake_sleep):
+            with patch.object(basic_auth_pool, "legacy_padding_seconds", return_value=0.5):
+                waiting = asyncio.ensure_future(basic_auth_pool.verify_basic_credential(lambda u, p: TokenCheck.MISMATCH, "a", "b"))
+                await real_sleep(0)  # the request is now queued behind the blocker
+                clock.now += 5.0  # a long wait in the queue
+                release.set()
+                await blocker
+                await waiting
+        assert sleeps == [0.5], "the time spent queued is not subtracted: the padding counts from when verification began"
 
     @pytest.mark.asyncio
     async def test_the_cap_is_a_setting_and_zero_never_sheds(self):
@@ -580,3 +605,107 @@ class TestStoreErrorIsUnavailableNotACredentialFailure:
             assert mw._is_store_unavailable(e), e
         for e in (DataError("s", {}, Exception()), ValueError("x"), RuntimeError("x")):
             assert not mw._is_store_unavailable(e), e
+
+
+class TestBearerDatabaseWorkRunsOffTheLoop:
+    """``_bearer_identity``/provisioning/``_get_user_auth_facts`` run in a bounded pool, in a copy of the context."""
+
+    def _app(self, seen):
+        from fastapi import FastAPI, Request
+
+        app = FastAPI()
+        app.add_middleware(AuthMiddleware)
+
+        @app.get("/health")
+        async def health():
+            return {"ok": True}
+
+        @app.get("/api/2.0/mlflow/experiments/search")
+        async def search(request: Request):
+            seen["username"] = request.state.username
+            seen["context"] = request.scope.get("mlflow_oidc_auth_context") or request.scope.get(mw.AUTH_CONTEXT_KEY)
+            seen["bearer_identity"] = mw._BEARER_IDENTITY.get()
+            seen["workload"] = mw._WORKLOAD_BEARER.get()
+            return {}
+
+        return app
+
+    @pytest.mark.asyncio
+    async def test_a_slow_auth_facts_lookup_does_not_stall_a_concurrent_request(self):
+        import httpx
+
+        started, gate = threading.Event(), threading.Event()
+        threads = []
+
+        def slow_facts(self_, username):
+            threads.append(threading.current_thread())
+            started.set()
+            assert gate.wait(10)  # a blocking database call
+            return False, True, "", (False, None)
+
+        seen = {}
+        app = self._app(seen)
+
+        async def fake_validate(token, validator=None):
+            return {"email": "user@example.com"}
+
+        with (
+            patch.object(mw, "validate_token_async", fake_validate),
+            patch.object(AuthMiddleware, "_provider_for", return_value=None),
+            patch.object(AuthMiddleware, "_get_user_auth_facts", slow_facts),
+            patch.object(AuthMiddleware, "_maybe_provision_bearer_user", lambda *a, **k: None),
+        ):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                protected = asyncio.create_task(client.get("/api/2.0/mlflow/experiments/search", headers={"Authorization": "Bearer tok"}))
+                assert await asyncio.get_running_loop().run_in_executor(None, started.wait, 10)
+                health = await asyncio.wait_for(client.get("/health"), timeout=10)  # completes while the lookup is blocked
+                assert health.status_code == 200 and not protected.done()
+                gate.set()
+                response = await protected
+        assert response.status_code == 200
+        assert threads[0] is not threading.current_thread() and threads[0].name.startswith("mlflow-oidc-auth-db")
+        assert seen["username"] == "user@example.com"
+        assert seen["context"].username == "user@example.com" and seen["context"].is_admin is False
+        assert mw._BEARER_IDENTITY.get() is None and mw._WORKLOAD_BEARER.get() is False, "no ContextVar leaks out of the request"
+
+    @pytest.mark.asyncio
+    async def test_the_context_vars_are_set_on_the_loop_and_the_worker_sees_a_copy(self, middleware):
+        from mlflow_oidc_auth.bounded_pool import BoundedPool
+
+        pool = BoundedPool(workers=1, name="test-pool")
+        mw._BEARER_IDENTITY.set(("provider", "sub"))
+        try:
+
+            def read_and_write():
+                before = mw._BEARER_IDENTITY.get()
+                mw._BEARER_IDENTITY.set("changed in the worker")
+                return before
+
+            assert await pool.run(read_and_write) == ("provider", "sub"), "the worker reads the request's context"
+            assert mw._BEARER_IDENTITY.get() == ("provider", "sub"), "and its writes stay in its copy"
+        finally:
+            mw._BEARER_IDENTITY.set(None)
+
+    @pytest.mark.asyncio
+    async def test_overflow_is_a_503_not_a_401(self):
+        import httpx
+
+        seen = {}
+        app = self._app(seen)
+
+        async def fake_validate(token, validator=None):
+            return {"email": "user@example.com"}
+
+        saturated = MagicMock(side_effect=auth_module.AuthUnavailable("full"))
+
+        async def refuse(*a, **k):
+            return saturated()
+
+        with (
+            patch.object(mw, "validate_token_async", fake_validate),
+            patch.object(AuthMiddleware, "_provider_for", return_value=None),
+            patch.object(mw._AUTH_DB_POOL, "run", refuse),
+        ):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.get("/api/2.0/mlflow/experiments/search", headers={"Authorization": "Bearer tok"})
+        assert response.status_code == 503 and response.headers["Retry-After"]

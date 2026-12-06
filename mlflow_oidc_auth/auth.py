@@ -410,6 +410,10 @@ def _jwks_wait_limit() -> float:
     return 2 * float(config.OIDC_HTTP_TIMEOUT_SECONDS) + 5
 
 
+class JwksFetchPermanent(Exception):
+    """The key source is misconfigured or serves garbage: retrying cannot help, so tokens are refused (401), never a 503."""
+
+
 class JwksFetchFailed(requests.exceptions.RequestException):
     """Stands in for a fetch error that cannot be copied, so waiters still see a fetch failure (a 503, not a 401)."""
 
@@ -513,7 +517,7 @@ def _fetch_jwks(
             jwks_uri = url
         else:
             logger.debug("Fetching OIDC discovery metadata for %s", label)
-            metadata = http_client.get(url, timeout=timeout, verify=verify, allow_redirects=False, **extra).json()
+            metadata = _get_json(url, timeout=timeout, verify=verify, **extra)
             jwks_uri = metadata.get("jwks_uri")
             if not jwks_uri:
                 raise ValueError(f"No jwks_uri found in OIDC discovery metadata for {label}")
@@ -521,10 +525,73 @@ def _fetch_jwks(
         logger.debug("Fetching JWKS from %s", jwks_uri)
         # Redirects are not followed on either fetch: this decides which signatures are valid,
         # so a 302 must be a visible configuration error rather than a silent change of source.
-        return http_client.get(jwks_uri, timeout=timeout, verify=verify, allow_redirects=False, **extra).json()
-    except requests.exceptions.RequestException as e:
+        return _get_json(jwks_uri, timeout=timeout, verify=verify, **extra)
+    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, TimeoutError, JwksFetchFailed) as e:
+        # The IdP could not be reached or answered with a server fault: transient and retryable.
         logger.error("Failed to fetch JWKS for %s: %s", label, e)
         raise
+    except JwksFetchPermanent as e:
+        _log_permanent_fetch_fault(label, e)
+        raise
+    except requests.exceptions.HTTPError as e:
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if status is None or (isinstance(status, int) and (status >= 500 or status == 429)):
+            logger.error("Failed to fetch JWKS for %s: %s", label, e)
+            raise JwksFetchFailed(f"JWKS source answered {status or 'with an error'}") from e
+        _log_permanent_fetch_fault(label, e)
+        raise JwksFetchPermanent(f"JWKS source for {label} is misconfigured: HTTPError") from e
+    except (requests.exceptions.RequestException, ValueError) as e:
+        if isinstance(e, ValueError) and not isinstance(e, requests.exceptions.RequestException) and "jwks_uri" in str(e):
+            raise  # the discovery document names no key set: a configuration fault, reported as it always was
+        # A fault that retrying cannot fix (a bad URL, a 4xx, a body that is not JSON): the token is
+        # refused, and the operator is told which provider is misconfigured.
+        _log_permanent_fetch_fault(label, e)
+        raise JwksFetchPermanent(f"JWKS source for {label} is misconfigured: {type(e).__name__}") from e
+
+
+def _get_json(url: str, **kwargs: Any) -> Any:
+    """GET ``url`` (never following redirects) and decode its JSON body, classifying failures.
+
+    Parameters:
+        url: What to fetch.
+        kwargs: Passed to the HTTP client (timeout, verify, headers).
+
+    Returns:
+        The decoded body.
+
+    Raises:
+        JwksFetchFailed: A 5xx or 429 answer: the IdP is unwell or rate-limiting; retryable.
+        JwksFetchPermanent: Any other non-success status, or a body that is not JSON.
+        requests.exceptions.RequestException: Transport failures, classified by the caller.
+    """
+    response = http_client.get(url, allow_redirects=False, **kwargs)
+    status = getattr(response, "status_code", 200)
+    if isinstance(status, int) and (status >= 500 or status == 429):
+        raise JwksFetchFailed(f"JWKS source answered {status}")
+    if isinstance(status, int) and status >= 400:
+        raise JwksFetchPermanent(f"JWKS source answered {status}")
+    try:
+        return response.json()
+    except ValueError as e:  # includes requests' JSONDecodeError: an HTML or truncated body
+        raise JwksFetchPermanent("JWKS source returned a body that is not JSON") from e
+
+
+_fetch_fault_log: dict = {}
+_fetch_fault_log_lock = threading.Lock()
+
+
+def _log_permanent_fetch_fault(label: str, error: BaseException) -> None:
+    """Name the provider whose key source is misconfigured: ERROR once a minute per source, DEBUG after."""
+    now = time.monotonic()
+    with _fetch_fault_log_lock:
+        last = _fetch_fault_log.get(label)
+        loud = last is None or now - last >= 60.0
+        if loud:
+            _fetch_fault_log[label] = now
+    if loud:
+        logger.error("JWKS source for %s cannot be used (not retryable, tokens are refused): %s", label, type(error).__name__)
+    else:
+        logger.debug("JWKS source for %s still cannot be used: %s", label, type(error).__name__)
 
 
 def _get_provider_jwks(provider, force_refresh: bool = False) -> dict:
@@ -1124,8 +1191,9 @@ async def validate_token_async(token: str, validator: Optional[Callable[[str], A
     """
     try:
         return await _validate_token_async(token, validator or validate_token)
-    except (requests.exceptions.RequestException, TimeoutError) as e:
-        # Only the key-fetch path raises these: token content errors are joserfc's and ValueError.
+    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, JwksFetchFailed, TimeoutError) as e:
+        # Only the key-fetch path raises these, and only for a transient fault of the IdP or the
+        # network. A permanent one (``JwksFetchPermanent``) is not here: it is a 401.
         raise JwksUnavailable(f"identity provider keys unavailable: {type(e).__name__}") from e
 
 

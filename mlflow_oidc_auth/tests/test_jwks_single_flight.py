@@ -577,7 +577,9 @@ class TestRegisteredLeadershipIsAlwaysReleased:
 
 class TestNotJudgedIsRetryableNotInvalid:
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("error", [requests.exceptions.ConnectionError("down"), requests.exceptions.HTTPError("502"), TimeoutError("waited")])
+    @pytest.mark.parametrize(
+        "error", [requests.exceptions.ConnectionError("down"), requests.exceptions.ReadTimeout("slow"), auth.JwksFetchFailed("502"), TimeoutError("waited")]
+    )
     async def test_a_failed_or_slow_key_fetch_is_unavailable(self, error):
         def validator(token):
             raise error
@@ -929,3 +931,83 @@ class TestSignatureFailureLogLevels:
         unknown = [r.levelno for r in caplog.records if "unknown signing key id" in r.getMessage()]
         assert unknown == [logging.WARNING, logging.DEBUG, logging.DEBUG]
         assert [r.levelno for r in caplog.records if "bad signature" in r.getMessage()] == [logging.ERROR]
+
+
+class TestOnlyTheFetchPathIsRetryable:
+    """Transport faults and 5xx/429 are retryable (503); a misconfigured source is a 401 with an ERROR naming it."""
+
+    def _fetch(self, responder):
+        with patch.object(auth.http_client, "get", responder):
+            return auth._fetch_jwks("https://idp.example.com/jwks", label="provider p1", direct=True, verify=None, auth_token=None)
+
+    @staticmethod
+    def _response(status=200, body=None, json_error=False):
+        response = MagicMock()
+        response.status_code = status
+        if json_error:
+            response.json.side_effect = requests.exceptions.JSONDecodeError("Expecting value", "<html>", 0)
+        else:
+            response.json.return_value = body if body is not None else {"keys": []}
+        return response
+
+    @pytest.mark.parametrize("status", [500, 502, 503, 429])
+    def test_server_faults_and_rate_limits_are_transient(self, status):
+        with pytest.raises(auth.JwksFetchFailed):
+            self._fetch(lambda url, **kw: self._response(status))
+
+    @pytest.mark.parametrize("failure", [requests.exceptions.ConnectionError("refused"), requests.exceptions.ConnectTimeout("slow"), TimeoutError()])
+    def test_transport_failures_are_transient(self, failure):
+        def get(url, **kw):
+            raise failure
+
+        with pytest.raises(type(failure)):
+            self._fetch(get)
+
+    @pytest.mark.parametrize(
+        "make",
+        [
+            lambda: (_ for _ in ()).throw(requests.exceptions.MissingSchema("no scheme")),
+            lambda: (_ for _ in ()).throw(requests.exceptions.InvalidURL("bad")),
+            lambda: (_ for _ in ()).throw(requests.exceptions.InvalidSchema("bad")),
+        ],
+    )
+    def test_a_bad_url_is_permanent(self, make):
+        def get(url, **kw):
+            make()
+
+        with pytest.raises(auth.JwksFetchPermanent):
+            self._fetch(get)
+
+    @pytest.mark.parametrize("status", [400, 401, 403, 404])
+    def test_other_4xx_is_permanent(self, status):
+        with pytest.raises(auth.JwksFetchPermanent):
+            self._fetch(lambda url, **kw: self._response(status))
+
+    def test_an_html_or_bad_json_body_is_permanent(self):
+        with pytest.raises(auth.JwksFetchPermanent):
+            self._fetch(lambda url, **kw: self._response(200, json_error=True))
+
+    def test_a_permanent_fault_logs_an_error_naming_the_provider_once_per_window(self, caplog):
+        import logging
+
+        auth._fetch_fault_log.clear()
+        with caplog.at_level(logging.DEBUG, logger=auth.logger.name):
+            for _ in range(3):
+                with pytest.raises(auth.JwksFetchPermanent):
+                    self._fetch(lambda url, **kw: self._response(404))
+        levels = [r.levelno for r in caplog.records if "provider p1 cannot be used" in r.getMessage() or "provider p1 still cannot" in r.getMessage()]
+        assert levels == [logging.ERROR, logging.DEBUG, logging.DEBUG]
+
+    @pytest.mark.asyncio
+    async def test_a_permanent_fault_is_a_plain_failure_and_a_transient_one_is_unavailable(self):
+        def permanent(token):
+            raise auth.JwksFetchPermanent("bad source")
+
+        with pytest.raises(auth.JwksFetchPermanent):
+            await auth.validate_token_async("t", permanent)
+
+        def transient(token):
+            raise auth.JwksFetchFailed("502")
+
+        with pytest.raises(auth.JwksUnavailable):
+            await auth.validate_token_async("t", transient)

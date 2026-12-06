@@ -223,50 +223,63 @@ _refresher_lock = threading.Lock()
 
 
 def _start_refresher(repo: "UserTokenRepository") -> None:
-    """Scan now, then rescan hourly (30s after a failure) on the process's one daemon thread.
+    """Start the process's one daemon thread that scans for legacy secrets, and return at once.
 
-    Any earlier refresher is stopped and replaced, so two ``init_db`` calls leave one live thread and
-    the newest repository owns the state.
+    Nothing is scanned or measured on the calling thread (``init_db`` must not wait on hashing or a
+    query). The thread measures the default-method cost, scans, and then rescans hourly (every
+    ``LEGACY_RETRY_SECONDS`` after a failed scan, and soon after :func:`note_legacy_hash_written`).
+    Until the first scan succeeds, padding is the conservative default-method cost.
+
+    Any earlier refresher is told to stop (never joined here) and replaced, so two ``init_db`` calls
+    leave one live thread, and the newest repository owns the state.
 
     Parameters:
         repo: The repository whose store the scan reads.
     """
     stop_legacy_refresher()
-    with _refresher_lock:
-        _refresher["owner"] = weakref.ref(repo)
-    try:
-        default_method_cost()  # the conservative stand-in, measured here at start-up rather than on a request
-    except Exception as e:
-        logger.debug("Could not measure the default hash cost: %s", type(e).__name__)
-    first_scan_ok = repo.refresh_legacy_state()
     stop = threading.Event()
     owner = weakref.ref(repo)
 
     def loop() -> None:
-        # A failed first scan is retried soon, not after a whole TTL: until one succeeds, padding is
-        # conservative (see ``legacy_padding_seconds``).
-        wait = LEGACY_FLAG_TTL_SECONDS if first_scan_ok else LEGACY_RETRY_SECONDS
-        while not stop.wait(wait):
+        try:
+            default_method_cost()  # the conservative stand-in
+        except Exception as e:
+            logger.debug("Could not measure the default hash cost: %s", type(e).__name__)
+        while True:
             current = owner()
-            if current is None:
+            if current is None or stop.is_set():
                 return
             wait = LEGACY_FLAG_TTL_SECONDS if current.refresh_legacy_state() else LEGACY_RETRY_SECONDS
             del current
+            with _legacy_lock:
+                _legacy_state["rescan_soon"] = False
+            while wait > 0:  # in slices, so a noted write is picked up within one retry interval
+                slice_seconds = min(wait, LEGACY_RETRY_SECONDS)
+                if stop.wait(slice_seconds):
+                    return
+                wait -= slice_seconds
+                with _legacy_lock:
+                    if _legacy_state.get("rescan_soon"):
+                        break
 
     thread = threading.Thread(target=loop, name="mlflow-oidc-legacy-token-scan", daemon=True)
     with _refresher_lock:
-        _refresher.update(thread=thread, stop=stop)
+        _refresher.update(thread=thread, stop=stop, owner=owner)
     thread.start()
 
 
-def stop_legacy_refresher() -> None:
-    """Stop the background scan, if one is running (shutdown, or before a replacement starts)."""
+def stop_legacy_refresher(join: bool = False) -> None:
+    """Tell the background scan to stop (shutdown, or before a replacement starts).
+
+    Parameters:
+        join: Wait for the thread to exit. Never used on the start-up path; tests and shutdown may.
+    """
     with _refresher_lock:
         thread, stop = _refresher["thread"], _refresher["stop"]
         _refresher.update(thread=None, stop=None, owner=None)
     if stop is not None:
         stop.set()
-    if thread is not None and thread is not threading.current_thread():
+    if join and thread is not None and thread is not threading.current_thread():
         thread.join(timeout=5)
 
 
@@ -288,9 +301,16 @@ def legacy_padding_seconds() -> float:
 
 
 def note_legacy_hash_written() -> None:
-    """Record that a legacy-style row may now exist: pad with the last measured cost until the next scan says otherwise."""
+    """Record that a legacy-style row may now exist, and ask for a rescan within the retry interval.
+
+    Padding uses the last measured cost, or the default-method cost when none was measured, until the
+    rescan says otherwise.
+    """
+    cost = default_method_cost() if not _legacy_state.get("cost") else None
     with _legacy_lock:
-        _legacy_state.update(exists=True)
+        _legacy_state.update(exists=True, rescan_soon=True)
+        if cost is not None:
+            _legacy_state["cost"] = cost
 
 
 def _spend_a_verification(plaintext: object) -> None:
@@ -424,9 +444,9 @@ class UserTokenRepository:
         return True
 
     def warm_legacy_flag(self) -> None:
-        """Scan once at start-up and make this repository the one that keeps the answer fresh.
+        """Make this repository the one that keeps the legacy-secret answer fresh, on a background thread.
 
-        There is one refresher per process (:func:`_start_refresher`): a later call replaces the
+        Returns at once; nothing is scanned on the calling thread. There is one refresher per process (:func:`_start_refresher`): a later call replaces the
         earlier one, and a replaced repository can no longer write the state.
         """
         _start_refresher(self)

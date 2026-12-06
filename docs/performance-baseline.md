@@ -90,9 +90,12 @@ waiting is bounded by `2 * OIDC_HTTP_TIMEOUT_SECONDS + 5` seconds in total, afte
 is denied. `AuthMiddleware` is the only place a bearer token is validated, through
 `validate_token_async`; the FastAPI dependencies validate nothing and are identity-only (they read what
 the middleware established, or the session). The database lookups in the bearer path
-(`_bearer_identity`, `_get_user_auth_facts`, provisioning) deliberately stay on the loop: they
-share the request task's context variables (`_BEARER_IDENTITY`, `_WORKLOAD_BEARER`), which a
-worker thread cannot write back, and the statement budget above is unchanged.
+(`_bearer_identity`, `_get_user_auth_facts`, provisioning, the Kubernetes service-account lookup) run
+in a bounded pool of 8 threads (`mlflow-oidc-auth-db`), in a copy of the request's context, off
+the event loop. They never write the request's context variables (`_BEARER_IDENTITY`,
+`_WORKLOAD_BEARER`): those are set on the loop from what the lookups return. Overflow of the pool's
+queue (`BASIC_AUTH_MAX_QUEUED`) is the same retryable 503. The statement budget above is unchanged:
+the same calls, on another thread.
 
 A failed access-token credential is made to cost the same time whichever way it fails, but only while
 the timing difference exists. Carried-over legacy secrets (the rows the token migration left behind,
@@ -109,8 +112,10 @@ Whether legacy rows exist, and their cost, are found by a scan at start-up and t
 background thread, whatever the answer was (no code path writes a legacy row any more, but a restored
 or imported table could bring one back). Nothing on the request path scans or measures: a failed
 credential adds no statement for it, and an empty secret opens no session at all. While no legacy row
-exists nothing is padded. Until the first scan has succeeded (it is retried every 30 seconds) nothing
-is padded either.
+exists nothing is padded. Before the first scan has succeeded (it runs on the background thread,
+started by `init_db`, which returns without scanning or measuring, and is retried every 30 seconds
+after a failure) failures **are** padded, with the cost of werkzeug's default hash method: failing
+safe costs a timer, not a gap in the equalisation.
 
 The padding costs no CPU per junk request (a timer, not a hash) and holds no thread, so it cannot
 be switched off by keeping workers busy and a valid verification never queues behind it. Run the

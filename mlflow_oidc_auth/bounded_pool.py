@@ -1,0 +1,73 @@
+"""A small bounded thread pool for the blocking database work of the authentication path.
+
+``AuthMiddleware`` runs on the ASGI event loop; the store is synchronous, so any lookup made there
+stalls every other request for as long as the database takes. Work handed to :meth:`BoundedPool.run`
+runs on a worker thread in a copy of the caller's context (``contextvars.copy_context()``), so
+context-bound state it reads is the same. It must not *write* ContextVars the caller needs: a
+worker's context is a copy, so the caller sets those itself from what the function returns.
+
+The queue is bounded by ``config.BASIC_AUTH_MAX_QUEUED`` (0 for unbounded): past it a request is
+told the service is busy (:class:`AuthPoolSaturated`, an :class:`~mlflow_oidc_auth.auth.AuthUnavailable`,
+answered as a retryable 503), never that its credentials are wrong.
+"""
+
+import asyncio
+import contextvars
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
+from typing import Any, Callable
+
+from mlflow_oidc_auth.auth import AuthUnavailable
+from mlflow_oidc_auth.config import config
+
+
+class AuthPoolSaturated(AuthUnavailable):
+    """The pool's queue is full; the request is not judged (fail closed, retryable)."""
+
+
+class BoundedPool:
+    """``workers`` threads and a bounded queue; see the module docstring.
+
+    Parameters:
+        workers: Number of threads.
+        name: Thread-name prefix.
+    """
+
+    def __init__(self, workers: int, name: str) -> None:
+        self._workers = workers
+        self._executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix=name)
+        self._pending = 0
+        self._lock = threading.Lock()
+
+    async def run(self, fn: Callable[..., Any], *args: Any) -> Any:
+        """Run ``fn(*args)`` on a worker thread in a copy of the current context and return its result.
+
+        Parameters:
+            fn: The blocking function.
+            args: Its arguments.
+
+        Returns:
+            What ``fn`` returned.
+
+        Raises:
+            AuthPoolSaturated: The queue is full, or the pool could not take the work.
+            Exception: Whatever ``fn`` raised.
+        """
+        limit = int(config.BASIC_AUTH_MAX_QUEUED)
+        with self._lock:
+            if limit > 0 and self._pending >= self._workers + limit:
+                raise AuthPoolSaturated("too many authentication lookups are waiting")
+            self._pending += 1
+
+        def release(_future: Future) -> None:
+            with self._lock:
+                self._pending -= 1
+
+        context = contextvars.copy_context()
+        try:
+            work = self._executor.submit(context.run, fn, *args)
+        except BaseException as e:
+            release(None)  # type: ignore[arg-type]
+            raise AuthPoolSaturated("the authentication lookup pool is not available") from e
+        work.add_done_callback(release)
+        return await asyncio.wrap_future(work)

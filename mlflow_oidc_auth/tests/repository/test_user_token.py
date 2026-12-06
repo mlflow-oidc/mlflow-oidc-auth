@@ -451,7 +451,7 @@ class TestEveryFailurePathCostsTheSame:
         record, expired = store.create_user_token(ALICE, "old", _in(30), created_by=ALICE)
         _expire(store, record.id)
         _write_scrypt_secret(store, BOB, LEGACY_SECRET)
-        store.user_token_repo.warm_legacy_flag()  # measures the legacy cost now, not inside the patched calls below
+        store.user_token_repo.refresh_legacy_state()  # measures the legacy cost now, not inside the patched calls below
         wrong = good[:-1] + ("a" if good[-1] != "a" else "b")
         failures = {
             "mismatch_cheap": (ALICE, wrong),
@@ -493,7 +493,7 @@ class TestLegacyPaddingOnlyWhileLegacySecretsExist:
         from mlflow_oidc_auth.repository import user_token
 
         _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
-        store.user_token_repo.warm_legacy_flag()
+        store.user_token_repo.refresh_legacy_state()
         real = user_token.check_password_hash
         for user, secret in (
             (ALICE, good[:-1] + "A" if good[-1] != "A" else good[:-1] + "B"),
@@ -514,7 +514,7 @@ class TestLegacyPaddingOnlyWhileLegacySecretsExist:
 
         _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
         _write_scrypt_secret(store, BOB, LEGACY_SECRET)
-        store.user_token_repo.warm_legacy_flag()
+        store.user_token_repo.refresh_legacy_state()
         real = user_token.check_password_hash
         for user, secret in (
             (ALICE, good[:-1] + ("A" if good[-1] != "A" else "B")),
@@ -531,7 +531,7 @@ class TestLegacyPaddingOnlyWhileLegacySecretsExist:
     def test_the_scan_is_retaken_in_the_background_whatever_it_found(self, store):
         from mlflow_oidc_auth.repository import user_token
 
-        store.user_token_repo.warm_legacy_flag()
+        store.user_token_repo.refresh_legacy_state()
         assert user_token._legacy_state["exists"] is False
         _write_scrypt_secret(store, BOB, LEGACY_SECRET, reset_flag=False)  # an imported or restored table
         assert user_token._legacy_state["exists"] is False, "nothing on the request path rescans"
@@ -546,7 +546,7 @@ class TestLegacyPaddingOnlyWhileLegacySecretsExist:
         from mlflow_oidc_auth.repository import user_token
 
         _write_scrypt_secret(store, BOB, LEGACY_SECRET)
-        store.user_token_repo.warm_legacy_flag()
+        store.user_token_repo.refresh_legacy_state()
         statements = []
         event.listen(
             store.engine,
@@ -607,7 +607,39 @@ class TestLegacyPaddingOnlyWhileLegacySecretsExist:
         assert user_token.legacy_padding_seconds() >= user_token._measure_hash_cost(slow) * 0.5 > 0.02, "the slow pbkdf2 cost, not a fixed scrypt"
 
 
-def test_the_flag_is_warmed_at_start_up_so_a_failed_credential_adds_no_statement(tmp_path):
+def test_init_db_scans_and_measures_nothing_on_the_calling_thread(tmp_path):
+    import threading
+    from unittest.mock import patch
+
+    from mlflow_oidc_auth.repository import user_token
+    from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
+
+    user_token.stop_legacy_refresher(join=True)
+    seen = {}
+    scanned = threading.Event()
+
+    def record(name, result):
+        def inner(*args, **kwargs):
+            seen.setdefault(name, []).append(threading.current_thread())
+            scanned.set()
+            return result
+
+        return inner
+
+    fresh = SqlAlchemyStore()
+    with (
+        patch.object(user_token.UserTokenRepository, "refresh_legacy_state", record("scan", True)),
+        patch.object(user_token, "default_method_cost", record("measure", 0.01)),
+    ):
+        fresh.init_db(f"sqlite:///{tmp_path / 'warm.db'}")
+        assert scanned.wait(10)
+        user_token._refresher["thread"].is_alive()
+    assert threading.current_thread() not in seen.get("scan", []) + seen.get("measure", [])
+    assert all(t.name == "mlflow-oidc-legacy-token-scan" for t in seen["scan"])
+    user_token.stop_legacy_refresher(join=True)
+
+
+def test_a_failed_credential_adds_no_statement_for_the_legacy_flag(tmp_path):
     from sqlalchemy import event
 
     from mlflow_oidc_auth.repository import user_token
@@ -615,12 +647,14 @@ def test_the_flag_is_warmed_at_start_up_so_a_failed_credential_adds_no_statement
 
     fresh = SqlAlchemyStore()
     fresh.init_db(f"sqlite:///{tmp_path / 'warm.db'}")
-    assert user_token._legacy_state["exists"] is False  # scanned during init_db
+    user_token.stop_legacy_refresher(join=True)  # no background scan runs while the statements are counted
+    assert fresh.user_token_repo.refresh_legacy_state()
+    assert user_token._legacy_state["exists"] is False
     statements = []
     event.listen(fresh.engine, "before_cursor_execute", lambda *a: statements.append(a[2]))
     assert not fresh.user_token_repo.check("nobody@example.com", "mlf_00000000_" + "x" * 43)
     selects = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
-    assert len(selects) == 1, selects  # just the one account lookup; the flag was answered at start-up
+    assert len(selects) == 1, selects  # just the one account lookup
 
 
 def test_two_init_db_calls_leave_one_live_refresher_and_the_newest_owns_the_state(tmp_path):
@@ -634,13 +668,14 @@ def test_two_init_db_calls_leave_one_live_refresher_and_the_newest_owns_the_stat
     first_thread = user_token._refresher["thread"]
     second = SqlAlchemyStore()
     second.init_db(f"sqlite:///{tmp_path / 'b.db'}")
+    first_thread.join(timeout=10)  # told to stop at the replacement, never joined by init_db itself
     assert not first_thread.is_alive(), "the replaced refresher is stopped"
     assert user_token._refresher["thread"].is_alive()
     assert sum(t.name == "mlflow-oidc-legacy-token-scan" and t.is_alive() for t in threading.enumerate()) == 1
     user_token._legacy_state.update(exists=False, cost=0.0)
     first.user_token_repo.refresh_legacy_state()  # a stale repository must not write the state
     assert user_token._legacy_state["exists"] is False
-    user_token.stop_legacy_refresher()
+    user_token.stop_legacy_refresher(join=True)
     assert not any(t.name == "mlflow-oidc-legacy-token-scan" and t.is_alive() for t in threading.enumerate())
 
 
@@ -671,6 +706,15 @@ def test_an_unverifiable_hash_method_falls_back_to_a_default_cost_and_warns_once
         assert store.user_token_repo.refresh_legacy_state()
     assert user_token.legacy_padding_seconds() > 0, "padding stays on"
     assert [r for r in caplog.records if "Cannot measure" in r.getMessage()].__len__() == 1
+
+
+def test_noting_a_write_without_a_measured_cost_falls_back_to_the_default_and_asks_for_a_rescan():
+    from mlflow_oidc_auth.repository import user_token
+
+    user_token._legacy_state.update(exists=False, cost=0.0, rescan_soon=False)
+    user_token.note_legacy_hash_written()
+    assert user_token._legacy_state["rescan_soon"] is True
+    assert user_token.legacy_padding_seconds() == user_token.default_method_cost() > 0
 
 
 def test_a_failed_first_scan_retries_soon_and_pads_conservatively_meanwhile(tmp_path):
