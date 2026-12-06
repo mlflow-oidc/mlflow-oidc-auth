@@ -22,10 +22,10 @@ from pathlib import Path
 
 import pytest
 
-import mlflow_oidc_auth
+
 from mlflow_oidc_auth import hack
 
-_PACKAGE_DIR = Path(mlflow_oidc_auth.__file__).parent
+_PACKAGE_DIR = Path(hack.__file__).parent
 _PYPROJECT = _PACKAGE_DIR.parent / "pyproject.toml"
 _CHECKER = _PACKAGE_DIR.parent / "scripts" / "ci" / "check_wheel_contents.py"
 
