@@ -1153,7 +1153,7 @@ class TestAuthDbWorkersFollowTheDatabasePool:
         with patch.object(mw.config, "DB_POOL_SIZE", size), patch.object(mw.config, "DB_POOL_MAX_OVERFLOW", overflow):
             assert mw._auth_db_workers() == expected
 
-    @pytest.mark.parametrize("size,overflow,warns", [(0, 0, False), (5, 10, False), (5, 7, False), (5, 6, True), (10, 10, False), (3, 3, True)])
+    @pytest.mark.parametrize("size,overflow,warns", [(0, 0, False), (5, 10, False), (5, 8, False), (5, 7, True), (10, 10, False), (3, 3, True)])
     def test_a_small_pool_is_warned_about_at_startup(self, size, overflow, warns, caplog):
         with patch.object(mw.config, "DB_POOL_SIZE", size), patch.object(mw.config, "DB_POOL_MAX_OVERFLOW", overflow), caplog.at_level(logging.WARNING):
             mw.warn_if_the_database_pool_is_small()
