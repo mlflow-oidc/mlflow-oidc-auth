@@ -37,6 +37,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
 from mlflow_oidc_auth.audit import emit_audit_event
+from mlflow_oidc_auth.auth_pools import raise_503_if_not_judged
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.provider_registry import ProviderConfig
@@ -403,8 +404,6 @@ async def saml_logout_context(request: Request, session_id: Optional[str]) -> Op
             tokens = None
         return provider, tokens
     except Exception as exc:
-        from mlflow_oidc_auth.utils.request_helpers_fastapi import raise_503_if_not_judged
-
         # Not judged: a retryable 503 that keeps the session, so single logout is not silently skipped.
         raise_503_if_not_judged(exc)
         logger.warning("Could not read the session's SAML context for logout: %s", type(exc).__name__)

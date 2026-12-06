@@ -6,6 +6,7 @@ from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE, UNAUTHENTICATED
 
 from mlflow_oidc_auth.logger import get_logger
+from mlflow_oidc_auth.auth_pools import AUTH_DB_POOL, PROVISION_WAIT_SECONDS, raise_503_if_not_judged
 from mlflow_oidc_auth.store import store
 
 # OpenAPI markers only: they put the Basic and Bearer schemes in the generated spec (and the /docs
@@ -15,34 +16,6 @@ basic_security = HTTPBasic(auto_error=False)
 bearer_security = HTTPBearer(auto_error=False)
 
 logger = get_logger()
-
-
-def raise_503_if_not_judged(error: BaseException) -> None:
-    """Raise a retryable 503 ``HTTPException`` when ``error`` means the caller could not be judged; otherwise return.
-
-    "Not judged" is a saturated or shut-down authentication pool, or an unreachable user store (also when wrapped);
-    it must never be answered as a 401 or 403, which say the credentials or the rights are wrong.
-
-    Parameters:
-        error: The exception being handled.
-
-    Raises:
-        HTTPException: 503 with ``Retry-After``: ``error`` already is one, or is an ``AuthUnavailable`` or a store outage.
-    """
-    from mlflow_oidc_auth.auth import AuthUnavailable
-    from mlflow_oidc_auth.middleware.auth_middleware import _is_store_unavailable
-    from mlflow_oidc_auth.responses.client_error import AUTH_UNAVAILABLE_MESSAGE, AUTH_UNAVAILABLE_RETRY_AFTER_SECONDS
-
-    if isinstance(error, HTTPException):
-        if error.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
-            raise error
-        return
-    if isinstance(error, AuthUnavailable) or _is_store_unavailable(error):
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=AUTH_UNAVAILABLE_MESSAGE,
-            headers={"Retry-After": str(AUTH_UNAVAILABLE_RETRY_AFTER_SECONDS)},
-        ) from None
 
 
 async def get_username_from_session(request: Request) -> Optional[str]:
@@ -83,10 +56,8 @@ async def get_username_from_session(request: Request) -> Optional[str]:
             logger.debug("No username found in request state or session")
             return None  # an anonymous request: no hop to the pool
         # Off the event loop, on the pool of the other auth-path lookups; a failure is not a session (fail closed).
-        from mlflow_oidc_auth.middleware.auth_middleware import _AUTH_DB_POOL, PROVISION_WAIT_SECONDS
-
         # The attribute is resolved in the worker: on a lazy store, reading it here would initialise the store on the loop.
-        resolved = await _AUTH_DB_POOL.run(lambda sid: store.resolve_auth_session(sid), session_id, timeout=PROVISION_WAIT_SECONDS)
+        resolved = await AUTH_DB_POOL.run(lambda sid: store.resolve_auth_session(sid), session_id, timeout=PROVISION_WAIT_SECONDS)
         # ``resolve`` reports the account's active flag rather than filtering on it, so the
         # middleware can tell "no session" from "deactivated user" and audit the latter. This
         # helper has no such need and must not treat a deactivated user as authenticated —
@@ -192,7 +163,6 @@ async def get_is_admin(request: Request) -> bool:
     state_admin = getattr(state, "is_admin", None)
     if isinstance(state_admin, bool) and getattr(state, "username", None) == username:
         return state_admin
-    from mlflow_oidc_auth.middleware.auth_middleware import _AUTH_DB_POOL, PROVISION_WAIT_SECONDS
 
     def lookup(name: str):
         # Resolved in the worker: on a lazy store, reading the attribute on the loop would initialise the store there.
@@ -200,7 +170,7 @@ async def get_is_admin(request: Request) -> bool:
         return getter(name)
 
     try:
-        user = await _AUTH_DB_POOL.run(lookup, username, timeout=PROVISION_WAIT_SECONDS)
+        user = await AUTH_DB_POOL.run(lookup, username, timeout=PROVISION_WAIT_SECONDS)
     except Exception as e:
         raise_503_if_not_judged(e)  # not judged: a retryable 503, never a verdict on the account
         raise

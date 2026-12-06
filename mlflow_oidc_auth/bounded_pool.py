@@ -120,6 +120,24 @@ class BoundedPool:
         old, self._executor = self._executor, DaemonThreadPool(self._workers, self._name)
         old.shutdown(wait=False, cancel_futures=True)
 
+    async def drain(self, timeout: float) -> bool:
+        """Wait, at most ``timeout`` seconds, until no call is queued or running; never cancels or interrupts anything.
+
+        Parameters:
+            timeout: The longest wait, in seconds.
+
+        Returns:
+            True when the pool was idle in time, False when work was still pending at the deadline.
+        """
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            with self._lock:
+                if self._pending <= 0:
+                    return True
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(0.02)
+
     async def run(self, fn: Callable[..., Any], *args: Any, timeout: Optional[float] = None) -> Any:
         """Run ``fn(*args)`` on a worker thread in a copy of the current context and return its result.
 

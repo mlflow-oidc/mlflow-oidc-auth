@@ -188,6 +188,9 @@ Runs after each MLflow API handler (only on success):
 | **Cascade deletes** | On `DeleteRegisteredModel`, `DeleteScorer`, `DeleteGateway*`, `DeleteWorkspace` — removes all associated permission records |
 | **Rename propagation** | On `RenameRegisteredModel`, `UpdateGatewayEndpoint` — updates permission records to match the new name |
 
+The FastAPI helpers (`get_authenticated_username` and friends) never validate a credential themselves: they use only the
+identity the middleware established, or the session.
+
 ### GraphQL Authorization
 
 A custom Graphene middleware enforces permissions on MLflow's `/graphql` endpoint:

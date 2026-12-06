@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from mlflow_oidc_auth import auth_pools as pools
 from mlflow_oidc_auth import auth as auth_module
 from mlflow_oidc_auth.middleware import auth_middleware as mw
 from mlflow_oidc_auth.middleware import AuthMiddleware
@@ -972,7 +973,7 @@ class TestDefaultsNeverShedAndABoundDoes:
     async def test_a_configured_auth_db_bound_sheds_with_503(self):
         gate = threading.Event()
         with patch.object(mw.config, "AUTH_DB_MAX_QUEUED", 2):
-            tasks = [asyncio.create_task(mw._AUTH_DB_POOL.run(gate.wait, 10)) for _ in range(mw._auth_db_workers() + 2)]
+            tasks = [asyncio.create_task(mw._AUTH_DB_POOL.run(gate.wait, 10)) for _ in range(pools.auth_db_workers() + 2)]
             await asyncio.sleep(0.2)
             with pytest.raises(auth_module.AuthUnavailable):
                 await mw._AUTH_DB_POOL.run(lambda: None)
@@ -1159,7 +1160,7 @@ class TestAuthDbWorkersFollowTheDatabasePool:
             patch.object(mw.config, "DB_POOL_SIZE", size),
             patch.object(mw.config, "DB_POOL_MAX_OVERFLOW", overflow),
         ):
-            assert mw._auth_db_workers() == expected
+            assert pools.auth_db_workers() == expected
 
     @pytest.mark.parametrize("size,overflow", [(0, 0), (1, 1), (20, 20)])
     def test_a_sqlite_file_ignores_the_settings_has_the_default_pool_of_fifteen_and_five_workers(self, size, overflow, caplog):
@@ -1169,23 +1170,23 @@ class TestAuthDbWorkersFollowTheDatabasePool:
             patch.object(mw.config, "DB_POOL_MAX_OVERFLOW", overflow),
             caplog.at_level(logging.WARNING),
         ):
-            assert mw._db_pool_capacity() == 15 and mw._auth_db_workers() == 5
-            mw.warn_if_the_database_pool_is_small()
+            assert pools._db_pool_capacity() == 15 and pools.auth_db_workers() == 5
+            pools.warn_if_the_database_pool_is_small()
         assert "database pool" not in caplog.text
 
     @pytest.mark.parametrize("uri", ["sqlite://", "sqlite:///:memory:"])
     def test_an_in_memory_sqlite_keeps_a_connection_per_thread_and_gets_eight(self, uri):
         with patch.object(mw.config, "OIDC_USERS_DB_URI", uri):
-            assert mw._auth_db_workers() == 8
+            assert pools.auth_db_workers() == 8
 
     def test_sqlite_warns_only_when_the_lookup_threads_would_be_under_three(self, caplog):
         with (
             patch.object(mw.config, "OIDC_USERS_DB_URI", "sqlite:///auth.db"),
-            patch.object(mw, "_SQLITE_FILE_POOL_CAPACITY", 12),
+            patch.object(pools, "_SQLITE_FILE_POOL_CAPACITY", 12),
             caplog.at_level(logging.WARNING),
         ):
-            assert mw._auth_db_workers() == 2
-            mw.warn_if_the_database_pool_is_small()
+            assert pools.auth_db_workers() == 2
+            pools.warn_if_the_database_pool_is_small()
         assert "database pool" in caplog.text
 
     @pytest.mark.parametrize("size,overflow,warns", [(0, 0, False), (5, 10, False), (5, 8, False), (5, 7, True), (10, 10, False), (3, 3, True)])
@@ -1196,7 +1197,7 @@ class TestAuthDbWorkersFollowTheDatabasePool:
             patch.object(mw.config, "DB_POOL_MAX_OVERFLOW", overflow),
             caplog.at_level(logging.WARNING),
         ):
-            mw.warn_if_the_database_pool_is_small()
+            pools.warn_if_the_database_pool_is_small()
         assert bool([r for r in caplog.records if "database pool" in r.getMessage() and "DB_POOL_SIZE" in r.getMessage()]) is warns
 
 
@@ -1531,6 +1532,7 @@ class TestForkHooks:
             auth_module._reset_after_fork()
             basic_auth_pool._reset_after_fork()
             mw._reset_after_fork()
+            pools._reset_after_fork()
             assert not auth_module._jwks_flights and auth_module._bearer_pending == 0 and basic_auth_pool._pending == 0
             assert not mw._PROVISIONING and mw._AUTH_DB_POOL._pending == 0 and mw._PROVISION_POOL._pending == 0
             assert old_locks[0] is not mw._bad_credentials_lock and old_locks[1] is not mw._PROVISION_LOCKS[0]
@@ -1551,16 +1553,18 @@ class TestForkHooks:
         from mlflow_oidc_auth.repository import user_token
 
         lock_type = type(threading.Lock())
-        modules = (auth_module, mw, basic_auth_pool, user_token)
+        modules = (auth_module, mw, pools, basic_auth_pool, user_token)
         before = {(m.__name__, n): v for m in modules for n, v in vars(m).items() if isinstance(v, lock_type)}
         stripes = list(mw._PROVISION_LOCKS)
         pool_locks = [(p, p._lock) for p in (mw._AUTH_DB_POOL, mw._PROVISION_POOL, basic_auth_pool._LOOKUP_POOL)]
+        assert (("mlflow_oidc_auth.auth_pools", "_refusal_log_lock")) in before
         assert len(before) >= 15  # the audit sees the locks it is meant to
         assert ("mlflow_oidc_auth.auth", "_source_ledger_lock") in before
         try:
             auth_module._reset_after_fork()
             basic_auth_pool._reset_after_fork()
             mw._reset_after_fork()
+            pools._reset_after_fork()
             user_token._reinit_locks_in_child()
             stale = [key for key, lock in before.items() if vars(__import__(key[0], fromlist=["x"]))[key[1]] is lock]
             assert stale == []
@@ -1573,7 +1577,7 @@ class TestForkHooks:
         import os
 
         assert hasattr(os, "register_at_fork")
-        for module in (auth_module, mw, mw.basic_auth_pool):
+        for module in (auth_module, mw, pools, mw.basic_auth_pool):
             assert callable(module._reset_after_fork)
 
 
@@ -1590,7 +1594,7 @@ class TestPoolWarningNamesTheRealSettings:
             patch.object(mw.config, "DB_POOL_MAX_OVERFLOW", 3),
             caplog.at_level(logging.WARNING),
         ):
-            mw.warn_if_the_database_pool_is_small()
+            pools.warn_if_the_database_pool_is_small()
         assert "OIDC_DB_POOL_SIZE" in caplog.text and "OIDC_DB_POOL_MAX_OVERFLOW" in caplog.text
         assert " DB_POOL_SIZE" not in caplog.text
 
@@ -2360,7 +2364,7 @@ class TestAHungGroupPluginParksNothing:
         assert seen == [(False, "mlflow-oidc-group-plugin")], seen
 
     @pytest.mark.asyncio
-    async def test_hung_plugin_calls_are_abandoned_503_others_proceed_and_the_cap_fails_fast(self):
+    async def test_hung_plugin_calls_are_abandoned_503_others_proceed_and_the_cap_refuses_only_when_the_wait_runs_out(self):
         import time as _time
 
         hang = threading.Event()
@@ -2388,8 +2392,8 @@ class TestAHungGroupPluginParksNothing:
                 assert not mw._NOT_PROVISIONABLE, "an abandoned call is not remembered"
                 assert mw._plugin_alive == 2
                 began = _time.monotonic()
-                third = await middleware._authenticate_bearer_token("Bearer hang3")  # past the cap: no thread started
-                assert third == (False, None, mw._UNAVAILABLE_MESSAGE) and _time.monotonic() - began < 0.25
+                third = await middleware._authenticate_bearer_token("Bearer hang3")  # past the cap: waits for a slot, then is refused
+                assert third == (False, None, mw._UNAVAILABLE_MESSAGE) and 0.25 <= _time.monotonic() - began < 1.5
                 assert mw._plugin_alive == 2
                 # With room under the cap provisioning for another user is not held up by the hung calls.
                 stack.enter_context(patch.object(mw, "_PLUGIN_MAX_ALIVE", 3))
@@ -3585,8 +3589,8 @@ class TestNotJudgedIsA503Everywhere:
 
     def test_one_definition_of_in_memory_sqlite_feeds_sizing_and_warning(self):
         assert not hasattr(mw, "_is_sqlite_memory")
-        with patch.object(mw, "users_db_is_in_memory", return_value=True):
-            assert mw._auth_db_workers() == 8
+        with patch("mlflow_oidc_auth.auth_pools.users_db_is_in_memory", return_value=True):
+            assert pools.auth_db_workers() == 8
 
 
 class TestARefreshWaitersTimeoutIsLogged:
@@ -3768,6 +3772,8 @@ class TestPass46:
         seen = {}
 
         class LazyStore:
+            user_token_repo = MagicMock()
+
             def is_initialised(self):
                 return False
 
@@ -3788,7 +3794,7 @@ class TestPass46:
                 caplog.at_level(logging.WARNING),
             ):
                 async with app_module.lifespan(MagicMock()):
-                    pass
+                    await app_module._store_warmup_task  # started in the background; finished here
             assert seen["thread"] is not threading.main_thread()
         assert "could not be initialised at startup" in caplog.text
 
@@ -3863,3 +3869,126 @@ class TestPass47:
             with pytest.raises(HTTPException) as caught:
                 await dependencies.require_scim_token(request)
         assert caught.value.status_code == 401
+
+
+class TestPass48:
+    @pytest.mark.asyncio
+    async def test_a_blocking_store_initialisation_never_holds_up_startup_and_is_cancelled_at_shutdown(self):
+        import time as _time
+
+        from mlflow_oidc_auth import app as app_module
+
+        release = threading.Event()
+        entered = threading.Event()
+
+        class LazyStore:
+            def is_initialised(self):
+                return False
+
+            def _get_instance(self):
+                entered.set()
+                release.wait(20)
+
+        began = _time.monotonic()
+        try:
+            with (
+                patch.object(app_module, "ensure_all_clients_registered", return_value={}),
+                patch("mlflow_oidc_auth.issue_detection_guard.start_guard", return_value=False),
+                patch("mlflow_oidc_auth.middleware.auth_middleware.shutdown_auth_pools"),
+                patch("mlflow_oidc_auth.store.store", LazyStore()),
+                patch("mlflow_oidc_auth.inmemory_db.config.OIDC_USERS_DB_URI", "postgresql://u@h/db"),
+            ):
+                async with app_module.lifespan(MagicMock()):
+                    assert _time.monotonic() - began < 2.0  # startup finished while the initialisation is still blocked
+                    task = app_module._store_warmup_task
+                    assert task is not None and not task.done()
+                assert task.done() and app_module._store_warmup_task is None
+        finally:
+            release.set()
+
+    def test_a_flush_between_the_read_and_the_write_leaves_nothing_cached(self):
+        from mlflow_oidc_auth.utils import bearer_identity_cache as bic
+
+        cache = bic.bearer_identity_cache()
+        cache.clear()
+        provider = MagicMock(id="a")
+
+        def racing_resolve(*args, **kwargs):
+            bic.flush_bearer_identity_cache()  # an unbind or a delete lands after the database was read
+            return "someone@example.com", False
+
+        payload = {"sub": "s1", "email": "e@x"}
+        with (
+            patch.object(mw, "_bearer_identity_is_trivial", return_value=False),
+            patch.object(mw, "_resolve_bearer_identity", side_effect=racing_resolve),
+            patch.object(mw, "_is_provisioning", return_value=False),
+        ):
+            assert mw._bearer_identity(provider, payload, "someone@example.com", True) == ("someone@example.com", False)
+        key = "\x1f".join(("a", "s1", "someone@example.com", "e@x", "False"))
+        assert cache.get(key) is None
+        # Without a flush the decision is cached as before.
+        with (
+            patch.object(mw, "_bearer_identity_is_trivial", return_value=False),
+            patch.object(mw, "_resolve_bearer_identity", return_value=("someone@example.com", False)),
+            patch.object(mw, "_is_provisioning", return_value=False),
+        ):
+            mw._bearer_identity(provider, payload, "someone@example.com", True)
+        assert cache.get(key) == "someone@example.com"
+        cache.clear()
+
+    def test_a_flush_between_the_binding_read_and_the_write_leaves_no_binding_cached(self):
+        from mlflow_oidc_auth.utils import bearer_identity_cache as bic
+
+        cache = bic.bearer_identity_cache()
+        cache.clear()
+        provider = MagicMock(id="a")
+        fake_store = MagicMock()
+
+        def identities(username):
+            bic.flush_bearer_identity_cache()
+            return [("a", "s1")]
+
+        fake_store.user_identity_repo.list_identities_for_username.side_effect = identities
+        with patch.object(mw, "store", fake_store):
+            assert mw._external_binding_denial("sa", provider, "s1", False, True) == ""
+        assert cache.get("\x1fsa\x1f".join(("a", "s1", "sa"))) is None
+        cache.clear()
+
+    @pytest.mark.asyncio
+    async def test_twenty_distinct_first_users_all_get_a_slot_with_a_slow_plugin(self):
+        calls = []
+
+        def plugin(plugin_name, token, kwargs):
+            calls.append(token)
+            _time_sleep(0.2)
+            return []
+
+        from time import sleep as _time_sleep
+
+        provider = MagicMock(id="default", audience="a", issuer="i", type="oidc", provisioning="jit")
+        mw._plugin_alive = 0
+        with (
+            patch.object(mw, "call_group_detection_plugin", plugin),
+            patch.object(mw.config, "OIDC_PROVISION_ON_BEARER_AUTH", True),
+            patch.object(mw.config, "OIDC_GROUP_DETECTION_PLUGIN", "p"),
+        ):
+            results = await asyncio.gather(*[mw._detect_groups(provider, f"tok{i}", {"sub": f"s{i}"}, f"u{i}@example.com", False, f"s{i}") for i in range(20)])
+        assert len(calls) == 20 and all(r == [] or r == set() or not r for r in results), results
+        assert mw._plugin_alive == 0
+
+    @pytest.mark.asyncio
+    async def test_shutdown_waits_a_bounded_time_for_provisioning_in_flight(self):
+        import time as _time
+
+        from mlflow_oidc_auth.bounded_pool import BoundedPool
+
+        pool = BoundedPool(workers=1, name="drain")
+        gate = threading.Event()
+        work = asyncio.ensure_future(pool.run(gate.wait, 5))
+        await asyncio.sleep(0.05)
+        began = _time.monotonic()
+        assert await pool.drain(0.2) is False and 0.15 <= _time.monotonic() - began < 1.0
+        gate.set()
+        await work
+        assert await pool.drain(1.0) is True
+        pool._executor.shutdown(wait=False)

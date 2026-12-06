@@ -30,8 +30,20 @@ from starlette.types import ASGIApp
 
 from mlflow_oidc_auth import auth as auth_module
 from mlflow_oidc_auth import basic_auth_pool
-from mlflow_oidc_auth.bounded_pool import BoundedPool, call_deadline
-from mlflow_oidc_auth.inmemory_db import users_db_is_in_memory
+from mlflow_oidc_auth.auth_pools import (
+    AUTH_DB_POOL,
+    PROVISION_POOL,
+    PROVISION_WAIT_SECONDS,
+    auth_db_workers,
+    describe_error,
+    error_chain,
+    is_store_unavailable,
+    log_refusal,
+    refusal_log,
+    warn_if_the_database_pool_is_small,  # noqa: F401  (re-exported for callers and tests)
+)
+from mlflow_oidc_auth.bounded_pool import call_deadline
+from mlflow_oidc_auth.inmemory_db import users_db_is_in_memory  # noqa: F401  (patched here by tests)
 from mlflow_oidc_auth.audit import emit_audit_event
 from mlflow_oidc_auth.auth import AuthUnavailable, JwksFetchPermanent, JwksRefreshSuppressed, validate_token, validate_token_async
 from mlflow_oidc_auth.config import config
@@ -81,89 +93,14 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 # loop from what the lookups return. They add no statement to the per-request budget.
 
 
-def _database_is_sqlite() -> bool:
-    """Whether the plugin's database is SQLite, whose engine ignores the pool settings.
-
-    Returns:
-        True when ``OIDC_USERS_DB_URI`` names a SQLite database.
-    """
-    return str(getattr(config, "OIDC_USERS_DB_URI", "") or "").startswith("sqlite")
-
-
-_SQLITE_FILE_POOL_CAPACITY = 5 + 10  # SQLAlchemy's default QueuePool, which a SQLite file engine gets whatever the settings say
-_SQLITE_MEMORY_WORKERS = 8  # an in-memory SQLite engine keeps one connection per thread (SingletonThreadPool): nothing to run out of
-
-
-def _db_pool_capacity() -> int:
-    """The SQLAlchemy pool's capacity, ``size + max_overflow``, with its own defaults of 5 and 10 where a setting is 0.
-
-    A SQLite file engine ignores both settings and always gets those defaults (15).
-
-    Returns:
-        The number of connections the process can hold at once.
-    """
-    if _database_is_sqlite():
-        return _SQLITE_FILE_POOL_CAPACITY
-    size = int(getattr(config, "DB_POOL_SIZE", 0) or 0) or 5
-    overflow = int(getattr(config, "DB_POOL_MAX_OVERFLOW", 0) or 0) or 10
-    return size + overflow
-
-
-_AUTH_POOL_RESERVED_FOR_OTHER_THREADS = 5  # the provisioning, basic-auth lookup and verification threads
-_AUTH_POOL_RESERVED_FOR_THE_REST = 5  # connections left for everything else in the process
-_AUTH_POOL_COMFORTABLE_CAPACITY = 13  # below this the lookup pool falls under 3 threads; the default 15 does not warn
-_SQLITE_MIN_WORKERS_BEFORE_WARNING = 3
-
-
-def _auth_db_workers() -> int:
-    """Threads for the auth-facts pool: at most 8, and never more than the database pool can spare.
-
-    Each worker holds a connection while it queries. The 2 provisioning threads, the 2 basic-auth lookup threads and
-    the verification thread need theirs (5), and 5 more stay free for the rest of the process, so the workers get the
-    pool's capacity (``size + max_overflow``) less those 10, and at least 1. A thread without a connection waits for
-    ``pool_timeout`` and then fails as a 503. A SQLite file engine ignores the settings and has the default pool of 15
-    (so 5 workers); an in-memory one keeps a connection per thread and gets 8.
-
-    Returns:
-        The worker count, between 1 and 8 (5 with the default pool of 15).
-    """
-    if users_db_is_in_memory():
-        return _SQLITE_MEMORY_WORKERS
-    return max(1, min(8, _db_pool_capacity() - _AUTH_POOL_RESERVED_FOR_OTHER_THREADS - _AUTH_POOL_RESERVED_FOR_THE_REST))
-
-
-def warn_if_the_database_pool_is_small() -> None:
-    """Log a startup WARNING when the database pool cannot serve the auth pools and the rest of the process comfortably.
-
-    Returns:
-        None. The warning recommends raising ``OIDC_DB_POOL_SIZE`` or ``OIDC_DB_POOL_MAX_OVERFLOW``.
-    """
-    capacity = _db_pool_capacity()
-    if _database_is_sqlite():
-        # The settings do not apply: only warn if the fixed pool leaves the lookup threads short.
-        small = _auth_db_workers() < _SQLITE_MIN_WORKERS_BEFORE_WARNING
-    else:
-        small = capacity < _AUTH_POOL_COMFORTABLE_CAPACITY
-    if small:
-        logger.warning(
-            "The database pool (size + max overflow = %d) is small for the authentication pools (%d auth-facts workers plus %d other threads): "
-            "raise OIDC_DB_POOL_SIZE or OIDC_DB_POOL_MAX_OVERFLOW so that it is at least %d, or requests may wait for a connection and fail as 503.",
-            capacity,
-            _auth_db_workers(),
-            _AUTH_POOL_RESERVED_FOR_OTHER_THREADS,
-            _AUTH_POOL_COMFORTABLE_CAPACITY,
-        )
-
-
-_AUTH_DB_POOL = BoundedPool(workers=_auth_db_workers(), name="mlflow-oidc-auth-db", max_queued=lambda: config.AUTH_DB_MAX_QUEUED)
-# First-request provisioning waits on per-username locks (and writes), so it gets its own small pool:
-# a burst of first logins for one account must not occupy the threads that read every other
-# user's auth facts. Only the accounts that do not exist yet come here: every request first looks the account up on
-# ``_AUTH_DB_POOL``, without a lock, so steady-state traffic never queues behind provisioning.
-# Longest a request waits for first-use provisioning (a stripe lock held by a slow or hung group-detection
-# plugin included) before it is answered 503; the worker itself runs on and releases its lock when done.
-PROVISION_WAIT_SECONDS = 30.0
-_PROVISION_POOL = BoundedPool(workers=2, name="mlflow-oidc-auth-provision", max_queued=lambda: config.AUTH_PROVISION_MAX_QUEUED)
+_AUTH_DB_POOL = AUTH_DB_POOL  # the pools live in ``auth_pools``; these names stay for the tests that patch them here
+_PROVISION_POOL = PROVISION_POOL
+_auth_db_workers = auth_db_workers
+_refusal_log = refusal_log
+_log_refusal = log_refusal
+_is_store_unavailable = is_store_unavailable
+_describe_error = describe_error
+_error_chain = error_chain
 # Accounts a first-use provisioning refused (nothing created, or bound to another identity), by (provider id, username), for
 # ``NOT_PROVISIONABLE_SECONDS``: repeats are refused without a pool hop or a plugin call. Fail closed: it only delays a newly
 # authorised user by up to that long. Touched on the event loop only.
@@ -253,7 +190,9 @@ _STRIPE_MARGIN_SECONDS = 0.25
 # The group-detection plugin is the operator's code and may hang. It never runs on a pool worker and never under a
 # stripe: each call gets its own daemon thread, the request waits for it at most PROVISION_WAIT_SECONDS, and past
 # that the call is abandoned (the thread runs on, harmlessly, and is counted until it ends). At most this many
-# may be alive at once; beyond it a request is refused at once instead of starting another.
+# may be alive at once; a request beyond it waits for a slot, within the same deadline, and is refused (503) only
+# when that wait runs out. An abandoned thread keeps its slot until it ends.
+_PLUGIN_SLOT_POLL_SECONDS = 0.01
 _PLUGIN_MAX_ALIVE = 8
 _plugin_alive = 0
 _plugin_alive_lock = threading.Lock()
@@ -274,15 +213,22 @@ async def _run_group_plugin(token: str, payload) -> object:
 
     Raises:
         AuthUnavailable: The plugin did not finish within :data:`PROVISION_WAIT_SECONDS` (abandoned), or
-            :data:`_PLUGIN_MAX_ALIVE` calls are already alive: a 503, never remembered.
+            :data:`_PLUGIN_MAX_ALIVE` calls stayed alive for the whole wait: a 503, never remembered.
     """
     global _plugin_alive
     plugin = config.OIDC_GROUP_DETECTION_PLUGIN
-    with _plugin_alive_lock:
-        if _plugin_alive >= _PLUGIN_MAX_ALIVE:
-            _log_refusal("group_plugin_cap", "Group detection refused: %d calls are still running (a hung plugin?)" % _plugin_alive, level=logging.ERROR)
+    started = time.monotonic()
+    while True:
+        with _plugin_alive_lock:
+            if _plugin_alive < _PLUGIN_MAX_ALIVE:
+                _plugin_alive += 1
+                break
+            alive = _plugin_alive
+        if time.monotonic() - started >= PROVISION_WAIT_SECONDS:
+            _log_refusal("group_plugin_cap", "Group detection refused: %d calls are still running (a hung plugin?)" % alive, level=logging.ERROR)
             raise AuthUnavailable("too many group-detection calls are running")
-        _plugin_alive += 1
+        await asyncio.sleep(_PLUGIN_SLOT_POLL_SECONDS)
+    remaining = max(0.0, PROVISION_WAIT_SECONDS - (time.monotonic() - started))
     loop = asyncio.get_running_loop()
     outcome: asyncio.Future = loop.create_future()
     context = contextvars.copy_context()
@@ -314,7 +260,7 @@ async def _run_group_plugin(token: str, payload) -> object:
             raise AuthUnavailable("a group-detection thread could not be started") from e
         raise
     try:
-        ok, value = await asyncio.wait_for(outcome, PROVISION_WAIT_SECONDS)
+        ok, value = await asyncio.wait_for(outcome, remaining)
     except asyncio.TimeoutError:
         _log_refusal(
             "group_plugin_hung", "Group detection abandoned after %.0f seconds; the plugin call is still running" % PROVISION_WAIT_SECONDS, level=logging.ERROR
@@ -440,158 +386,6 @@ class _ProvisioningUndecided(Exception):
 
 class _NeedsSlowPath(Exception):
     """Raised by the lock-free pass when the decision must write an identity binding (see ``_PROVISION_POOL``)."""
-
-
-# Misconfiguration or a missing schema: waiting does not fix it, so it is a 401 logged at ERROR.
-# Operational errors that are routine under load: answered 503 without the ERROR line unclassified ones get.
-_KNOWN_TRANSIENT_STORE_MARKERS = (
-    "database is locked",
-    "database table is locked",
-    "busy",
-    # The routine outages of a networked database (psycopg2, mysqlclient, pyodbc): a 503, not an "unrecognised" ERROR.
-    "connection refused",
-    "could not connect",
-    "server closed the connection",
-    "connection reset",
-    "timeout expired",
-)
-_PERMANENT_STORE_MARKERS = (
-    "password authentication failed",
-    "authentication failed",
-    "access denied",
-    "permission denied",
-    "no pg_hba.conf entry",
-    "does not exist",
-    "unknown database",
-    "no such table",
-    "unable to open database file",
-    # A schema that does not match the code is a setup fault, not an outage.
-    "readonly database",
-    "attempt to write a readonly",
-    "disk i/o error",
-    "database disk image is malformed",
-    "no such column",
-    "has no column",
-    "undefined column",
-    "undefined table",
-)
-_TRANSIENT_MYSQL_CODES = frozenset({1040, 1053, 2002, 2003, 2006, 2013, 2055})
-_PERMANENT_MYSQL_CODES = frozenset({1044, 1045, 1049, 1130, 1142, 1146})
-
-
-_CHAIN_LIMIT = 6
-
-
-def _error_chain(error: Optional[BaseException]):
-    """``error`` and the exceptions it was raised ``from``, outermost first, at most ``_CHAIN_LIMIT`` deep.
-
-    MLflow's managed session re-raises a database error as ``MlflowException(...) from e``; the
-    classification has to look through that wrapper.
-
-    Parameters:
-        error: The exception to start from (None gives nothing).
-
-    Returns:
-        A generator of the exceptions in the chain.
-    """
-    seen = set()
-    while error is not None and id(error) not in seen and len(seen) < _CHAIN_LIMIT:
-        seen.add(id(error))
-        yield error
-        error = error.__cause__
-
-
-def _is_store_unavailable(error: BaseException) -> bool:
-    """Whether ``error``, or anything it was raised from, is the database being unreachable or too slow (see :func:`_is_unavailable_one`).
-
-    Parameters:
-        error: What the lookup raised, possibly wrapped by MLflow's managed session.
-
-    Returns:
-        True when any exception in the chain is a connection-level or timeout failure.
-    """
-    return any(_is_unavailable_one(e) for e in _error_chain(error))
-
-
-def _is_unavailable_one(error: BaseException) -> bool:
-    """Whether ``error`` is the database being unreachable or too slow, as opposed to a fault of the credential or the setup.
-
-    Connection-level failures count: an invalidated connection, a pool or built-in timeout, an
-    ``InterfaceError``, and an ``OperationalError`` the driver identifies as a connection or timeout
-    problem. The driver's error class and code are preferred (PostgreSQL SQLSTATE ``08``, ``57P``,
-    ``53300``; MySQL 2002, 2003, 2006, 2013, ...); text is consulted only when it gives none. A wrong
-    password, a role or database that does not exist, a missing table or an unopenable SQLite file
-    are not "try again shortly": they stay a 401, logged at ERROR. An operational error that is none of those
-    (no code, no explicit credential or setup fault) is the database being unwell, and is transient.
-
-    Parameters:
-        error: What the verification raised.
-
-    Returns:
-        True for a connection-level or timeout failure; False for anything else.
-    """
-    from sqlalchemy import exc as sa_exc
-
-    if isinstance(error, (sa_exc.InterfaceError, sa_exc.TimeoutError, TimeoutError)):
-        return True
-    if not isinstance(error, sa_exc.DBAPIError):
-        return False
-    if error.connection_invalidated:
-        return True
-    if not isinstance(error, sa_exc.OperationalError):
-        return False
-    original = getattr(error, "orig", None)
-    sqlstate = getattr(original, "pgcode", None) or getattr(original, "sqlstate", None)
-    if isinstance(sqlstate, str) and sqlstate:
-        if sqlstate.startswith(("08", "57P")) or sqlstate in ("53300", "53400"):
-            return True
-        if sqlstate.startswith(("28", "3D", "42")) or sqlstate in ("42703", "42P01"):
-            return False
-    code = original.args[0] if original is not None and original.args and isinstance(original.args[0], int) else None
-    if code in _TRANSIENT_MYSQL_CODES:
-        return True
-    if code in _PERMANENT_MYSQL_CODES:
-        return False
-    text = str(original if original is not None else error).lower()
-    if any(marker in text for marker in _PERMANENT_STORE_MARKERS):
-        return False
-    if any(marker in text for marker in _KNOWN_TRANSIENT_STORE_MARKERS):
-        return True  # known and routine (a busy SQLite file, a lock wait): a 503 with no ERROR line
-    # An operational error with no code and no explicit credential or setup fault is the database
-    # being unwell, not the caller being wrong: transient. Only the markers above are permanent. It is
-    # logged (parameter-free) so an operator can add a marker for it, once per window.
-    _log_refusal("store_unclassified", "Unrecognised database operational error treated as unavailable: %s" % _describe_error(error), level=logging.ERROR)
-    return True
-
-
-def _describe_error(error: BaseException) -> str:
-    """A log-safe description of an auth-path failure: never the text of a database error.
-
-    A database error's message carries the statement and its bound parameters, and on the basic-auth
-    path those include what the caller typed in the username field (people paste secrets there). So a
-    SQLAlchemy error is described by its type and the driver's error class and code only.
-
-    Parameters:
-        error: What the lookup raised.
-
-    Returns:
-        ``Type`` plus, for a DBAPI error, ``(DriverClass, code N)``; otherwise ``Type: message``.
-    """
-    from sqlalchemy import exc as sa_exc
-
-    chain = list(_error_chain(error))
-    inner = next((e for e in chain if isinstance(e, sa_exc.SQLAlchemyError)), None)
-    if inner is None and len(chain) == 1:
-        return f"{type(error).__name__}: {error}"
-    if inner is None:
-        # A wrapper (MlflowException) around something else: its text is the wrapped error's text, so not logged.
-        return " <- ".join(type(e).__name__ for e in chain)
-    original = getattr(inner, "orig", None)
-    prefix = "".join(f"{type(e).__name__} <- " for e in chain[: chain.index(inner)])
-    if original is None:
-        return prefix + type(inner).__name__
-    code = getattr(original, "pgcode", None) or (original.args[0] if original.args and isinstance(original.args[0], int) else None)
-    return f"{prefix}{type(inner).__name__} ({type(original).__name__}{f', code {code}' if code else ''})"
 
 
 def _log_traceback(message: str, error: BaseException) -> None:
@@ -722,41 +516,6 @@ DENIAL_AUDIT_EVENTS = {
     DENIAL_LOOKUP_ERROR: "auth.denied_lookup_error",
     DENIAL_BAD_CREDENTIALS: "auth.denied_bad_credentials",
 }
-
-
-_refusal_log: dict = {}
-_refusal_log_lock = threading.Lock()
-
-
-def _log_refusal(kind: str, message: str, level: int = logging.WARNING, error_type: str = "") -> None:
-    """Log a request refused as unavailable (not judged): WARNING once per window per kind, DEBUG after.
-
-    A flood that fills a queue would otherwise write a warning per request. The first refusal of a
-    window is loud; the rest are at DEBUG, and the first one of the next window says how many were
-    held back.
-
-    Parameters:
-        kind: What refused (``"basic"`` or ``"bearer"``); each has its own window.
-        message: The log text (no credential, no token).
-        level: The level of the one loud line per window (WARNING by default).
-        error_type: The class name of what refused. The window is per ``(kind, error_type)``, so a different
-            cause (an identity provider outage after a queue saturation) is logged in its own right.
-    """
-    now = time.monotonic()
-    with _refusal_log_lock:
-        state = _refusal_log.setdefault((kind, error_type), {"start": None, "suppressed": 0})
-        if state["start"] is None or now - state["start"] >= DENIAL_AUDIT_WINDOW_SECONDS:
-            held_back = state["suppressed"]
-            state.update(start=now, suppressed=0)
-            loud = True
-        else:
-            state["suppressed"] += 1
-            loud = False
-            held_back = 0
-    if loud:
-        logger.log(level, "%s%s", message, f" ({held_back} similar refusals in the previous window logged at DEBUG)" if held_back else "")
-    else:
-        logger.debug("%s", message)
 
 
 def _claimed_for_record(username: str, known_account: bool) -> str:
@@ -984,7 +743,7 @@ def _bearer_identity(provider, payload, username: str, slow: bool = True) -> Tup
         a token only once the account exists and is bound to this identity
         (:func:`_bound_to_identity`).
     """
-    from mlflow_oidc_auth.utils.bearer_identity_cache import bearer_identity_cache
+    from mlflow_oidc_auth.utils.bearer_identity_cache import GUARD, bearer_identity_cache
 
     if _bearer_identity_is_trivial():
         return username, False
@@ -999,6 +758,7 @@ def _bearer_identity(provider, payload, username: str, slow: bool = True) -> Tup
     cached = cache.get(key)
     if cached is not None:
         return cached or None, False
+    generation = GUARD.current()  # before the database is read: a flush after this leaves nothing cached below
     resolved, creating = _resolve_bearer_identity(provider, subject, payload, username, slow)
     if not creating:
         if resolved is None and _is_provisioning(username):
@@ -1006,7 +766,7 @@ def _bearer_identity(provider, payload, username: str, slow: bool = True) -> Tup
             if not slow:
                 raise _NeedsSlowPath()
         else:
-            cache.set(key, resolved or "")
+            GUARD.store_unless_raced(cache, key, resolved or "", generation)
     return resolved, creating
 
 
@@ -1174,12 +934,13 @@ def _external_binding_denial(username: str, provider, subject: str, is_admin: bo
     Raises:
         _NeedsSlowPath: ``slow`` is False and no subject is bound yet.
     """
-    from mlflow_oidc_auth.utils.bearer_identity_cache import bearer_identity_cache
+    from mlflow_oidc_auth.utils.bearer_identity_cache import GUARD, bearer_identity_cache
 
     cache = bearer_identity_cache()
     key = "\x1fsa\x1f".join((provider.id, subject, username))
     if cache.get(key):
         return ""
+    generation = GUARD.current()  # before the identities are read
     refusal = "this service account is bound to another subject of its provider"
 
     def decide(identities):
@@ -1231,7 +992,7 @@ def _external_binding_denial(username: str, provider, subject: str, is_admin: bo
                 return decided
     elif decided:
         return decided
-    cache.set(key, "1")
+    GUARD.store_unless_raced(cache, key, "1", generation)
     return ""
 
 
@@ -2542,7 +2303,7 @@ def _reset_after_fork() -> None:
     A lock another thread held at ``fork`` stays held forever in the child, and the parent's worker
     threads are gone, so everything process-wide that a thread could be holding is replaced.
     """
-    global _provisioning_lock, _refusal_log_lock, _denial_audit_lock, _bad_credentials_lock
+    global _provisioning_lock, _denial_audit_lock, _bad_credentials_lock
     _provisioning_lock = threading.Lock()
     _PROVISIONING.clear()
     _plugin_inflight.clear()
@@ -2551,11 +2312,8 @@ def _reset_after_fork() -> None:
     _plugin_alive_lock = threading.Lock()
     _NOT_PROVISIONABLE.clear()
     _PROVISION_LOCKS[:] = [threading.Lock() for _ in range(len(_PROVISION_LOCKS))]
-    _refusal_log_lock = threading.Lock()
     _denial_audit_lock = threading.Lock()
     _bad_credentials_lock = threading.Lock()
-    _AUTH_DB_POOL.reset_after_fork()
-    _PROVISION_POOL.reset_after_fork()
 
 
 if hasattr(os, "register_at_fork"):

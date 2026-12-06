@@ -228,7 +228,7 @@ these understate a production round trip; they are recorded for orientation, not
 
 **The 2-query claim is confirmed, with one correction to its scope.**
 
-Issue #305 stated that `_get_user_admin_status` "runs on every authenticated request and issues
+Issue #305 stated that the admin-status check (since folded into `_get_user_auth_facts`) "runs on every authenticated request and issues
 2 uncached queries via `get_profile`". Measured:
 
 - **2 queries: confirmed.** `UserRepository.get_profile` emits exactly two statements — a

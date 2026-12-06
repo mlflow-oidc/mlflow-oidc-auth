@@ -7,7 +7,7 @@ dependency injection system for common authorization and validation tasks.
 
 from fastapi import Depends, Request, HTTPException, Path
 
-from mlflow_oidc_auth.utils.request_helpers_fastapi import raise_503_if_not_judged
+from mlflow_oidc_auth.auth_pools import raise_503_if_not_judged
 
 from mlflow_oidc_auth.utils import (
     can_manage_experiment,

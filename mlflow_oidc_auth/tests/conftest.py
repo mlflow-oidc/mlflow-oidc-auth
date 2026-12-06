@@ -145,6 +145,7 @@ def _reset_auth_process_state():
     from mlflow_oidc_auth import auth as _auth
     from mlflow_oidc_auth import basic_auth_pool as _pool
     from mlflow_oidc_auth.middleware import auth_middleware as _mw
+    from mlflow_oidc_auth import auth_pools as _pools
 
     _auth._jwks_flights.clear()
     _auth._jwks_history.clear()
@@ -158,8 +159,11 @@ def _reset_auth_process_state():
     _pool._pending = 0
     for pool in (_mw._AUTH_DB_POOL, _mw._PROVISION_POOL):
         pool._pending = 0
-    with _mw._refusal_log_lock:
-        _mw._refusal_log.clear()
+    with _pools._refusal_log_lock:
+        _pools.refusal_log.clear()
+    from mlflow_oidc_auth.utils.bearer_identity_cache import GUARD as _bearer_guard
+
+    _bearer_guard.reset()
     _mw._denial_audit_seen.clear()
     _mw._NOT_PROVISIONABLE.clear()
     _mw._PROVISIONING.clear()

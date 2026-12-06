@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from mlflow_oidc_auth.auth import AuthUnavailable
+from mlflow_oidc_auth.auth_pools import AUTH_DB_POOL, PROVISION_WAIT_SECONDS, is_store_unavailable, raise_503_if_not_judged
 from mlflow_oidc_auth.audit import emit_audit_event
 from mlflow_oidc_auth.authorization_response import IssuerMismatchError, validate_response_issuer
 from mlflow_oidc_auth.identity_resolution import IdentityDecision, Resolution, resolve_identity
@@ -263,9 +264,7 @@ async def resolve_session_row(session_id: str):
     """
     if not session_id:
         return None  # no session to look up: never a hop to the pool
-    from mlflow_oidc_auth.middleware.auth_middleware import _AUTH_DB_POOL, PROVISION_WAIT_SECONDS
-
-    return await _AUTH_DB_POOL.run(lambda sid: store.resolve_auth_session(sid), session_id, timeout=PROVISION_WAIT_SECONDS)
+    return await AUTH_DB_POOL.run(lambda sid: store.resolve_auth_session(sid), session_id, timeout=PROVISION_WAIT_SECONDS)
 
 
 async def _read_row_tokens(session_id: str, vault) -> Optional[SessionTokens]:
@@ -286,9 +285,7 @@ async def _read_row_tokens(session_id: str, vault) -> Optional[SessionTokens]:
     except AuthUnavailable:
         raise  # not judged: the caller answers 503 and keeps the session, rather than treating it as expired
     except Exception as exc:
-        from mlflow_oidc_auth.middleware.auth_middleware import _is_store_unavailable
-
-        if _is_store_unavailable(exc):
+        if is_store_unavailable(exc):
             raise AuthUnavailable("the session store is unavailable") from exc
         logger.warning("Could not re-read a session during refresh: %s", type(exc).__name__)
         return None
@@ -817,8 +814,6 @@ async def _logout_context(request: Request, session_id: Optional[str]) -> tuple[
             return DEFAULT_PROVIDER_ID, None
         tokens = get_token_vault().decrypt(getattr(resolved, "encrypted_tokens", None))
     except Exception as exc:
-        from mlflow_oidc_auth.utils.request_helpers_fastapi import raise_503_if_not_judged
-
         # Not judged: answer a retryable 503 and keep the session, so the user can retry and the IdP
         # revocation is not silently skipped (the session is revoked only after this read).
         raise_503_if_not_judged(exc)
@@ -1273,8 +1268,6 @@ async def auth_status(request: Request):
         )
 
     except Exception as e:
-        from mlflow_oidc_auth.utils.request_helpers_fastapi import raise_503_if_not_judged
-
         raise_503_if_not_judged(e)  # a saturated pool or an unreachable store is a retryable 503, not a 500
         logger.error(f"Error getting auth status: {e}")
         raise HTTPException(status_code=500, detail="Failed to get authentication status")

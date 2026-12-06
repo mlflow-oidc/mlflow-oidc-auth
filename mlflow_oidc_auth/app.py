@@ -7,7 +7,7 @@ to the default MLflow server when OIDC authentication is required.
 
 import asyncio
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from typing import AsyncIterator, Optional
 
 from fastapi import APIRouter, FastAPI
 from mlflow.server import app
@@ -62,6 +62,32 @@ def get_oidc_provider_status() -> dict[str, bool]:
     return dict(_oidc_provider_status)
 
 
+#: Longest the lifespan end waits for first-use provisioning already in flight before abandoning it.
+SHUTDOWN_DRAIN_SECONDS = 10.0
+_store_warmup_task: Optional["asyncio.Task"] = None
+
+
+async def _warm_the_store(lazy_store) -> None:
+    """Initialise the lazy store in a thread, then revive the legacy-secret scan if none is recorded.
+
+    Never raises: an unreachable database is logged, and the first request initialises (or fails to initialise) the
+    store as it did before.
+
+    Parameters:
+        lazy_store: The lazy store proxy.
+    """
+    try:
+        await asyncio.to_thread(lazy_store._get_instance)
+        from mlflow_oidc_auth.repository import user_token as _user_token
+
+        if _user_token._refresher.get("thread") is None:
+            await asyncio.to_thread(lazy_store.user_token_repo.warm_legacy_flag)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        logger.warning("The user database could not be initialised at startup; the first request will retry: %s", type(e).__name__)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """FastAPI lifespan context manager for startup/shutdown events.
@@ -70,7 +96,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     This is critical for multi-replica deployments where any replica may receive
     /callback or /logout requests that require the OIDC client to be registered.
     """
-    global _oidc_initialized, _oidc_provider_status
+    global _oidc_initialized, _oidc_provider_status, _store_warmup_task
 
     # Startup: Register OIDC client
     logger.info("Starting MLflow OIDC Auth Plugin...")
@@ -103,7 +129,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
 
     try:
-        from mlflow_oidc_auth.middleware.auth_middleware import warn_if_the_database_pool_is_small
+        from mlflow_oidc_auth.auth_pools import warn_if_the_database_pool_is_small
 
         warn_if_the_database_pool_is_small()
     except Exception:
@@ -118,9 +144,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         from mlflow_oidc_auth.store import store as _lazy_store
 
         if not users_db_is_in_memory() and not _lazy_store.is_initialised():
-            await asyncio.to_thread(_lazy_store._get_instance)
+            # A background task, never awaited here: startup (and /health/live) must not wait for a database that is slow
+            # or down, exactly as on main. Its reference is kept, and it is cancelled and awaited at shutdown.
+            _store_warmup_task = asyncio.create_task(_warm_the_store(_lazy_store), name="mlflow-oidc-store-warmup")
     except Exception as e:
-        logger.warning("The user database could not be initialised at startup; the first request will retry: %s", type(e).__name__)
+        logger.warning("The user database warm-up could not be started: %s", type(e).__name__)
 
     try:
         # A second lifespan in one process (the first stopped the scan thread) revives the refresher. Only when none is
@@ -145,6 +173,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield  # App runs here
 
     # Shutdown: Cleanup if needed
+    warmup, _store_warmup_task = _store_warmup_task, None
+    if warmup is not None and not warmup.done():
+        warmup.cancel()
+    if warmup is not None:
+        try:
+            await warmup
+        except BaseException:  # cancelled, or a failure already logged by the task itself
+            pass
     try:
         from mlflow_oidc_auth.issue_detection_guard import stop_guard
 
@@ -155,6 +191,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         from mlflow_oidc_auth.middleware.auth_middleware import shutdown_auth_pools
 
+        from mlflow_oidc_auth.auth_pools import PROVISION_POOL
+
+        # First provisioning in flight gets a bounded time to finish (it writes an account and its binding); the rest never waits.
+        await PROVISION_POOL.drain(SHUTDOWN_DRAIN_SECONDS)
         shutdown_auth_pools()  # never waits for a call in progress
         from mlflow_oidc_auth.repository.user_token import stop_legacy_refresher
 
