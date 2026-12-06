@@ -466,7 +466,11 @@ def _run_as_leader(validator: Callable[[str], Any], token: str, flight: _JwksFli
 
 
 def _jwks_wait_limit() -> float:
-    """Longest a caller may wait on other callers' fetches: discovery then JWKS, each bounded by the HTTP timeout, plus slack."""
+    """Longest a caller may wait on other callers' fetches: discovery then JWKS, each bounded by the HTTP timeout, plus slack.
+
+    Returns:
+        The wait limit in seconds: twice ``OIDC_HTTP_TIMEOUT_SECONDS`` plus 5.
+    """
     return 2 * float(config.OIDC_HTTP_TIMEOUT_SECONDS) + 5
 
 
@@ -614,6 +618,7 @@ def _fetch_jwks(
         jwks = _get_json(jwks_uri, timeout=timeout, verify=verify, **extra)
         if not isinstance(jwks, dict) or not isinstance(jwks.get("keys"), list):
             raise JwksFetchFailed(f"JWKS source for {label} did not return a key set")  # as above: not a verdict, logged below
+        _source_answered_ok(label)
         return jwks
     except requests.exceptions.SSLError as e:
         if _ssl_fault_is_permanent(e):
@@ -649,11 +654,17 @@ def _fetch_jwks(
             raise
         raise JwksFetchFailed(f"JWKS fetch failed: {type(e).__name__}") from e
     except JwksFetchPermanent as e:
-        _log_permanent_fetch_fault(label, e)
-        raise
+        failure = _judge_status_fault(label, e)
+        if isinstance(failure, JwksFetchPermanent):
+            _log_permanent_fetch_fault(label, failure)
+        else:
+            _log_transient_fetch_fault(label, failure)
+        if failure is e:
+            raise
+        raise failure from e
     except requests.exceptions.HTTPError as e:
         status = getattr(getattr(e, "response", None), "status_code", None)
-        failure = _status_fault(status)
+        failure = _judge_status_fault(label, _status_fault(status))
         if isinstance(failure, JwksFetchPermanent):
             _log_permanent_fetch_fault(label, failure)
         else:
@@ -798,12 +809,60 @@ def _get_json(url: str, **kwargs: Any) -> Any:
 
 # Not 5xx but still "try again": too many requests, request timeout, too early.
 _TRANSIENT_STATUSES = frozenset({408, 425, 429})
+# A source that answers 401, 403 or 404 is usually a wrong URL, but a gateway or an API server can answer them for
+# a while (its own auth backend restarting, a route not yet registered). They count as transient for the first few
+# consecutive answers of one source and permanent after that, until the source answers once with a key set.
+_LEDGER_STATUSES = frozenset({401, 403, 404})
+_LEDGER_TRANSIENT_ANSWERS = 3
+_source_ledger: dict = {}
+_source_ledger_lock = threading.Lock()
+
+
+def _judge_status_fault(label: str, failure: BaseException) -> BaseException:
+    """Soften the first answers of 401, 403 and 404 from one key source to retryable ones.
+
+    Parameters:
+        label: The key source (provider or cluster) the fault belongs to.
+        failure: The fault :func:`_status_fault` classified.
+
+    Returns:
+        ``failure`` itself, or a :class:`JwksFetchFailed` carrying the same ``status`` while the source has
+        answered 401, 403 or 404 at most ``_LEDGER_TRANSIENT_ANSWERS`` times in a row.
+    """
+    status = getattr(failure, "status", None)
+    if not isinstance(failure, JwksFetchPermanent) or status not in _LEDGER_STATUSES:
+        return failure
+    with _source_ledger_lock:
+        count = _source_ledger.get(label, 0) + 1
+        _source_ledger[label] = count
+    if count > _LEDGER_TRANSIENT_ANSWERS:
+        return failure
+    softened = JwksFetchFailed(f"JWKS source answered {status}")
+    softened.status = status  # type: ignore[attr-defined]
+    return softened
+
+
+def _source_answered_ok(label: str) -> None:
+    """Forget the consecutive 401, 403 and 404 answers of a source that has just served a key set.
+
+    Parameters:
+        label: The key source.
+    """
+    with _source_ledger_lock:
+        _source_ledger.pop(label, None)
+
+
 _fetch_fault_log: dict = {}
 _fetch_fault_log_lock = threading.Lock()
 
 
 def _log_transient_fetch_fault(label: str, error: BaseException) -> None:
-    """Log a transient fetch failure: ERROR once a minute per source, DEBUG after (an outage must not flood the log)."""
+    """Log a transient fetch failure: ERROR once a minute per source, DEBUG after (an outage must not flood the log).
+
+    Parameters:
+        label: The key source (provider or cluster) that failed.
+        error: The failure; its text is logged, never a token.
+    """
     now = time.monotonic()
     with _fetch_fault_log_lock:
         last = _fetch_fault_log.get(("transient", label))
@@ -814,7 +873,12 @@ def _log_transient_fetch_fault(label: str, error: BaseException) -> None:
 
 
 def _log_permanent_fetch_fault(label: str, error: BaseException) -> None:
-    """Name the provider whose key source is misconfigured: ERROR once a minute per source, DEBUG after."""
+    """Name the provider whose key source is misconfigured: ERROR once a minute per source, DEBUG after.
+
+    Parameters:
+        label: The key source (provider or cluster) that cannot be used.
+        error: The fault; its ``status`` (when set) and class name are logged.
+    """
     now = time.monotonic()
     with _fetch_fault_log_lock:
         last = _fetch_fault_log.get(label)
@@ -1402,7 +1466,19 @@ def validate_token(token: str):
 
 
 def _validate_token(token: str):
-    """The body of :func:`validate_token`."""
+    """The body of :func:`validate_token`.
+
+    Parameters:
+        token: The bearer token to validate.
+
+    Returns:
+        The validated claims.
+
+    Raises:
+        JwksNeedsFetch: In offline mode, the key set must be fetched first.
+        AuthUnavailable: The keys could not be had (a failed fetch or a refresh refused by the rate limit).
+        Exception: Any validation failure of the token itself (bad signature, expired, wrong issuer or audience).
+    """
     provider = _resolve_provider(token)
     claims_options = _claims_options_for(provider)
     decoder = _jwt_for(provider)
@@ -1509,7 +1585,19 @@ async def validate_token_async(token: str, validator: Optional[Callable[[str], A
 
 
 async def _validate_token_async(token: str, validator: Callable[[str], Any]) -> Any:
-    """The body of :func:`validate_token_async`, before fetch failures are classified."""
+    """The body of :func:`validate_token_async`, before fetch failures are classified.
+
+    Parameters:
+        token: The bearer token to validate.
+        validator: The synchronous validation to run; it raises :class:`JwksNeedsFetch` when keys are missing.
+
+    Returns:
+        What ``validator`` returned for the token.
+
+    Raises:
+        AuthUnavailable: The keys could not be had.
+        Exception: Whatever ``validator`` raised about the token.
+    """
     origin = _jwks_validation_origin.set(time.monotonic_ns())
     try:
         return await _validate_token_attempts(token, validator)
@@ -1518,7 +1606,19 @@ async def _validate_token_async(token: str, validator: Callable[[str], Any]) -> 
 
 
 async def _validate_token_attempts(token: str, validator: Callable[[str], Any]) -> Any:
-    """Every attempt of one async validation, all measured from the first (see ``_jwks_validation_origin``)."""
+    """Every attempt of one async validation, all measured from the first (see ``_jwks_validation_origin``).
+
+    Parameters:
+        token: The bearer token to validate.
+        validator: The synchronous validation to run for each attempt.
+
+    Returns:
+        What ``validator`` returned once the keys were available.
+
+    Raises:
+        AuthUnavailable: The keys could not be had within the deadline.
+        Exception: Whatever ``validator`` raised about the token.
+    """
     global _bearer_pending
     deadline = time.monotonic() + _jwks_wait_limit()
     lead = None

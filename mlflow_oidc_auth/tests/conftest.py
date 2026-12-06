@@ -148,6 +148,7 @@ def _reset_auth_process_state():
     _auth._jwks_flights.clear()
     _auth._jwks_history.clear()
     _auth._fetch_fault_log.clear()
+    _auth._source_ledger.clear()
     _auth._bad_signature_log.clear()
     _auth._jwks_cache.clear()
     _auth._provider_jwks_cache.clear()

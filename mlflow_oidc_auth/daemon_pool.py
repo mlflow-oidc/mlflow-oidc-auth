@@ -19,6 +19,12 @@ class DaemonThreadPool:
     """
 
     def __init__(self, max_workers: int, thread_name_prefix: str = "") -> None:
+        """Create the pool; worker threads start lazily as work arrives.
+
+        Parameters:
+            max_workers: The most threads to run.
+            thread_name_prefix: The worker thread name prefix.
+        """
         self._max_workers = max_workers
         self._prefix = thread_name_prefix
         self._queue: "queue.SimpleQueue" = queue.SimpleQueue()

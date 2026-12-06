@@ -15,8 +15,6 @@ from mlflow.exceptions import MlflowException
 
 from mlflow_oidc_auth.utils.request_helpers_fastapi import (
     get_username_from_session,
-    get_username_from_basic_auth,
-    get_username_from_bearer_token,
     get_authenticated_username,
     get_username,
     get_is_admin,
@@ -128,22 +126,21 @@ class TestRequestHelpersFastAPI(unittest.TestCase):
 
         asyncio.run(test_async())
 
-    def test_basic_and_bearer_helpers_never_authenticate_from_the_credentials(self):
-        """They return only the identity the middleware established; a typed name or token is not an identity."""
+    def test_a_credential_header_without_a_middleware_identity_authenticates_nothing(self):
+        """Only the identity the middleware established (or the session) counts; a typed name or token is not one."""
 
         async def test_async():
             request = MagicMock(spec=Request)
             request.state = MagicMock(username=None)
+            request.session = {}
+            request.headers = {"authorization": "Bearer token"}
             with (
                 patch("mlflow_oidc_auth.utils.request_helpers_fastapi.store") as mock_store,
                 patch("mlflow_oidc_auth.auth.validate_token") as validate,
                 patch("mlflow_oidc_auth.auth.validate_token_async") as validate_async,
             ):
-                basic = await get_username_from_basic_auth(request)
-                bearer = await get_username_from_bearer_token(request)
-                none_basic = await get_username_from_basic_auth(request)
-                none_bearer = await get_username_from_bearer_token(request)
-            assert basic is bearer is none_basic is none_bearer is None
+                with self.assertRaises(HTTPException):
+                    await get_authenticated_username(request)
             mock_store.get_user_profile.assert_not_called()
             mock_store.check_user_token.assert_not_called()
             validate.assert_not_called()
@@ -159,7 +156,7 @@ class TestRequestHelpersFastAPI(unittest.TestCase):
             mock_request.state = MagicMock()
             mock_request.state.username = "session_user"
 
-            result = await get_authenticated_username(mock_request, None, None)
+            result = await get_authenticated_username(mock_request)
             self.assertEqual(result, "session_user")
 
         asyncio.run(test_async())
@@ -170,10 +167,10 @@ class TestRequestHelpersFastAPI(unittest.TestCase):
         async def test_async():
             mock_request = MagicMock(spec=Request)
             mock_request.state = MagicMock()
-            mock_request.state.username = None
-            mock_request.session = {}
+            mock_request.state.username = "basic_user"
+            mock_request.state.auth_method = "basic"
 
-            result = await get_authenticated_username(mock_request, "basic_user", None)
+            result = await get_authenticated_username(mock_request)
             self.assertEqual(result, "basic_user")
 
         asyncio.run(test_async())
@@ -184,10 +181,10 @@ class TestRequestHelpersFastAPI(unittest.TestCase):
         async def test_async():
             mock_request = MagicMock(spec=Request)
             mock_request.state = MagicMock()
-            mock_request.state.username = None
-            mock_request.session = {}
+            mock_request.state.username = "bearer_user"
+            mock_request.state.auth_method = "bearer"
 
-            result = await get_authenticated_username(mock_request, None, "bearer_user")
+            result = await get_authenticated_username(mock_request)
             self.assertEqual(result, "bearer_user")
 
         asyncio.run(test_async())
@@ -202,22 +199,18 @@ class TestRequestHelpersFastAPI(unittest.TestCase):
             mock_request.session = {}
 
             with self.assertRaises(HTTPException) as cm:
-                await get_authenticated_username(mock_request, None, None)
+                await get_authenticated_username(mock_request)
             self.assertEqual(cm.exception.status_code, 401)
             self.assertIn("Authentication required", cm.exception.detail)
 
         asyncio.run(test_async())
 
     @patch("mlflow_oidc_auth.utils.request_helpers_fastapi.get_authenticated_username")
-    @patch("mlflow_oidc_auth.utils.request_helpers_fastapi.get_username_from_basic_auth")
-    @patch("mlflow_oidc_auth.utils.request_helpers_fastapi.get_username_from_bearer_token")
-    def test_get_username_success(self, mock_bearer, mock_basic, mock_authenticated):
+    def test_get_username_success(self, mock_authenticated):
         """Test legacy get_username function success."""
 
         async def test_async():
             mock_request = MagicMock(spec=Request)
-            mock_bearer.return_value = None
-            mock_basic.return_value = None
             mock_authenticated.return_value = "test_user"
 
             result = await get_username(mock_request)
@@ -226,15 +219,11 @@ class TestRequestHelpersFastAPI(unittest.TestCase):
         asyncio.run(test_async())
 
     @patch("mlflow_oidc_auth.utils.request_helpers_fastapi.get_authenticated_username")
-    @patch("mlflow_oidc_auth.utils.request_helpers_fastapi.get_username_from_basic_auth")
-    @patch("mlflow_oidc_auth.utils.request_helpers_fastapi.get_username_from_bearer_token")
-    def test_get_username_http_exception(self, mock_bearer, mock_basic, mock_authenticated):
+    def test_get_username_http_exception(self, mock_authenticated):
         """Test legacy get_username function with HTTP exception."""
 
         async def test_async():
             mock_request = MagicMock(spec=Request)
-            mock_bearer.return_value = None
-            mock_basic.return_value = None
             mock_authenticated.side_effect = HTTPException(status_code=401, detail="Auth required")
 
             with self.assertRaises(MlflowException) as cm:
@@ -406,11 +395,9 @@ class TestUnprotectedPrefixesAreNotAnAuthenticationPath:
         async def run():
             request = MagicMock(spec=Request)
             request.state = MagicMock(username="established@example.com", auth_method="basic")
-            assert await get_username_from_basic_auth(request) == "established@example.com"
-            assert await get_username_from_bearer_token(request) is None
+            assert await get_authenticated_username(request) == "established@example.com"
             request.state = MagicMock(username="established@example.com", auth_method="bearer")
-            assert await get_username_from_bearer_token(request) == "established@example.com"
-            assert await get_username_from_basic_auth(request) is None
+            assert await get_authenticated_username(request) == "established@example.com"
 
         asyncio.run(run())
 
@@ -438,35 +425,6 @@ class TestUnprotectedPrefixesAreNotAnAuthenticationPath:
         with patch("mlflow_oidc_auth.utils.request_helpers_fastapi.get_username_from_session", return_value=None):
             response = TestClient(self._app()).get("/unprotected/who?basic_username=admin@corp&bearer_username=admin@corp")
         assert response.status_code == 401
-
-
-class TestIdentityIsTiedToItsScheme(unittest.TestCase):
-    """A username the middleware set for one credential is not handed out as another's."""
-
-    @staticmethod
-    def _request(method):
-        from types import SimpleNamespace
-
-        return SimpleNamespace(state=SimpleNamespace(username="alice", auth_method=method))
-
-    def test_basic_helper_only_for_basic(self):
-        import asyncio
-
-        from mlflow_oidc_auth.utils.request_helpers_fastapi import get_username_from_basic_auth
-
-        self.assertEqual(asyncio.run(get_username_from_basic_auth(self._request("basic"))), "alice")
-        for other in ("bearer", "workload", "session", None):
-            self.assertIsNone(asyncio.run(get_username_from_basic_auth(self._request(other))), other)
-
-    def test_bearer_helper_only_for_bearer(self):
-        import asyncio
-
-        from mlflow_oidc_auth.utils.request_helpers_fastapi import get_username_from_bearer_token
-
-        for ok in ("bearer", "workload"):
-            self.assertEqual(asyncio.run(get_username_from_bearer_token(self._request(ok))), "alice", ok)
-        for other in ("basic", "session", None):
-            self.assertIsNone(asyncio.run(get_username_from_bearer_token(self._request(other))), other)
 
 
 if __name__ == "__main__":

@@ -971,7 +971,7 @@ class TestDefaultsNeverShedAndABoundDoes:
     async def test_a_configured_auth_db_bound_sheds_with_503(self):
         gate = threading.Event()
         with patch.object(mw.config, "AUTH_DB_MAX_QUEUED", 2):
-            tasks = [asyncio.create_task(mw._AUTH_DB_POOL.run(gate.wait, 10)) for _ in range(8 + 2)]
+            tasks = [asyncio.create_task(mw._AUTH_DB_POOL.run(gate.wait, 10)) for _ in range(mw._auth_db_workers() + 2)]
             await asyncio.sleep(0.2)
             with pytest.raises(auth_module.AuthUnavailable):
                 await mw._AUTH_DB_POOL.run(lambda: None)
@@ -1147,11 +1147,30 @@ class TestDatabaseOutageIsUnavailableNotDenied:
 
 
 class TestAuthDbWorkersFollowTheDatabasePool:
-    @pytest.mark.parametrize("size,overflow,expected", [(0, 0, 8), (20, 20, 8), (1, 1, 1), (3, 5, 3), (2, 2, 1)])
-    def test_workers_are_the_pool_capacity_less_three_capped_at_eight(self, size, overflow, expected):
-        # 0 means SQLAlchemy's defaults (5 and 10) for that setting, so (1, 1) is 1 + 1 = 2 -> 1 worker.
+    @pytest.mark.parametrize("size,overflow,expected", [(0, 0, 5), (20, 20, 8), (1, 1, 1), (3, 5, 1), (5, 10, 5), (10, 8, 8), (2, 2, 1)])
+    def test_workers_are_the_pool_capacity_less_ten_capped_at_eight(self, size, overflow, expected):
+        # 0 means SQLAlchemy's defaults (5 and 10) for that setting; 5 threads of other pools and 5 connections for the rest are held back.
         with patch.object(mw.config, "DB_POOL_SIZE", size), patch.object(mw.config, "DB_POOL_MAX_OVERFLOW", overflow):
             assert mw._auth_db_workers() == expected
+
+    @pytest.mark.parametrize("size,overflow,warns", [(0, 0, True), (5, 10, True), (5, 13, False), (10, 10, False), (3, 3, True)])
+    def test_a_small_pool_is_warned_about_at_startup(self, size, overflow, warns, caplog):
+        with patch.object(mw.config, "DB_POOL_SIZE", size), patch.object(mw.config, "DB_POOL_MAX_OVERFLOW", overflow), caplog.at_level(logging.WARNING):
+            mw.warn_if_the_database_pool_is_small()
+        assert bool([r for r in caplog.records if "database pool" in r.getMessage() and "DB_POOL_SIZE" in r.getMessage()]) is warns
+
+
+class TestBasicAuthCouldNotBeJudgedLog:
+    @pytest.mark.asyncio
+    async def test_it_names_the_exception_and_its_static_message_but_no_credential(self, middleware, caplog):
+        async def unavailable(*a, **k):
+            raise auth_module.AuthUnavailable("the verification queue is full")
+
+        with patch.object(mw.basic_auth_pool, "verify_basic_credential_staged", unavailable), caplog.at_level(logging.WARNING):
+            result = await middleware._authenticate_basic_auth("Basic " + base64.b64encode(b"alice:s3cr3t-pw").decode())
+        assert result[0] is False and result[2] == mw._UNAVAILABLE_MESSAGE
+        assert "Basic auth could not be judged: AuthUnavailable: the verification queue is full" in caplog.text
+        assert "s3cr3t-pw" not in caplog.text
 
 
 class TestSuppressedRefreshHasItsOwnRefusalKind:
@@ -2634,3 +2653,36 @@ class TestACandidateThatPassedTheCheckIsNotRefusedLater:
         finally:
             basic_auth_pool._pending = 0
         assert outcome is TokenCheck.OK, "a candidate and a junk credential that passed the same check are answered alike (a small overshoot is allowed)"
+
+
+class TestAPlaceholderOnlyBindingIsBound:
+    def test_repeats_across_cache_expiry_never_take_the_slow_path_or_audit(self):
+        repo = MagicMock()
+        repo.list_identities_for_username.return_value = [("default", "svc@x")]  # the migration's placeholder: subject == username
+        cache = MagicMock()
+        cache.get.return_value = None  # the cache expired every time
+        provider = MagicMock(id="default")
+        with (
+            patch.object(mw, "store", MagicMock(user_identity_repo=repo)),
+            patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
+            patch.object(mw, "emit_audit_event") as audit,
+            patch.object(mw, "_stripe", side_effect=AssertionError("no lock")),
+        ):
+            for _ in range(3):
+                assert mw._external_binding_denial("svc@x", provider, "svc@x", False, slow=False) == ""
+        repo.link.assert_not_called()
+        audit.assert_not_called()
+
+    def test_the_placeholder_does_not_bind_another_subject_or_an_administrator(self):
+        repo = MagicMock()
+        repo.list_identities_for_username.return_value = [("default", "svc@x")]
+        cache = MagicMock()
+        cache.get.return_value = None
+        provider = MagicMock(id="default")
+        with (
+            patch.object(mw, "store", MagicMock(user_identity_repo=repo)),
+            patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
+        ):
+            with pytest.raises(mw._NeedsSlowPath):
+                mw._external_binding_denial("svc@x", provider, "other-subject", False, slow=False)
+            assert "no subject bound" in mw._external_binding_denial("svc@x", provider, "svc@x", True, slow=False)

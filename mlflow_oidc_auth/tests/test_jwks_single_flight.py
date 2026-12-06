@@ -985,22 +985,53 @@ class TestOnlyTheFetchPathIsRetryable:
         with pytest.raises(auth.JwksFetchPermanent):
             self._fetch(get)
 
-    @pytest.mark.parametrize("status", [301, 302, 400, 401, 403, 404])
+    @pytest.mark.parametrize("status", [301, 302, 400, 405, 410])
     def test_a_redirect_or_a_client_error_is_a_wrong_url_and_fails_fast(self, status):
         with pytest.raises(auth.JwksFetchPermanent) as caught:
             self._fetch(lambda url, **kw: self._response(status))
         assert caught.value.status == status
+
+    @pytest.mark.parametrize("status", [401, 403, 404])
+    def test_the_first_three_401_403_404_answers_are_transient_then_permanent_until_a_success(self, status):
+        for _ in range(3):
+            with pytest.raises(auth.JwksFetchFailed) as caught:
+                self._fetch(lambda url, **kw: self._response(status))
+            assert caught.value.status == status
+        for _ in range(2):
+            with pytest.raises(auth.JwksFetchPermanent) as caught:
+                self._fetch(lambda url, **kw: self._response(status))
+            assert caught.value.status == status
+        assert self._fetch(lambda url, **kw: self._response(200, body={"keys": []})) == {"keys": []}
+        with pytest.raises(auth.JwksFetchFailed):  # the count started over
+            self._fetch(lambda url, **kw: self._response(status))
+
+    def test_the_count_is_per_source_and_a_server_error_in_between_does_not_reset_it(self):
+        for _ in range(3):
+            with pytest.raises(auth.JwksFetchFailed):
+                self._fetch(lambda url, **kw: self._response(404))
+        with pytest.raises(auth.JwksFetchFailed):
+            self._fetch(lambda url, **kw: self._response(503))
+        with pytest.raises(auth.JwksFetchPermanent):
+            self._fetch(lambda url, **kw: self._response(404))
+        with patch.object(auth.http_client, "get", lambda url, **kw: self._response(404)):
+            with pytest.raises(auth.JwksFetchFailed):  # another source starts at zero
+                auth._fetch_jwks("https://other.example.com/jwks", label="provider p2", direct=True, verify=None, auth_token=None)
 
     def test_a_wrong_url_is_logged_at_error_once_per_window_naming_the_status(self, caplog):
         import logging
 
         auth._fetch_fault_log.clear()
         with caplog.at_level(logging.DEBUG, logger=auth.logger.name):
+            for _ in range(3):  # 404 is transient for its first three answers: no ERROR for those
+                with pytest.raises(auth.JwksFetchFailed):
+                    self._fetch(lambda url, **kw: self._response(404))
+            assert not [r for r in caplog.records if "check the URL" in r.getMessage()]
+            auth._fetch_fault_log.clear()
             for _ in range(3):
                 with pytest.raises(auth.JwksFetchPermanent):
                     self._fetch(lambda url, **kw: self._response(404))
         lines = [(r.levelno, r.getMessage()) for r in caplog.records if "key source" in r.getMessage()]
-        assert [level for level, _ in lines] == [logging.ERROR, logging.DEBUG, logging.DEBUG] or lines[0][0] == logging.ERROR
+        assert [level for level, _ in lines][0] == logging.ERROR and all(level == logging.DEBUG for level, _ in lines[1:])
         assert "answered 404; check the URL" in lines[0][1]
 
     @pytest.mark.parametrize("status", [408, 425, 429])

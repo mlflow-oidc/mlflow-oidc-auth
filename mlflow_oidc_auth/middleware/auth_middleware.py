@@ -78,21 +78,52 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 # auth facts) run here, off the event loop, in a copy of the request's context. They never write the
 # ContextVars the request needs (``_WORKLOAD_BEARER``, ``_BEARER_IDENTITY``): those are set on the
 # loop from what the lookups return. They add no statement to the per-request budget.
-def _auth_db_workers() -> int:
-    """Threads for the auth-facts pool: at most 8, and never more than the database pool can serve.
+_AUTH_POOL_RESERVED_FOR_OTHER_THREADS = 5  # the provisioning, basic-auth lookup and verification threads
+_AUTH_POOL_RESERVED_FOR_THE_REST = 5  # connections left for everything else in the process
+_AUTH_POOL_COMFORTABLE_CAPACITY = 18  # below this the auth pools leave the rest of the process short of connections
 
-    Each worker holds a connection while it queries, and the 2 provisioning threads, the 2 basic-auth
-    lookup threads and the verification thread need theirs, so the workers get the SQLAlchemy pool's capacity (``size + max_overflow``,
-    SQLAlchemy's own defaults of 5 and 10 where a setting is 0) less those 5, and at least 1. A
-    thread without a connection waits for ``pool_timeout`` and then fails as a 503. SQLite uses the
-    same arithmetic; its connections are cheap.
+
+def _db_pool_capacity() -> int:
+    """The SQLAlchemy pool's capacity, ``size + max_overflow``, with its own defaults of 5 and 10 where a setting is 0.
 
     Returns:
-        The worker count, between 1 and 8.
+        The number of connections the process can hold at once.
     """
     size = int(getattr(config, "DB_POOL_SIZE", 0) or 0) or 5
     overflow = int(getattr(config, "DB_POOL_MAX_OVERFLOW", 0) or 0) or 10
-    return max(1, min(8, size + overflow - 5))
+    return size + overflow
+
+
+def _auth_db_workers() -> int:
+    """Threads for the auth-facts pool: at most 8, and never more than the database pool can spare.
+
+    Each worker holds a connection while it queries. The 2 provisioning threads, the 2 basic-auth lookup threads and
+    the verification thread need theirs (5), and 5 more stay free for the rest of the process, so the workers get the
+    pool's capacity (``size + max_overflow``) less those 10, and at least 1. A thread without a connection waits for
+    ``pool_timeout`` and then fails as a 503. SQLite uses the same arithmetic; its connections are cheap.
+
+    Returns:
+        The worker count, between 1 and 8 (5 with the default pool of 15).
+    """
+    return max(1, min(8, _db_pool_capacity() - _AUTH_POOL_RESERVED_FOR_OTHER_THREADS - _AUTH_POOL_RESERVED_FOR_THE_REST))
+
+
+def warn_if_the_database_pool_is_small() -> None:
+    """Log a startup WARNING when the database pool cannot serve the auth pools and the rest of the process comfortably.
+
+    Returns:
+        None. The warning recommends raising ``DB_POOL_SIZE`` or ``DB_POOL_MAX_OVERFLOW``.
+    """
+    capacity = _db_pool_capacity()
+    if capacity < _AUTH_POOL_COMFORTABLE_CAPACITY:
+        logger.warning(
+            "The database pool (size + max overflow = %d) is small for the authentication pools (%d auth-facts workers plus %d other threads): "
+            "raise DB_POOL_SIZE or DB_POOL_MAX_OVERFLOW so that it is at least %d, or requests may wait for a connection and fail as 503.",
+            capacity,
+            _auth_db_workers(),
+            _AUTH_POOL_RESERVED_FOR_OTHER_THREADS,
+            _AUTH_POOL_COMFORTABLE_CAPACITY,
+        )
 
 
 _AUTH_DB_POOL = BoundedPool(workers=_auth_db_workers(), name="mlflow-oidc-auth-db", max_queued=lambda: config.AUTH_DB_MAX_QUEUED)
@@ -558,13 +589,29 @@ def _real_store():
 
 
 def _basic_lookup_sync(username: str, password: str):
-    """Stage one of a basic-auth check: the query. Returns a ``TokenCheck`` for junk, a candidate, or ``RUN_UNSPLIT``."""
+    """Stage one of a basic-auth check: the query.
+
+    Parameters:
+        username: The claimed username (lower-cased).
+        password: The presented secret; used only to parse its prefix, never logged.
+
+    Returns:
+        A ``TokenCheck`` for junk, a candidate to verify, or ``RUN_UNSPLIT`` when the store cannot split the check.
+    """
     real = _real_store()
     return basic_auth_pool.RUN_UNSPLIT if real is None else real.lookup_user_token(username, password)
 
 
 def _basic_verify_sync(candidate, password: str):
-    """Stage two of a basic-auth check: the hash verification of what stage one found."""
+    """Stage two of a basic-auth check: the hash verification of what stage one found.
+
+    Parameters:
+        candidate: What stage one returned.
+        password: The presented secret.
+
+    Returns:
+        The ``TokenCheck`` verdict.
+    """
     return _real_store().verify_user_token(candidate, password)
 
 
@@ -706,6 +753,9 @@ def _new_bad_credentials_state() -> dict:
     window is replaced by the next event, which reports its repeats. ``suppressed`` counts events
     dropped for want of budget, and ``marked`` is set once the window's "budget exceeded" marker
     has been emitted, so the loss is visible without being another flood.
+
+    Returns:
+        The empty state dict.
     """
     return {"start": None, "count": 0, "suppressed": 0, "marked": False, "seen": OrderedDict()}
 
@@ -725,6 +775,14 @@ def _dedupe_key(username: str, claimed: str, known_account: bool) -> str:
     The digest is only ever held in memory (never logged or audited, and unusable as a verifier
     without the process's salt); it keeps distinct made-up names apart for rate limiting even though
     what is recorded about them is only a length bucket.
+
+    Parameters:
+        username: The name as typed.
+        claimed: The name as it would be recorded.
+        known_account: Whether the name is a real account.
+
+    Returns:
+        ``claimed`` for a real account, otherwise ``claimed`` plus a salted digest of ``username``.
     """
     if known_account:
         return claimed
@@ -981,6 +1039,9 @@ def _service_account_denial(
         is_admin: Whether the account is an administrator: one is never bound by a first token.
         slow: False on the lock-free pass, which raises :class:`_NeedsSlowPath` rather than bind a first subject.
 
+    Returns:
+        The reason the account is refused, or ``""`` when it may use the credential.
+
     Raises:
         _NeedsSlowPath: ``slow`` is False and an external account has no subject bound yet.
         AuthUnavailable: The user store could not be read.
@@ -1039,6 +1100,9 @@ def _external_binding_denial(username: str, provider, subject: str, is_admin: bo
         is_admin: Whether the account is an administrator.
         slow: False on the lock-free pass: binding a first subject raises :class:`_NeedsSlowPath`.
 
+    Returns:
+        The reason the token's subject may not use the account, or ``""`` when it may.
+
     Raises:
         _NeedsSlowPath: ``slow`` is False and no subject is bound yet.
     """
@@ -1049,9 +1113,15 @@ def _external_binding_denial(username: str, provider, subject: str, is_admin: bo
     if cache.get(key):
         return ""
     # The identity migration's placeholder (default, username) is not a subject binding.
-    subjects = [s for p, s in store.user_identity_repo.list_identities_for_username(username) if p == provider.id and not (p == "default" and s == username)]
+    identities = list(store.user_identity_repo.list_identities_for_username(username))
+    subjects = [s for p, s in identities if p == provider.id and not (p == "default" and s == username)]
     if subjects and subject not in subjects:
         return "this service account is bound to another subject of its provider"
+    if not subjects and not is_admin and provider.id == "default" and subject == username and (provider.id, subject) in identities:
+        # Only the migration's placeholder exists, and this token's subject is exactly the one it records: the
+        # account is bound to this very subject already. Nothing to write, no lock, no audit event.
+        cache.set(key, "1")
+        return ""
     if not subjects:
         if is_admin:
             # An administrator account is bound when created; whoever could mint a token naming
@@ -1084,9 +1154,14 @@ def _external_binding_denial(username: str, provider, subject: str, is_admin: bo
                 if first != subject:
                     store.user_identity_repo.unlink(provider.id, subject, username)
                     return "this service account is bound to another subject of its provider"
-                emit_audit_event(
-                    "auth.identity_adopted", actor=username, resource_type="user", resource_id=username, detail={"provider": provider.id, "method": "bearer"}
-                )
+                if real:  # nothing was adopted when only the placeholder stood
+                    emit_audit_event(
+                        "auth.identity_adopted",
+                        actor=username,
+                        resource_type="user",
+                        resource_id=username,
+                        detail={"provider": provider.id, "method": "bearer"},
+                    )
     cache.set(key, "1")
     return ""
 
@@ -1289,7 +1364,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             )
         except AuthUnavailable as e:
             # The verification queue is full: the credential was not judged. Retryable, not a 401.
-            _log_refusal("basic", "Basic auth refused, verification queue full: %s" % type(e).__name__)
+            _log_refusal("basic", "Basic auth could not be judged: %s: %s" % (type(e).__name__, e))
             return False, None, _UNAVAILABLE_MESSAGE
         except Exception as e:
             if not _is_store_unavailable(e):
@@ -1456,6 +1531,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
           * a one-time insert guarded by has_user (no per-request re-sync / demotion);
           * failures never grant access — an unprovisioned user is still denied creates by the
             before_request existence gate.
+
+        Parameters:
+            username: The account to provision.
+            token: The bearer token (passed to a group-detection plugin; never logged).
+            payload: The token's validated claims.
+            user_groups: The groups :func:`_detect_groups` computed, or ``_UNSET`` to call the plugin inline.
 
         Returns:
             ``_PROVISIONED``: the account exists or was created. ``_DECLINED``: policy declined to create it
@@ -1628,6 +1709,18 @@ class AuthMiddleware(BaseHTTPMiddleware):
         With ``provision`` False the account is only looked up (``has_user``, as on every request
         before); if it is missing, :class:`_NeedsProvisioning` carries it to the caller, which
         provisions it under the stripe lock on the provisioning pool.
+
+        Parameters:
+            token: The service account token (never logged).
+            payload: The token's validated claims.
+            provider: The Kubernetes provider that validated it.
+            provision: False on the lock-free pass: a missing account raises instead of being created.
+
+        Returns:
+            ``(ok, username, message)``: whether the token authenticates, the account name, and the client-facing message.
+
+        Raises:
+            _NeedsProvisioning: ``provision`` is False and the account does not exist yet.
         """
         from mlflow_oidc_auth.kubernetes import ServiceAccountError, namespace_is_allowed, parse_service_account
 

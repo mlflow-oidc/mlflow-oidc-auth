@@ -83,6 +83,9 @@ async def _run_on_verifier(fn: Callable[..., Any], *args: Any, enforce_bound: bo
             the number of requests that passed that check while it was being looked up. A refusal here would
             make a real candidate's answer differ from a junk credential's.
 
+    Returns:
+        What ``fn`` returned.
+
     Raises:
         BasicAuthSaturated: The queue is full (``enforce_bound``), or the work was not done in time.
     """

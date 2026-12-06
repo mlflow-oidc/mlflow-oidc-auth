@@ -102,6 +102,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             "OIDC authentication will not be available until configuration is corrected."
         )
 
+    try:
+        from mlflow_oidc_auth.middleware.auth_middleware import warn_if_the_database_pool_is_small
+
+        warn_if_the_database_pool_is_small()
+    except Exception:
+        logger.warning("The database pool size could not be checked", exc_info=True)
+
     # MLflow 3.18 recurring issue detection: re-check stored schedules against their writers.
     try:
         from mlflow_oidc_auth.issue_detection_guard import start_guard

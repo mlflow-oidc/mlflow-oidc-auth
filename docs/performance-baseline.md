@@ -96,7 +96,7 @@ is denied. `AuthMiddleware` is the only place a bearer token is validated, throu
 `validate_token_async`; the FastAPI dependencies validate nothing and are identity-only (they read what
 the middleware established, or the session). The database lookups in the bearer path
 (`_bearer_identity`, `_get_user_auth_facts`, provisioning, the Kubernetes service-account lookup) run
-in a bounded pool of 8 threads (`mlflow-oidc-auth-db`), in a copy of the request's context, off
+in a bounded pool of up to 8 threads (`mlflow-oidc-auth-db`; 5 with the default database pool, see `docs/configuration.md`), in a copy of the request's context, off
 the event loop. Which pool does what, and what bounds its queue (`0`, the default, is unbounded for each):
 
 | Pool | Threads | Work | Queue bound |

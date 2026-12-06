@@ -154,12 +154,26 @@ _legacy_lock = threading.Lock()
 
 
 def _hash_kind(token_hash: str) -> str:
-    """Which cost class a stored hash belongs to for the cheap dummy: the cheap pbkdf2 of new tokens, or anything else."""
+    """Which cost class a stored hash belongs to for the cheap dummy: the cheap pbkdf2 of new tokens, or anything else.
+
+    Parameters:
+        token_hash: The stored hash.
+
+    Returns:
+        ``_CHEAP`` for a ``pbkdf2:`` hash, otherwise ``_LEGACY``.
+    """
     return _CHEAP if isinstance(token_hash, str) and token_hash.startswith("pbkdf2:") else _LEGACY
 
 
 def _measure_hash_cost(token_hash: str) -> float:
-    """Seconds verifying a wrong secret against ``token_hash`` takes here: the faster of two runs, so a busy moment does not inflate it."""
+    """Seconds verifying a wrong secret against ``token_hash`` takes here: the faster of two runs, so a busy moment does not inflate it.
+
+    Parameters:
+        token_hash: The hash to verify a wrong secret against.
+
+    Returns:
+        The measured seconds.
+    """
     best = float("inf")
     for _ in range(2):
         started = time.perf_counter()
@@ -178,6 +192,9 @@ def default_method_cost() -> float:
     Called at start-up and from the background scan, never from a request. It is the conservative
     stand-in used when nothing better is known (the first scan has not succeeded, or a method cannot
     be measured).
+
+    Returns:
+        The seconds one verification takes.
     """
     if _default_cost["seconds"] is None:
         _default_cost["seconds"] = _measure_hash_cost(generate_password_hash("not-a-token"))
@@ -185,7 +202,14 @@ def default_method_cost() -> float:
 
 
 def _read_legacy_hashes(session: Session) -> List[str]:
-    """The stored hashes of carried-over (prefix-less) secrets. The only read of the legacy rows."""
+    """The stored hashes of carried-over (prefix-less) secrets. The only read of the legacy rows.
+
+    Parameters:
+        session: An open database session.
+
+    Returns:
+        The hashes, possibly empty.
+    """
     return [h for (h,) in session.query(SqlUserToken.token_hash).filter(SqlUserToken.token_prefix.is_(None)).all()]
 
 
@@ -422,6 +446,11 @@ class TokenCheck(str, Enum):
     EXPIRED = "expired"
 
     def __bool__(self) -> bool:
+        """Whether the check succeeded.
+
+        Returns:
+            True only for ``TokenCheck.OK``.
+        """
         return self is TokenCheck.OK
 
     @property
@@ -430,6 +459,9 @@ class TokenCheck(str, Enum):
 
         False for an unknown account and for ``MALFORMED``, where no lookup happened: the text in
         the username field of such a request may be anything, a pasted secret included.
+
+        Returns:
+            True when the account is real.
         """
         return self in (TokenCheck.UNKNOWN, TokenCheck.MISMATCH, TokenCheck.EXPIRED, TokenCheck.OK)
 

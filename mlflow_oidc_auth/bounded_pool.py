@@ -63,6 +63,13 @@ class BoundedPool:
     """
 
     def __init__(self, workers: int, name: str, max_queued: Callable[[], int] = lambda: 0) -> None:
+        """Create the pool; no thread starts until work is submitted.
+
+        Parameters:
+            workers: How many worker threads to run.
+            name: The thread name prefix.
+            max_queued: Returns the queue bound read at each submission; 0 or less means unbounded.
+        """
         self._workers = workers
         self._name = name
         self._max_queued = max_queued
