@@ -115,7 +115,7 @@ logged at INFO (`Basic auth credentials rejected for '<username>' (<reason>)`) a
 | `invalid` | The store returned a plain failure with no reason (a store that predates the reasons) |
 
 The username is the one the caller claimed; it may not exist or may belong to someone else, so
-it is recorded as `detail.claimed_username`, never as the event's actor (which is `anonymous`) or
+it is recorded as `detail.claimed_username` (a value that does not look like a username — over 254 characters, shaped like an access token, or a long opaque string without `@`, such as a token pasted into the username field by mistake — is replaced by its first four characters, its length and a short SHA-256 prefix, in the log as well as the audit event), never as the event's actor (which is `anonymous`) or
 resource. `detail.client` carries the caller's address when known: the address forwarded by a trusted proxy when `TRUSTED_PROXIES` is configured and the connection comes from one, otherwise the direct peer (which behind a proxy is the proxy itself). The secret is never logged.
 
 Audit events are rate-limited, separately from the other `auth.denied_*` events
@@ -133,6 +133,12 @@ dropped) is written by the first failed credential *after* that window has close
 timer, so on a quiet system it appears only when the next failure does). Seeing either means failed credentials
 exceeded the budget: check the request log and the identity of the client addresses, not just the
 audit trail.
+
+## Bearer requests fail with 503 TEMPORARILY_UNAVAILABLE
+
+The identity provider's key fetch is slow or down and the bounded pool that runs it is full. The
+request was not judged and nothing was granted; the response carries `Retry-After`. Check the
+reachability of the IdP's discovery and JWKS URLs and `OIDC_HTTP_TIMEOUT_SECONDS`.
 
 ## Artifact downloads are slow
 

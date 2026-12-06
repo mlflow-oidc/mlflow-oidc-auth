@@ -235,3 +235,61 @@ class TestFailedBasicAuthCredentials:
         details = [c.kwargs["detail"] for c in emit.call_args_list]
         assert "repeats" not in details[0]
         assert details[1]["repeats"] == 4
+
+    @pytest.mark.asyncio
+    async def test_a_token_pasted_as_the_username_is_never_logged_or_audited_in_full(self, middleware, caplog):
+        store = MagicMock()
+        store.check_user_token.return_value = TokenCheck.UNKNOWN
+        pasted = "mlf_deadbeef_ThisIsTheWholeSecretValue0123456789"
+        jwt_like = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl"
+        with caplog.at_level(logging.DEBUG, logger="uvicorn"), patch.object(mw, "store", store), patch.object(mw, "emit_audit_event") as emit:
+            await middleware._authenticate_basic_auth(_basic(pasted, "x"))
+            await middleware._authenticate_basic_auth(_basic(jwt_like, "x"))
+            await middleware._authenticate_basic_auth(_basic("a" * 300 + "@example.com", "x"))
+            await middleware._authenticate_basic_auth(_basic("alice@example.com", "x"))
+        recorded = repr(emit.call_args_list) + caplog.text
+        assert "ThisIsTheWholeSecretValue" not in recorded
+        assert jwt_like.lower() not in recorded
+        assert "a" * 300 not in recorded
+        assert "alice@example.com" in recorded, "an ordinary username is recorded as typed"
+        assert "sha256=" in recorded and "len=" in recorded
+
+    def test_the_sync_check_falls_back_to_authenticate_user_without_check_user_token(self):
+        store = MagicMock(spec=["authenticate_user"])
+        store.authenticate_user.return_value = False
+        with patch.object(mw, "store", store):
+            assert mw._authenticate_basic_auth_sync("a@example.com", "x") is False
+        store.authenticate_user.return_value = True
+        with patch.object(mw, "store", store):
+            assert mw._authenticate_basic_auth_sync("a@example.com", "x") is True
+
+
+class TestSaturationAnswersRetryable503:
+    @pytest.mark.asyncio
+    async def test_the_bearer_path_reports_unavailable_not_invalid(self, middleware):
+        async def saturated(token, validator=None):
+            raise mw.BearerAuthSaturated("full")
+
+        with patch.object(mw, "validate_token_async", saturated):
+            result = await middleware._authenticate_bearer_token("Bearer tok")
+        assert result == (False, None, mw._UNAVAILABLE_MESSAGE)
+
+    def test_the_response_is_503_with_retry_after_and_an_mlflow_error_body(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        app = FastAPI()
+        app.add_middleware(AuthMiddleware)
+
+        @app.get("/api/2.0/mlflow/experiments/search")
+        async def search():
+            return {}
+
+        async def saturated(token, validator=None):
+            raise mw.BearerAuthSaturated("full")
+
+        with patch.object(mw, "validate_token_async", saturated):
+            response = TestClient(app).get("/api/2.0/mlflow/experiments/search", headers={"Authorization": "Bearer tok"})
+        assert response.status_code == 503
+        assert response.headers["Retry-After"] == str(mw._UNAVAILABLE_RETRY_AFTER_SECONDS)
+        assert response.json()["error_code"] == "TEMPORARILY_UNAVAILABLE"

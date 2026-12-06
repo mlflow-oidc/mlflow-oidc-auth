@@ -57,15 +57,28 @@ Two units are reported:
 Bearer measurements exclude the JWKS network fetch, matching steady state in production where the
 key set is cached for `OIDC_JWKS_CACHE_TTL_SECONDS`. Signature verification is real.
 
-A token whose keys are cached is validated inline on the event loop (CPU only), so a slow or
-hung IdP never delays it and it never takes a worker thread. Only a token that needs the network
-(a cache miss, a fetch already in flight, or a key-rotation refresh) is validated on a dedicated
-pool of 8 threads (`mlflow-oidc-bearer-auth`), keeping the synchronous HTTP off the loop (#244).
+A token whose keys are cached is validated inline on the event loop (CPU only, no file or network
+access), so a slow or hung IdP never delays it. A request that finds the keys' fetch already in
+flight awaits it asynchronously, holding no thread, then validates inline against what it cached.
+Only the request that has to *start* a fetch (the first, claimed on the loop so a burst cannot all
+dispatch) runs on a dedicated pool of 8 threads (`mlflow-oidc-bearer-auth`), keeping the
+synchronous HTTP off the loop (#244). That is at most one validation per key, so the pool is
+rarely busy; if it and its queue of 64 are ever full, the request gets a retryable
+`503 TEMPORARILY_UNAVAILABLE` with `Retry-After`, not a 401 (the token was not judged), and is
+never admitted unvalidated. A cluster's CA and service-account token are read only when a fetch
+actually happens, not on a cache hit.
 On a miss the fetch is single-flight per key: one IdP request however many requests miss at once.
 A refresh after a bad signature only accepts keys from a fetch that began after it asked, a burst
 of them shares one fetch, and at most one refresh fetch per key starts every 5 seconds, so a
 token with a valid issuer and a bad signature cannot make the server hit the IdP on every request
-(it is rejected against the keys fetched moments ago). Only a *successful* refresh starts that window, so an IdP blip does not lock new keys out; the trade-off is that a key rotation within 5 seconds after a previous successful refresh waits at most 5 seconds before tokens signed with the new key validate. After a failed fetch, callers fail fast with its error for up to 5 seconds (capped by `OIDC_HTTP_TIMEOUT_SECONDS`) rather than each starting another fetch against an IdP that is down. At most 64 validations may queue for the 8 pool threads; beyond that a bearer token is refused (denied, like any validation failure), never admitted unvalidated. The FastAPI bearer dependency uses the same helper, `validate_token_async`. The database lookups in the bearer path
+(it is rejected against the keys fetched moments ago). Only a *successful* refresh starts that
+window, so an IdP blip does not lock new keys out; the trade-off is that a key rotation within 5
+seconds after a previous successful refresh waits at most 5 seconds before tokens signed with the
+new key validate. After a failed fetch, callers fail fast with its error for up to 5 seconds
+(capped by `OIDC_HTTP_TIMEOUT_SECONDS`) rather than each starting another fetch against an IdP that
+is down. All waiting is bounded by `2 * OIDC_HTTP_TIMEOUT_SECONDS + 5` seconds in total, after
+which the request is denied. The FastAPI bearer dependency uses the same helper,
+`validate_token_async`. The database lookups in the bearer path
 (`_bearer_identity`, `_get_user_auth_facts`, provisioning) deliberately stay on the loop: they
 share the request task's context variables (`_BEARER_IDENTITY`, `_WORKLOAD_BEARER`), which a
 worker thread cannot write back, and the statement budget above is unchanged.

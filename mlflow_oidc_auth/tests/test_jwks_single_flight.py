@@ -9,6 +9,7 @@ Ordering is driven by events and barriers, never by sleeps or timing bounds, so 
 depend on how fast the machine is.
 """
 
+import asyncio
 import threading
 from unittest.mock import MagicMock, patch
 
@@ -60,11 +61,11 @@ class WaiterSpy:
         self.reached = threading.Condition()
         self._real = auth._await_jwks_flight
 
-    def __call__(self, flight, ignore_error=False):
+    def __call__(self, flight, ignore_error=False, **kwargs):
         with self.reached:
             self.count += 1
             self.reached.notify_all()
-        return self._real(flight, ignore_error)
+        return self._real(flight, ignore_error, **kwargs)
 
     def wait_for(self, n):
         with self.reached:
@@ -403,7 +404,7 @@ class TestValidateTokenAsync:
 
     @pytest.mark.asyncio
     async def test_a_saturated_pool_refuses_instead_of_queueing_without_bound(self, monkeypatch):
-        monkeypatch.setattr(auth, "_bearer_pending", auth._BEARER_AUTH_MAX_QUEUED + auth._BEARER_AUTH_EXECUTOR._max_workers)
+        monkeypatch.setattr(auth, "_bearer_pending", auth._BEARER_AUTH_MAX_QUEUED + auth._BEARER_AUTH_WORKERS)
 
         def validator(token):
             raise auth.JwksNeedsFetch("miss")
@@ -472,3 +473,118 @@ class TestRequestHelperUsesTheSharedAsyncValidator:
             username = await helpers.get_username_from_bearer_token(HTTPAuthorizationCredentials(scheme="Bearer", credentials="t"))
         assert username == "u@example.com"
         assert names[0].startswith("mlflow-oidc-bearer-auth")
+
+
+def test_a_refresh_waiting_out_flight_after_flight_is_bounded_by_one_deadline(cache, monkeypatch):
+    monkeypatch.setattr(auth.config, "OIDC_HTTP_TIMEOUT_SECONDS", -2.4)  # overall bound = 2 * -2.4 + 5 = 0.2s
+    stuck = auth._JwksFlight()
+    stuck.started = 0  # older than any caller; it never completes
+    auth._jwks_flights[("test", "k")] = stuck
+    with pytest.raises(TimeoutError):
+        _load(*cache, force_refresh=True)
+
+
+class TestSlotsAndWaiters:
+    @pytest.mark.asyncio
+    async def test_200_concurrent_requests_with_one_slow_fetch_all_succeed_and_waiters_hold_no_thread(self, cache):
+        idp = FakeIdP(gated=True)
+        idp.gate.clear()
+        parked = 0
+
+        def validator(token):
+            nonlocal parked
+            try:
+                return _load(*cache)
+            except auth.JwksNeedsFetch as e:
+                if e.flight is not None:
+                    parked += 1
+                raise
+
+        with patch.object(auth.http_client, "get", idp.get):
+            tasks = [asyncio.create_task(auth.validate_token_async(f"t{i}", validator)) for i in range(200)]
+            for _ in range(2000):
+                if parked >= 199:
+                    break
+                await asyncio.sleep(0.005)
+            assert parked >= 199, "the requests that found a fetch in flight must wait for it asynchronously"
+            assert auth._bearer_pending == 1, "only the leader's fetch may occupy the pool"
+            idp.gate.set()
+            results = await asyncio.wait_for(asyncio.gather(*tasks), WAIT)
+        assert len(results) == 200 and all(r == {"keys": [{"kid": "v0"}]} for r in results)
+        assert idp.calls == 2
+        assert auth._bearer_pending == 0
+
+    @pytest.mark.asyncio
+    async def test_cancelling_the_caller_does_not_release_the_slot_while_the_thread_still_runs(self):
+        running = threading.Event()
+        release = threading.Event()
+
+        def validator(token):
+            if auth._jwks_offline.get():
+                raise auth.JwksNeedsFetch("miss")
+            running.set()
+            release.wait(WAIT)
+            return {"sub": "x"}
+
+        task = asyncio.create_task(auth.validate_token_async("t", validator))
+        for _ in range(2000):
+            if running.is_set():
+                break
+            await asyncio.sleep(0.005)
+        assert running.is_set()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert auth._bearer_pending == 1, "the validation thread is still busy; its slot is still taken"
+        release.set()
+        for _ in range(2000):
+            if auth._bearer_pending == 0:
+                break
+            await asyncio.sleep(0.005)
+        assert auth._bearer_pending == 0
+
+
+class TestKeyFetchOnlyWhenNeeded:
+    def test_a_cache_hit_reads_no_cluster_files(self):
+        provider = MagicMock(id="k8s1", jwks_inline=None, jwks_uri="https://kubernetes.default.svc/openid/v1/jwks", in_cluster=True)
+        key = (provider.id, provider.jwks_uri)
+        auth._provider_jwks_cache[key] = JWKS
+        try:
+            with patch.object(auth, "in_cluster_credentials") as creds:
+                assert auth._get_provider_jwks(provider) == JWKS
+            creds.assert_not_called()
+        finally:
+            auth._provider_jwks_cache.pop(key, None)
+
+    def test_a_miss_reads_them_once_it_fetches(self):
+        provider = MagicMock(id="k8s2", jwks_inline=None, jwks_uri="https://kubernetes.default.svc/openid/v1/jwks", in_cluster=True, ca_bundle_path=None)
+        idp = FakeIdP()
+        try:
+            with patch.object(auth, "in_cluster_credentials", return_value=("pod-token", "/ca.crt")) as creds, patch.object(auth.http_client, "get", idp.get):
+                auth._get_provider_jwks(provider)
+            assert creds.called
+        finally:
+            auth._provider_jwks_cache.pop((provider.id, provider.jwks_uri), None)
+
+
+class TestRegisteredLeadershipIsAlwaysReleased:
+    @pytest.mark.asyncio
+    async def test_a_refused_leader_does_not_strand_the_flight(self, cache, monkeypatch):
+        monkeypatch.setattr(auth, "_bearer_pending", auth._BEARER_AUTH_MAX_QUEUED + auth._BEARER_AUTH_WORKERS)
+        with pytest.raises(auth.BearerAuthSaturated):
+            await auth.validate_token_async("t", lambda token: _load(*cache))
+        assert not auth._jwks_flights, "a registered fetch that never ran would block every later request for this key"
+
+    @pytest.mark.asyncio
+    async def test_a_leader_that_finds_the_cache_filled_still_releases_the_flight(self, cache):
+        calls = []
+
+        def validator(token):
+            calls.append(auth._jwks_offline.get())
+            if auth._jwks_offline.get():
+                return _load(*cache)  # registers the flight and asks for the pool
+            cache[0]["k"] = JWKS  # someone else filled the cache before the pool thread ran
+            return _load(*cache)
+
+        assert await auth.validate_token_async("t", validator) == JWKS
+        assert not auth._jwks_flights

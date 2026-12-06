@@ -6,46 +6,45 @@ user context in request state for use by downstream middleware and handlers.
 Authorization (what the user can do) is handled by RBACMiddleware.
 """
 
-from typing import Optional, Tuple
 import asyncio
 import base64
+import hashlib
 import threading
-from collections import OrderedDict
 import time
-from contextvars import ContextVar
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
+from typing import Optional, Tuple, Union
 
 from cachetools import TTLCache
 from fastapi import Request, Response
-from fastapi.responses import RedirectResponse, JSONResponse
-from mlflow.protos.databricks_pb2 import PERMISSION_DENIED, UNAUTHENTICATED
+from fastapi.responses import JSONResponse, RedirectResponse
+from mlflow.exceptions import MlflowException
+from mlflow.protos.databricks_pb2 import PERMISSION_DENIED, RESOURCE_DOES_NOT_EXIST, TEMPORARILY_UNAVAILABLE, UNAUTHENTICATED, ErrorCode
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
+from mlflow_oidc_auth.audit import emit_audit_event
+from mlflow_oidc_auth.auth import BearerAuthSaturated, validate_token, validate_token_async
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.entities.auth_context import (
     AUTH_CONTEXT_KEY,
     AUTH_METHOD_BASIC,
     AUTH_METHOD_BEARER,
-    AUTH_METHOD_WORKLOAD,
     AUTH_METHOD_SESSION,
+    AUTH_METHOD_WORKLOAD,
     AuthContext,
 )
+from mlflow_oidc_auth.group_patterns import BY_PATTERN, admitting_rule, normalize_group_values
 from mlflow_oidc_auth.logger import get_logger
+from mlflow_oidc_auth.middleware.proxy_headers_middleware import client_address
 from mlflow_oidc_auth.middleware.route_path import is_unprotected_route, routed_path
+from mlflow_oidc_auth.repository.user_token import TOKEN_SCHEME, TokenCheck, parse_prefix
 from mlflow_oidc_auth.responses.client_error import mlflow_error_body
 from mlflow_oidc_auth.routers._prefix import API_PATH_PREFIXES
-from mlflow.exceptions import MlflowException
-from mlflow.protos.databricks_pb2 import RESOURCE_DOES_NOT_EXIST, ErrorCode
-
-from mlflow_oidc_auth.audit import emit_audit_event
-from mlflow_oidc_auth.auth import validate_token, validate_token_async
 from mlflow_oidc_auth.store import store
-from mlflow_oidc_auth.repository.user_token import TokenCheck
-from mlflow_oidc_auth.middleware.proxy_headers_middleware import client_address
 from mlflow_oidc_auth.utils.group_detection import call_group_detection_plugin
-from mlflow_oidc_auth.group_patterns import BY_PATTERN, admitting_rule, normalize_group_values
-from mlflow_oidc_auth.utils.oidc_field_extraction import extract_username, extract_display_name, BEARER_TOKEN_SOURCE
+from mlflow_oidc_auth.utils.oidc_field_extraction import BEARER_TOKEN_SOURCE, extract_display_name, extract_username
 from mlflow_oidc_auth.utils.service_accounts import INTERNAL_SOURCE
 
 logger = get_logger()
@@ -55,6 +54,8 @@ logger = get_logger()
 # without ``WWW-Authenticate: Basic`` on purpose: the plugin's own UI calls /api and /ajax-api from
 # the browser, which would answer that header on an expired session with its native login dialog.
 _AUTHENTICATION_REQUIRED = {**mlflow_error_body(UNAUTHENTICATED, "Authentication required"), "detail": "Authentication required"}
+_UNAVAILABLE_MESSAGE = "Authentication temporarily unavailable. Please retry."
+_UNAVAILABLE_RETRY_AFTER_SECONDS = 5
 _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 
 # Basic auth used to run synchronously on the ASGI event loop, which limited each worker to one
@@ -65,7 +66,7 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 _BASIC_AUTH_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlflow-oidc-basic-auth")
 
 
-def _authenticate_basic_auth_sync(username: str, password: str) -> TokenCheck:
+def _authenticate_basic_auth_sync(username: str, password: str) -> Union[TokenCheck, bool]:
     """Resolve the lazy store and verify one basic-auth credential in a worker thread.
 
     Parameters:
@@ -73,9 +74,14 @@ def _authenticate_basic_auth_sync(username: str, password: str) -> TokenCheck:
         password: The presented access token (never logged).
 
     Returns:
-        A ``TokenCheck``: truthy only when the credential is valid, otherwise the reason it was not.
+        A ``TokenCheck`` (truthy only when valid) naming why a credential failed. A store without
+        ``check_user_token`` answers with a plain bool through ``authenticate_user``; a failure is
+        then reported with the reason ``"invalid"``.
     """
-    return store.check_user_token(username, password)
+    check = getattr(store, "check_user_token", None)
+    if callable(check):
+        return check(username, password)
+    return bool(store.authenticate_user(username, password))
 
 
 #: Set while authenticating when a bearer token came from a non-interactive provider (a Kubernetes
@@ -120,9 +126,33 @@ DENIAL_AUDIT_EVENTS = {
     DENIAL_BAD_CREDENTIALS: "auth.denied_bad_credentials",
 }
 
-# Longest username recorded for a failed credential. The name is whatever the caller typed, so it
-# is bounded before it reaches a log line or the rate-limit cache key.
-_CLAIMED_USERNAME_MAX = 256
+
+def _claimed_for_record(username: str) -> str:
+    """The claimed username as it may be logged or audited.
+
+    Whatever the caller typed in the username field, which is sometimes a token pasted there by
+    mistake. Anything that does not look like a username — over 254 characters, shaped like an
+    access token (``mlf_<prefix>_<secret>``), or a long opaque string with no ``@`` (a JWT, an API
+    key) — is replaced by its first four characters, its length and a short SHA-256 prefix, which
+    is enough to correlate repeats without recording the secret.
+
+    Parameters:
+        username: The claimed, lower-cased username.
+
+    Returns:
+        ``username`` itself, or the redacted form ``abcd...(len=N,sha256=XXXXXXXX)``.
+    """
+    looks_like_secret = (
+        len(username) > 254
+        or username.startswith(f"{TOKEN_SCHEME}_".lower())
+        or parse_prefix(username) is not None
+        or (len(username) >= 32 and "@" not in username)
+    )
+    if not looks_like_secret:
+        return username
+    digest = hashlib.sha256(username.encode("utf-8", "replace")).hexdigest()[:8]
+    return f"{username[:4]}...(len={len(username)},sha256={digest})"
+
 
 # A revoked-but-unexpired cookie keeps arriving: a browser tab left open on the SPA issues
 # subresource fetches, polls and telemetry until the cookie expires, and each one is denied. One
@@ -593,7 +623,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             None.
         """
         reason = getattr(outcome, "value", None) or "invalid"
-        claimed = username[:_CLAIMED_USERNAME_MAX]
+        claimed = _claimed_for_record(username)
         emit, notices, repeats = _should_audit_bad_credentials(claimed, reason)
         for notice in notices:
             logger.warning(
@@ -923,6 +953,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
             _BEARER_IDENTITY.set((provider, subject.strip() if isinstance(subject, str) else ""))
             logger.debug(f"User {username} authenticated via bearer token")
             return True, username, ""
+        except BearerAuthSaturated:
+            # Retryable, unlike a bad token: the caller may well be valid. Still a refusal.
+            logger.warning("Bearer validation refused: the identity-provider key fetch pool is saturated")
+            return False, None, _UNAVAILABLE_MESSAGE
         except Exception as e:
             logger.warning("Bearer auth error: %s: %s", type(e).__name__, e)
             logger.debug("Bearer auth error traceback", exc_info=True)
@@ -1288,6 +1322,14 @@ class AuthMiddleware(BaseHTTPMiddleware):
         else:
             # Authentication failed - for API routes return 401 JSON, else redirect to login
             logger.info(f"Authentication failed for {path}: {error_msg}")
+            if error_msg == _UNAVAILABLE_MESSAGE:
+                # A distinct, retryable answer: the token was not judged, so it must not read as
+                # "invalid credentials" and make a client drop a good one.
+                return JSONResponse(
+                    status_code=503,
+                    content={**mlflow_error_body(TEMPORARILY_UNAVAILABLE, _UNAVAILABLE_MESSAGE), "detail": _UNAVAILABLE_MESSAGE},
+                    headers={"Retry-After": str(_UNAVAILABLE_RETRY_AFTER_SECONDS)},
+                )
             return await self._deny(request, path)
 
     async def _deny(self, request: Request, path: str) -> Response:
