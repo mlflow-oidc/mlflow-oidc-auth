@@ -162,7 +162,7 @@ class AppConfig:
         # Opt-in bounds on the authentication queues. 0 (the default) is unbounded, as before.
         self.BASIC_AUTH_MAX_QUEUED = config_manager.get_int("BASIC_AUTH_MAX_QUEUED", default=0)
         self.AUTH_DB_MAX_QUEUED = config_manager.get_int("AUTH_DB_MAX_QUEUED", default=0)
-        self.AUTH_PROVISION_MAX_QUEUED = config_manager.get_int("AUTH_PROVISION_MAX_QUEUED", default=64)
+        self.AUTH_PROVISION_MAX_QUEUED = config_manager.get_int("AUTH_PROVISION_MAX_QUEUED", default=0)
         for name in ("BASIC_AUTH_MAX_QUEUED", "AUTH_DB_MAX_QUEUED", "AUTH_PROVISION_MAX_QUEUED"):
             if getattr(self, name) < 0:
                 raise ValueError(f"{name} must be 0 (unbounded) or a positive number, got {getattr(self, name)}")

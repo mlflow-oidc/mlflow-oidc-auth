@@ -1574,7 +1574,7 @@ class TestProvisioningPoolIsBoundedAndRefusalsAreRemembered:
 
         with patch.dict("os.environ", {}, clear=False):
             __import__("os").environ.pop("AUTH_PROVISION_MAX_QUEUED", None)
-            assert AppConfig().AUTH_PROVISION_MAX_QUEUED == 64
+            assert AppConfig().AUTH_PROVISION_MAX_QUEUED == 0
         with patch.dict("os.environ", {"AUTH_PROVISION_MAX_QUEUED": "-1"}):
             with pytest.raises(ValueError, match="AUTH_PROVISION_MAX_QUEUED"):
                 AppConfig()
