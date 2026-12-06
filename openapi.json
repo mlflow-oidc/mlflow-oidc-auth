@@ -20470,7 +20470,7 @@
     },
     "/oidc/trash/cleanup": {
       "post": {
-        "description": "Permanently deletes entities (experiments, runs) that are in the trash based on specified criteria. With `run_ids` or `experiment_ids`, only the named runs, and the named experiments with their own runs, are deleted; with neither, the whole trash is emptied (limited by `older_than` if given). The response is 200 even when some named entities were kept: they are listed in `failed_runs` and `failed_experiments`.",
+        "description": "Permanently deletes entities (experiments, runs) that are in the trash based on specified criteria. With `run_ids` or `experiment_ids`, only the named runs, and the named experiments with their own runs, are deleted; with neither, the whole trash is emptied (limited by `older_than` if given). The response is 200 even when some named entities were kept: they are listed in `failed_runs` and `failed_experiments`. An empty or malformed `older_than` (`older_than=`, `..d`) is a 400 `Invalid time format`; a zero duration such as `0d` is accepted deliberately (every trashed entity is old enough), which the `mlflow-oidc-auth trash cleanup` command refuses. A run whose artifact location may point outside the run's own root is kept and listed in `failed_runs` as `Refused artifact location (...)`.",
         "operationId": "permanently_delete_all_trashed_entities_oidc_trash_cleanup_post",
         "parameters": [
           {
@@ -20547,7 +20547,7 @@
                 }
               }
             },
-            "description": "Invalid request"
+            "description": "Invalid request: an empty or malformed `older_than` (`Invalid time format`), or a named experiment that is not trashed. A zero duration (`0d`) is accepted."
           },
           "403": {
             "description": "Forbidden - Insufficient permissions"
@@ -20804,27 +20804,10 @@
             },
             "description": "Successful Response"
           },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TrashErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid request"
-          },
           "403": {
             "description": "Forbidden - Insufficient permissions"
           },
           "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TrashErrorResponse"
-                }
-              }
-            },
             "description": "Resource not found"
           },
           "409": {
@@ -20855,7 +20838,7 @@
                 }
               }
             },
-            "description": "Cleanup failed; after a failed lookup of candidates nothing was deleted"
+            "description": "The grant rows could not be listed or deleted"
           }
         },
         "summary": "Remove permission rows of experiments that no longer exist",

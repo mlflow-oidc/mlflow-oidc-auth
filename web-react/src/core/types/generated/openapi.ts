@@ -3292,7 +3292,7 @@ export interface paths {
         put?: never;
         /**
          * Permanently delete trashed entities
-         * @description Permanently deletes entities (experiments, runs) that are in the trash based on specified criteria. With `run_ids` or `experiment_ids`, only the named runs, and the named experiments with their own runs, are deleted; with neither, the whole trash is emptied (limited by `older_than` if given). The response is 200 even when some named entities were kept: they are listed in `failed_runs` and `failed_experiments`.
+         * @description Permanently deletes entities (experiments, runs) that are in the trash based on specified criteria. With `run_ids` or `experiment_ids`, only the named runs, and the named experiments with their own runs, are deleted; with neither, the whole trash is emptied (limited by `older_than` if given). The response is 200 even when some named entities were kept: they are listed in `failed_runs` and `failed_experiments`. An empty or malformed `older_than` (`older_than=`, `..d`) is a 400 `Invalid time format`; a zero duration such as `0d` is accepted deliberately (every trashed entity is old enough), which the `mlflow-oidc-auth trash cleanup` command refuses. A run whose artifact location may point outside the run's own root is kept and listed in `failed_runs` as `Refused artifact location (...)`.
          */
         post: operations["permanently_delete_all_trashed_entities_oidc_trash_cleanup_post"];
         delete?: never;
@@ -18670,7 +18670,7 @@ export interface operations {
                     "application/json": components["schemas"]["TrashCleanupResponse"];
                 };
             };
-            /** @description Invalid request */
+            /** @description Invalid request: an empty or malformed `older_than` (`Invalid time format`), or a named experiment that is not trashed. A zero duration (`0d`) is accepted. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18853,15 +18853,6 @@ export interface operations {
                     "application/json": components["schemas"]["PermissionSweepResponse"];
                 };
             };
-            /** @description Invalid request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TrashErrorResponse"];
-                };
-            };
             /** @description Forbidden - Insufficient permissions */
             403: {
                 headers: {
@@ -18874,9 +18865,7 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["TrashErrorResponse"];
-                };
+                content?: never;
             };
             /** @description A deleting permission sweep was refused: the tracking store reads from a replica, or the workspace store is not MLflow's built-in one */
             409: {
@@ -18896,7 +18885,7 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description Cleanup failed; after a failed lookup of candidates nothing was deleted */
+            /** @description The grant rows could not be listed or deleted */
             500: {
                 headers: {
                     [name: string]: unknown;

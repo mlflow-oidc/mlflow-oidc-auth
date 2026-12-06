@@ -47,7 +47,9 @@ dependencies = [
   # WsgiToAsgiInstance.run_wsgi_app, an implementation detail (issue #482).
   "asgiref>=3.11.1,<4",
   "httpx2>=2.0.0",
-  "cachetools>=5.5.0"
+  "cachetools>=5.5.0",
+  # The mlflow-oidc-auth command line; the range MLflow itself requires.
+  "click>=7.0,<9"
 ]
 
 [project.optional-dependencies]
@@ -116,6 +118,7 @@ repository = "https://github.com/mlflow-oidc/mlflow-oidc-auth"
 
 [project.scripts]
 mlflow-oidc-server = "mlflow_oidc_auth.cli:run"
+mlflow-oidc-auth = "mlflow_oidc_auth.admin_cli:run"
 
 [project.entry-points."mlflow.app"]
 oidc-auth = "mlflow_oidc_auth.app:app"

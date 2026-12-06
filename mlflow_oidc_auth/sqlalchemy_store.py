@@ -1,8 +1,10 @@
 import functools
+import os
 from datetime import datetime
 from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 import sqlalchemy
+from sqlalchemy.engine import make_url
 from mlflow.store.db.utils import (
     _get_managed_session_maker,
     _make_parent_dirs_if_sqlite,
@@ -89,11 +91,37 @@ from mlflow_oidc_auth.repository.user_token import TokenCandidate, TokenCheck
 
 
 class SqlAlchemyStore:
-    def init_db(self, db_uri):
+    def init_db(self, db_uri, migrate: bool = True):
+        """Open the database.
+
+        Parameters:
+            db_uri: The auth database URI.
+            migrate: Bring the schema to head (the default). False only checks that it is there already.
+
+        Raises:
+            mlflow_oidc_auth.db.utils.SchemaBehindError: ``migrate`` is False and the schema is not at head.
+            mlflow_oidc_auth.db.utils.AuthDatabaseNotFoundError: ``migrate`` is False and a SQLite file does not exist.
+        """
         self.db_uri = db_uri
         self.db_type = extract_db_type_from_uri(db_uri)
+        if not migrate and self.db_type == "sqlite":
+            # Connecting would create an empty file: a read-only open must not.
+            url = make_url(db_uri)
+            database = url.database
+            # A URI-form database (``file:...`` or ``?uri=true``) is not a plain path: it cannot be checked here.
+            plain_path = database and database != ":memory:" and not database.startswith("file:") and not url.query.get("uri")
+            if plain_path and not os.path.exists(database):
+                raise dbutils.AuthDatabaseNotFoundError("The auth database was not found.")
         self.engine = self._create_engine(db_uri)
-        dbutils.migrate_if_needed(self.engine, "head")
+        try:
+            if migrate:
+                dbutils.migrate_if_needed(self.engine, "head")
+            else:
+                dbutils.assert_schema_current(self.engine)
+        except BaseException:
+            if not migrate:
+                self.engine.dispose()
+            raise
         SessionMaker = sessionmaker(bind=self.engine)
         self.ManagedSessionMaker = _get_managed_session_maker(SessionMaker, self.db_type)
         self.user_repo = UserRepository(self.ManagedSessionMaker)

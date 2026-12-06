@@ -1,6 +1,7 @@
 """Permission rows of permanently deleted experiments (#487): the cleanup removes them, the sweep catches the rest."""
 
 import json
+from urllib.parse import urlparse
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
@@ -566,3 +567,181 @@ class TestBatchedStoreDelete:
         assert len(deletes) == 2  # 5 pairs in chunks of 3, not one statement per experiment
         assert many.snapshot_experiment_grant_rows(["2"])["experiment_permissions"]["2"]  # not asked for: kept
         assert removed >= 5
+
+
+class TestOlderThanAndArtifactUris:
+    @pytest.mark.asyncio
+    async def test_an_empty_older_than_is_a_400_and_deletes_nothing(self, auth_store):
+        backend = _backend(["1"])
+        with patch.object(_trash, "_get_store", return_value=backend):
+            result = await cleanup(admin_username="admin", run_ids=None, experiment_ids=None, older_than="")
+        assert result.status_code == 400
+        assert json.loads(result.body) == {"error": "Invalid time format"}
+        assert not backend._hard_delete_experiment.called and not backend._hard_delete_run.called
+
+    @pytest.mark.asyncio
+    async def test_a_zero_older_than_is_still_accepted_on_the_api(self, auth_store):
+        backend = _backend([])
+        backend._get_deleted_runs.return_value = []
+        backend.search_experiments.return_value = []
+        with patch.object(_trash, "_get_store", return_value=backend):
+            result = await cleanup(admin_username="admin", run_ids=None, experiment_ids=None, older_than="0d")
+        assert result.status_code == 200
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "uri", ["s3://bucket/exp/../other/run", "file:///data/exp/%2e%2e/other", "mlflow-artifacts:/exp/%252e%252e/other", "/data/exp/..\\other"]
+    )
+    async def test_an_artifact_uri_with_dot_dot_segments_keeps_the_run(self, auth_store, uri):
+        backend = _backend([])
+        run = MagicMock()
+        run.info.lifecycle_stage = "deleted"
+        run.info.artifact_uri = uri
+        backend.get_run.return_value = run
+        with patch.object(_trash, "_get_store", return_value=backend), patch.object(_trash, "get_artifact_repository") as repo:
+            result = await cleanup(admin_username="admin", run_ids="r1", experiment_ids=None, older_than=None)
+        payload = json.loads(result.body)
+        assert payload["failed_runs"] == [{"run_id": "r1", "error": "Refused artifact location (path escapes the run's root)"}]
+        assert payload["deleted_runs"] == []
+        repo.assert_not_called()
+        backend._hard_delete_run.assert_not_called()
+
+
+class TestArtifactUriRoot:
+    async def _run(self, auth_store, uri):
+        backend = _backend([])
+        run = MagicMock()
+        run.info.lifecycle_stage = "deleted"
+        run.info.artifact_uri = uri
+        backend.get_run.return_value = run
+        with patch.object(_trash, "_get_store", return_value=backend), patch.object(_trash, "get_artifact_repository") as repo:
+            result = await cleanup(admin_username="admin", run_ids="r1", experiment_ids=None, older_than=None)
+        return json.loads(result.body), repo, backend
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "uri, handed_over",
+        [
+            ("file:///data/mlruns/../mlruns/1/r1/artifacts", "file:///data/mlruns/1/r1/artifacts"),
+            ("file:///data/mlruns/%2e%2e/mlruns/1/r1/artifacts", "file:///data/mlruns/1/r1/artifacts"),
+            ("file://localhost/data/mlruns/1/r1/artifacts", "file://localhost/data/mlruns/1/r1/artifacts"),
+            ("s3://bucket/a/./b/1/r1/artifacts", "s3://bucket/a/b/1/r1/artifacts"),
+            ("s3://bucket/a/../b/1/r1/artifacts", "s3://bucket/b/1/r1/artifacts"),
+            ("file:///data/mlruns/../mlruns/1/r1/artifacts/", "file:///data/mlruns/1/r1/artifacts"),
+            ("file:///data/mlruns/..//mlruns//1/r1/artifacts", "file:///data/mlruns/1/r1/artifacts"),
+            ("file:///data/mlruns/../mlruns/1/r1/artifacts//", "file:///data/mlruns/1/r1/artifacts"),
+        ],
+    )
+    async def test_a_dot_dot_that_stays_in_the_runs_own_root_is_deleted_normally(self, auth_store, uri, handed_over):
+        payload, repo, _ = await self._run(auth_store, uri)
+
+        assert payload["deleted_runs"] == ["r1"] and "failed_runs" not in payload
+        # The repository gets the resolved location: an object store would take ``a/..`` literally and miss.
+        repo.assert_called_once_with(handed_over)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "uri",
+        ["", "   ", "file:///d/x?/1/r1/artifacts", "s3://bucket/1/r1/artifacts?versionId=1", "s3://bucket/1/r1/artifacts#frag", "file:///d/x#/1/r1/artifacts"],
+    )
+    async def test_an_empty_uri_or_one_with_a_query_or_fragment_is_refused(self, auth_store, uri):
+        payload, repo, backend = await self._run(auth_store, uri)
+
+        assert payload["failed_runs"] == [{"run_id": "r1", "error": "Refused artifact location (path escapes the run's root)"}]
+        repo.assert_not_called()
+        backend._hard_delete_run.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "uri",
+        [
+            "mlflow-artifacts:/../1/r1/artifacts",
+            "mlflow-artifacts:/a/../../1/r1/artifacts",
+            "s3://bucket/../../1/r1/artifacts",
+            "file:///../etc/1/r1/artifacts",
+            "mlflow-artifacts:/%2e%2e/1/r1/artifacts",
+            "file:///data/mlruns/1/r1/artifacts/../../r2/artifacts",
+            "file:///data/mlruns/1/r1/artifacts/..",
+            "file:///data/mlruns/1/r1/artifacts/../../../../etc",
+            "s3://bucket/1/r2/artifacts/../../r1/artifacts",
+            "file://../etc/1/r1/artifacts",
+            "file://other-host/data/1/r1/artifacts",
+            "file:///data/mlruns/1/r1/artifacts/../../r2/artifacts/",
+            "file:///data/mlruns/1//r1/artifacts//..//..//r2//artifacts",
+        ],
+    )
+    async def test_anything_that_leaves_the_run_root_is_refused(self, auth_store, uri):
+        payload, repo, backend = await self._run(auth_store, uri)
+
+        parsed = urlparse(uri)
+        remote_host = parsed.scheme == "file" and parsed.netloc not in ("", "localhost")
+        expected = "Refused artifact location (file host is not local)" if remote_host else "Refused artifact location (path escapes the run's root)"
+        assert payload["failed_runs"] == [{"run_id": "r1", "error": expected}]
+        assert payload["failed_runs"][0]["error"] != "Failed to delete artifacts"
+        repo.assert_not_called()
+        backend._hard_delete_run.assert_not_called()
+
+
+class TestMalformedDurations:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("value", ["..d", "1.2.3d", "1..5h"])
+    async def test_the_cleanup_route_answers_400(self, auth_store, value):
+        with patch.object(_trash, "_get_store", return_value=_backend([])):
+            result = await cleanup(admin_username="admin", run_ids=None, experiment_ids=None, older_than=value)
+
+        assert result.status_code == 400 and json.loads(result.body) == {"error": "Invalid time format"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("value", ["..d", "1.2.3d"])
+    async def test_the_list_route_answers_400(self, value):
+        from mlflow_oidc_auth.tests.contract import checked
+
+        with patch.object(_trash, "_get_store", return_value=_backend([])):
+            result = await checked(_trash.list_deleted_runs)(admin_username="admin", experiment_ids=None, older_than=value, page=_trash.NO_PAGE)
+
+        assert result.status_code == 400
+
+    def test_parse_time_delta_raises_mlflow_exception(self):
+        from mlflow_oidc_auth.trash_cleanup import parse_time_delta
+
+        for value in ("..d", "1.2.3d", "9" * 400 + "d"):
+            with pytest.raises(MlflowException):
+                parse_time_delta(value)
+
+
+class TestRouteKeepsItsRefusalWording:
+    def test_the_replica_refusal_is_the_routes_own_text(self, auth_store, monkeypatch):
+        monkeypatch.setenv("MLFLOW_READ_REPLICA_BACKEND_STORE_URI", "sqlite:///replica.db")
+
+        result = _trash.sweep_orphaned_experiment_permissions(admin_username="admin", dry_run=False, after=None)
+
+        assert result.status_code == 409
+        assert json.loads(result.body)["error"].startswith(
+            "the tracking store reads from a replica, which cannot prove an experiment is gone; run with dry_run=true"
+        )
+
+
+class TestResolverDefence:
+    def test_a_leading_dot_dot_never_reaches_the_repository(self, monkeypatch):
+        from mlflow.server import ARTIFACTS_DESTINATION_ENV_VAR
+
+        from mlflow_oidc_auth.trash_cleanup import ArtifactLocationRefused, resolve_run_artifact_repository
+
+        monkeypatch.setenv(ARTIFACTS_DESTINATION_ENV_VAR, "s3://bucket/dest")
+        opened = []
+        for uri in ("mlflow-artifacts:/../1/r1/artifacts", "mlflow-artifacts:/a/../../x", "s3://bucket/../../1/r1/artifacts"):
+            with pytest.raises(ArtifactLocationRefused):
+                resolve_run_artifact_repository(uri, opened.append)
+        assert opened == []
+
+    def test_a_dot_dot_that_stays_inside_is_resolved_before_joining(self, monkeypatch):
+        from mlflow.server import ARTIFACTS_DESTINATION_ENV_VAR
+
+        from mlflow_oidc_auth.trash_cleanup import resolve_run_artifact_repository
+
+        monkeypatch.setenv(ARTIFACTS_DESTINATION_ENV_VAR, "s3://bucket/dest")
+        opened = []
+
+        resolve_run_artifact_repository("mlflow-artifacts:/a/../1/r1/artifacts", opened.append)
+
+        assert opened == ["s3://bucket/dest/1/r1/artifacts"]

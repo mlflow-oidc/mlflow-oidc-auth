@@ -24,14 +24,26 @@ class _LazyStore:
         object.__setattr__(self, "_instance", None)
         object.__setattr__(self, "_lock", threading.Lock())
 
-    def _init(self):
+    def _init(self, migrate: bool = True):
         """Instantiate and initialise the real store (called once)."""
         from mlflow_oidc_auth.config import config
         from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
 
         instance = SqlAlchemyStore()
-        instance.init_db(config.OIDC_USERS_DB_URI)
+        instance.init_db(config.OIDC_USERS_DB_URI, migrate=migrate)
         object.__setattr__(self, "_instance", instance)
+
+    def init_without_migration(self) -> None:
+        """Initialise the store against a schema that must already be current; never migrates.
+
+        For tools that run beside the server (a scheduled job) and must not change the schema.
+
+        Raises:
+            mlflow_oidc_auth.db.utils.SchemaBehindError: The schema is not at head.
+        """
+        with object.__getattribute__(self, "_lock"):
+            if object.__getattribute__(self, "_instance") is None:
+                object.__getattribute__(self, "_init")(migrate=False)
 
     def is_initialised(self) -> bool:
         """Whether the real store exists already; never creates it.

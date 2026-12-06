@@ -536,6 +536,7 @@ lifecycle-stage check, or a lookup failure), not only an artifact-deletion failu
 the experiment is kept too (MLflow's own run/experiment relationship cascades a hard delete onto
 every run it still owns) and reported in `failed_experiments` instead, even when the experiment's
 own hard-delete would otherwise have succeeded.
+A run's artifact URI is judged by walking its path segments (percent-decoded, `\` counted as `/`, trailing and doubled slashes ignored): if a `..` would climb above the start of the path (including a leading `..`, as in `mlflow-artifacts:/../1/<run>/artifacts`), or resolving `.` and `..` removes or changes its `<experiment>/<run_id>/artifacts` tail (into another run's), or a `file:` URI names a host other than `localhost`, nothing is deleted and the run is kept and listed in `failed_runs` as `Refused artifact location (path escapes the run's root)` or `Refused artifact location (file host is not local)`: a refusal, distinct from `Failed to delete artifacts`, which means a deletion was attempted and failed. A `..` that stays within the run's root (`s3://bucket/a/../b/1/<run>/artifacts`) is accepted, and the repository is then opened on the resolved location (`s3://bucket/b/1/<run>/artifacts`), because an object store would take `a/..` literally. An empty URI, a URI with a query or fragment (`file:///d/x?/1/<run>/artifacts` would resolve to `/d/x`) and a relative URI that climbs are refused the same way; MLflow's stores resolve relative local locations to absolute ones when an experiment is created, so a relative one only exists if it was written to the database by hand.
 
 Query parameters interact as follows:
 - Neither `run_ids` nor `experiment_ids` (an "empty trash" call): every deleted run and every
@@ -605,6 +606,105 @@ lexicographic). When the budget runs out `truncated` is `true` and `next_after` 
 `after=<next_after>` to process the ids after it, until `truncated` is `false`. Ids not yet reached are neither missing nor unresolved. The
 confirmation pass has its own budget, only for the confirmed candidates, so it does not use up the next page's. The response also carries
 `checked_experiments` (ids decided in this call) and `dry_run`; a sweep is audited as `trash.permissions_sweep`.
+
+### Scheduled cleanup: `mlflow-oidc-auth trash` (use this instead of `mlflow gc`)
+
+Stock `mlflow gc` knows nothing about this plugin: it hard-deletes the experiments but leaves their
+grant rows behind, and on a store that reuses ids (SQLite) an old grant can later attach to a new
+experiment. The routes above are admin-only, so a job that calls them needs a long-lived admin token
+(see [Programmatic access](programmatic-access#when-an-admin-issued-token-for-a-service-account-is-acceptable)).
+The `mlflow-oidc-auth` command runs the same code **in the process**, with no HTTP call and no token:
+
+```bash
+mlflow-oidc-auth trash cleanup [--dry-run] [--older-than 30d] [--run-ids a,b] [--experiment-ids 1,2] \
+                               [--workspace NAME | --all-workspaces]
+mlflow-oidc-auth trash sweep-permissions [--apply] [--max-pages 50]
+```
+
+- `trash cleanup --dry-run` reports what a cleanup would delete (`would_delete_runs` and `would_delete_experiments`, each capped at 100 ids with a `_count`, `lists_truncated`, and the runs it would keep in `failed_runs`), deletes nothing, writes no audit event and exits 0 (1 only for a bad request such as an unknown experiment).
+- `trash cleanup` is `POST /oidc/trash/cleanup`: same parameters, same rules, same response body. An
+  empty or zero `--older-than` (an unset `$RETENTION` expands to the empty string) is refused with exit 2
+  instead of selecting the whole trash; leave the option out to mean "no age limit". The API differs on
+  purpose: there `older_than=0d` is accepted (a deliberate "everything in the trash"), while an empty
+  `older_than` is a 400 `Invalid time format`, as is a malformed number such as `..d` (also in the CLI, as exit 2).
+  `--run-ids` and `--experiment-ids` name entities of one workspace, so with workspaces enabled they need
+  `--workspace NAME`; with `--all-workspaces` they are refused (exit 2) when workspaces are enabled.
+  With workspaces enabled (`MLFLOW_ENABLE_WORKSPACES`) it requires `--workspace` or `--all-workspaces`
+  and runs once per workspace inside that workspace's context; the document then holds each body
+  under `{"workspaces": {name: body}}`. With workspaces off, `--all-workspaces` is accepted and means the one
+  unscoped cleanup (the same as no flag), so a scheduled job can always pass it and the plugin's own configuration
+  (environment, secret files, cloud providers) decides the scope; `--workspace NAME` with workspaces off is refused (exit 2).
+- `trash sweep-permissions` is `POST /oidc/trash/permissions/sweep`: a dry run unless `--apply`. It
+  follows `next_after` page by page until the sweep is complete or `--max-pages` is reached. Every
+  refusal of the route stays: `--apply` is refused with a read replica configured and, with
+  workspaces enabled, when the workspace store is not MLflow's built-in one.
+- **Configuration is the server's.** The config providers are applied as `mlflow-oidc-server` does;
+  the tracking store comes from `MLFLOW_BACKEND_STORE_URI` (or `--backend-store-uri`) and the artifact
+  destination behind `mlflow-artifacts:` URIs from `MLFLOW_ARTIFACTS_DESTINATION` (or
+  `--artifacts-destination`), so a run's artifacts are found where the server would find them. The
+  command refuses to run when no backend store is configured or it is not a database or file store.
+- **Trust boundary.** There is no listener, no new route and no authentication: the command acts with
+  the database credentials of the process running it. Whoever can exec in the pod already holds the
+  tracking and auth database credentials, which is full access, so it grants nothing new. Run it with
+  the same image, ConfigMap and Secret as the tracking server and nowhere else.
+- **No migrations.** The command opens the auth database without migrating it and exits 2 if its schema is
+  behind the code, so the job's image must match the server's; the server migrates when it starts.
+- **Audit.** The events of the routes (`trash.cleanup`, `trash.permissions_cleanup`,
+  `trash.permissions_sweep`) are emitted with the fixed actor `system:cli` and `"source": "cli"` in
+  `detail`, plus `invoked_by` (the OS user) and `host` (`HOSTNAME`, the pod name in Kubernetes) so a
+  run can be traced, and `workspace` when iterating; they go to standard error with the logs.
+- **Permission cache.** Removing grant rows flushes the permission cache of the process that did it. The
+  command builds that cache from the same configuration as the server, so with `CACHE_BACKEND=redis`
+  (same `CACHE_REDIS_URL` and `CACHE_KEY_PREFIX`) the flush reaches the cache the tracking server reads.
+  With the default `local` cache it cannot: the server keeps serving the removed grants for up to
+  `PERMISSION_CACHE_TTL_SECONDS`, and the command logs a warning once when it removed rows in that case.
+  A removed grant can only matter that long; the id-reuse risk (an old grant attaching to a new experiment)
+  exists only on stores that reuse ids, such as SQLite.
+- **Output and exit codes.** Standard output is one JSON document. Exit `0`: everything requested was
+  done. Exit `1`: something failed or was refused: a non-empty `failed_runs`, `failed_experiments` or
+  `failed_permission_cleanups`, a 4xx/5xx answer such as an unknown experiment or a refused sweep, or
+  a sweep stopped by `--max-pages` before it finished (`stop_reason: "max_pages"`) or one that could not continue past an experiment (`stop_reason: "no_next_after"`: re-run), or a `--apply` sweep that kept experiments it
+  could not settle (`unresolved_experiments` non-empty; also logged as a warning). The id lists in the sweep document are capped at 100 each, with `missing_count`, `unresolved_count` and `lists_truncated`. Exit `2`: usage or configuration error (bad
+  flag, backend store missing or not a database/file store, `--workspace` without workspaces or
+  no workspace flag with workspaces, an unknown `--workspace`, an empty or zero `--older-than`, or an auth database
+  whose schema is behind the code, an auth schema newer than the image ("run the job with the server's image"), or an auth database that does not exist: a SQLite file is never created). Credentials in URIs are never printed.
+
+Kubernetes CronJob (same image as the tracking server, with its ConfigMap and Secret):
+
+```yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: mlflow-trash-cleanup
+spec:
+  schedule: "17 3 * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: cleanup
+              image: <the tracking server image>
+              envFrom:
+                - configMapRef: { name: mlflow-oidc-auth }   # the server's
+                - secretRef: { name: mlflow-oidc-auth }      # the server's
+              command: ["/bin/sh", "-c"]
+              args:
+                # The sweep runs even when the cleanup failed (it is what removes the rows a partial
+                # cleanup left); the job fails if either command did.
+                - |
+                  rc=0
+                  mlflow-oidc-auth trash cleanup --older-than 30d --all-workspaces || rc=$?
+                  mlflow-oidc-auth trash sweep-permissions --apply || { r=$?; [ "$rc" -eq 0 ] && rc=$r; }
+                  exit "$rc"
+```
+
+`--all-workspaces` is always passed: with workspaces disabled it is the single unscoped cleanup. The job's cache is its own: with the default `local` cache backend it logs a warning when it removes rows, because the tracking server may keep serving the grants for up to `PERMISSION_CACHE_TTL_SECONDS` (set `CACHE_BACKEND=redis` with the server's URL and prefix to flush the shared cache). Do not run `mlflow gc` in the same job. The
+Helm chart packages this as `trashCleanup` (mlflow-oidc/helm PR #18).
+
 
 ---
 
