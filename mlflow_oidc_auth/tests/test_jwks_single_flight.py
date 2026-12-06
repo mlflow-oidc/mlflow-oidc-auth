@@ -1092,3 +1092,61 @@ class TestOnlyTheFetchPathIsRetryable:
 
         with pytest.raises(auth.JwksUnavailable):
             await auth.validate_token_async("t", transient)
+
+
+class TestEveryTransientClassEndsAs503:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "failure",
+        [requests.exceptions.ChunkedEncodingError("Connection broken"), requests.exceptions.ContentDecodingError("bad gzip"), ConnectionResetError("reset")],
+    )
+    async def test_a_broken_body_or_reset_is_wrapped_and_unavailable(self, failure):
+        def get(url, **kw):
+            raise failure
+
+        def validator(token):
+            with patch.object(auth.http_client, "get", get):
+                return auth._fetch_jwks("https://idp.example.com/jwks", label="provider p1", direct=True, verify=None, auth_token=None)
+
+        with pytest.raises(auth.JwksUnavailable) as caught:
+            await auth.validate_token_async("t", validator)
+        assert isinstance(caught.value.__cause__, auth.JwksFetchFailed) and caught.value.__cause__.__cause__ is failure
+
+
+class TestNoFlightIsLeftOrphaned:
+    @pytest.mark.asyncio
+    async def test_a_follow_up_pass_that_registers_a_lead_and_gives_up_releases_it(self):
+        """The leader met another flight; after waiting it out, the retry registers a fetch this caller will not run."""
+        first_lead = auth._JwksFlight()
+        first_lead.key = ("t", "k")
+        auth._jwks_flights[first_lead.key] = first_lead
+        foreign = auth._JwksFlight(refresh=True)
+        second_lead = auth._JwksFlight()
+        second_lead.key = ("t", "k")
+        passes = []
+
+        def validator(token):
+            passes.append(auth._jwks_lead.get() is not None)
+            if len(passes) == 1:
+                raise auth.JwksNeedsFetch("fetch", lead=first_lead)  # offline pass: this caller leads
+            if len(passes) == 2:
+                raise auth.JwksNeedsFetch("busy", flight=foreign)  # the pool leader meets another flight
+            auth._jwks_flights[second_lead.key] = second_lead  # the retry registers a new lead, then...
+            raise auth.JwksNeedsFetch("fetch", lead=second_lead)  # ...asks this caller to run it
+
+        asyncio.get_running_loop().call_later(0.05, lambda: foreign.future.set_result(None))
+        with pytest.raises(auth.JwksUnavailable):
+            await auth.validate_token_async("t", validator)
+        assert second_lead.key not in auth._jwks_flights, "the abandoned lead must not stay registered"
+        assert second_lead.done.is_set()
+
+    @pytest.mark.asyncio
+    async def test_after_that_the_next_request_can_lead_a_new_fetch(self, cache):
+        idp = FakeIdP()
+        orphan = auth._JwksFlight()
+        orphan.key = ("test", "k")
+        auth._jwks_flights[orphan.key] = orphan
+        auth._abandon_flight(orphan)  # what the fix does
+        with patch.object(auth.http_client, "get", idp.get):
+            assert _load(*cache) is not None
+        assert idp.calls == 2 and not auth._jwks_flights

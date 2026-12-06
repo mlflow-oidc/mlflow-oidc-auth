@@ -78,11 +78,6 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 _AUTH_DB_POOL = BoundedPool(workers=8, name="mlflow-oidc-auth-db")
 # Striped, so memory is bounded however many usernames appear: first-request provisioning of one account is serialized.
 _PROVISION_LOCKS = [threading.Lock() for _ in range(64)]
-# Service accounts this process finished provisioning, so steady-state requests skip the lock (bounded, short-lived).
-_provisioned_service_accounts: dict = {}
-_provisioned_lock = threading.Lock()
-_PROVISIONED_MAX = 4096
-_PROVISIONED_TTL_SECONDS = 60.0
 
 
 _TRANSIENT_STORE_MARKERS = (
@@ -159,6 +154,38 @@ def _is_store_unavailable(error: BaseException) -> bool:
         return False
     name = type(original).__name__.lower() if original is not None else ""
     return "connection" in name or "timeout" in name or any(marker in text for marker in _TRANSIENT_STORE_MARKERS)
+
+
+def _describe_error(error: BaseException) -> str:
+    """A log-safe description of an auth-path failure: never the text of a database error.
+
+    A database error's message carries the statement and its bound parameters, and on the basic-auth
+    path those include what the caller typed in the username field (people paste secrets there). So a
+    SQLAlchemy error is described by its type and the driver's error class and code only.
+
+    Parameters:
+        error: What the lookup raised.
+
+    Returns:
+        ``Type`` plus, for a DBAPI error, ``(DriverClass, code N)``; otherwise ``Type: message``.
+    """
+    from sqlalchemy import exc as sa_exc
+
+    if not isinstance(error, sa_exc.SQLAlchemyError):
+        return f"{type(error).__name__}: {error}"
+    original = getattr(error, "orig", None)
+    if original is None:
+        return type(error).__name__
+    code = getattr(original, "pgcode", None) or (original.args[0] if original.args and isinstance(original.args[0], int) else None)
+    return f"{type(error).__name__} ({type(original).__name__}{f', code {code}' if code else ''})"
+
+
+def _log_traceback(message: str, error: BaseException) -> None:
+    """DEBUG traceback, except for a database error whose text would carry the statement parameters."""
+    from sqlalchemy import exc as sa_exc
+
+    if not isinstance(error, sa_exc.SQLAlchemyError):
+        logger.debug(message, exc_info=True)
 
 
 def _is_store_fault(error: BaseException) -> bool:
@@ -758,8 +785,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             decoded_credentials = base64.b64decode(encoded_credentials).decode("utf-8")
             username, password = decoded_credentials.split(":", 1)
         except Exception as e:  # a malformed header is a plain 401, as before
-            logger.warning("Basic auth error: %s: %s", type(e).__name__, e)
-            logger.debug("Basic auth error traceback", exc_info=True)
+            logger.warning("Basic auth error: %s", type(e).__name__)  # type only: the header holds the credential
             return False, None, "Invalid basic auth format"
 
         try:
@@ -777,8 +803,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 # is what it always was: the credential does not authenticate. A store fault that is
                 # not a connection problem is an operator's to fix, so it is logged at ERROR.
                 level = logging.ERROR if _is_store_fault(e) else logging.WARNING
-                logger.log(level, "Basic auth error: %s: %s", type(e).__name__, e)
-                logger.debug("Basic auth error traceback", exc_info=True)
+                logger.log(level, "Basic auth error: %s", _describe_error(e))
+                _log_traceback("Basic auth error traceback", e)
                 return False, None, "Invalid basic auth format"
             # The store could not answer (database down, lock timeout...): the credential was not
             # judged, so this is not a credential failure. Retryable 503, audited as unavailable.
@@ -1084,24 +1110,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         The first request creates the user, the group and the membership while holding the stripe
         :func:`_provision_and_bind` also uses; concurrent first requests wait for it rather than
-        seeing a user row that exists but has no groups yet. An account this process has finished
-        provisioning is remembered for a short while, so steady-state requests take no lock.
+        seeing a user row that exists but has no groups yet. Later requests take the stripe too and
+        find the account present (``has_user``), exactly as before.
 
         Parameters:
             account: The parsed service account.
             provider: The Kubernetes provider.
         """
-        username = account.username
-        now = time.monotonic()
-        with _provisioned_lock:
-            if _provisioned_service_accounts.get(username, 0.0) > now:
-                return
-        with _PROVISION_LOCKS[hash(username) % len(_PROVISION_LOCKS)]:
+        with _PROVISION_LOCKS[hash(account.username) % len(_PROVISION_LOCKS)]:
             self._provision_service_account(account, provider)
-        with _provisioned_lock:
-            if len(_provisioned_service_accounts) >= _PROVISIONED_MAX:
-                _provisioned_service_accounts.clear()
-            _provisioned_service_accounts[username] = time.monotonic() + _PROVISIONED_TTL_SECONDS
 
     def _provision_service_account(self, account, provider) -> None:
         """Create the user record for a Kubernetes service account (#314).
@@ -1219,8 +1236,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
             _log_refusal("bearer", "Bearer validation refused, keys unavailable or pool saturated: %s" % type(e).__name__)
             return False, None, _UNAVAILABLE_MESSAGE
         except Exception as e:
-            logger.warning("Bearer auth error: %s: %s", type(e).__name__, e)
-            logger.debug("Bearer auth error traceback", exc_info=True)
+            logger.warning("Bearer auth error: %s", _describe_error(e))
+            _log_traceback("Bearer auth error traceback", e)
             return False, None, "Invalid token"
 
     async def _authenticate_session(self, request: Request) -> Tuple[bool, Optional[str], str]:
@@ -1416,10 +1433,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 # Not logged here at all — ``dispatch`` logs the denial once, with the path and
                 # the reason, and two lines per request is twice the volume for one event.
                 return False, False, DENIAL_UNKNOWN_USER, (False, None)
-            logger.error("Error reading auth state for %s: %s", username, e)
+            logger.error("Error reading auth state for %s: %s", username, _describe_error(e))
             return False, False, DENIAL_LOOKUP_ERROR, (False, None)
         except Exception as e:
-            logger.error("Error reading auth state for %s: %s", username, e)
+            logger.error("Error reading auth state for %s: %s", username, _describe_error(e))
             return False, False, DENIAL_LOOKUP_ERROR, (False, None)
 
         if not user:

@@ -824,3 +824,30 @@ class TestServiceAccountChecksRunOffTheLoop:
                 gate.set()
                 assert (await protected).status_code == 200
         assert threads[0].name.startswith("mlflow-oidc-auth-db")
+
+
+class TestNoRawSqlParametersInLogs:
+    @pytest.mark.asyncio
+    async def test_a_pasted_secret_in_the_username_never_reaches_the_log_on_a_dbapi_error(self, middleware, caplog):
+        from sqlalchemy.exc import OperationalError
+
+        secret = "ghp_PastedSecretInTheUsernameField123"
+
+        class Driver(Exception):
+            pgcode = "42P01"
+
+        error = OperationalError("SELECT users.id FROM users WHERE users.username = %(username_1)s", {"username_1": secret}, Driver("relation does not exist"))
+        store = MagicMock()
+        store.check_user_token.side_effect = error
+        with patch.object(mw, "store", store), patch.object(mw, "emit_audit_event"), caplog.at_level(logging.DEBUG):
+            result = await middleware._authenticate_basic_auth(_basic(secret, "x"))
+        assert result == (False, None, "Invalid basic auth format")
+        assert secret not in caplog.text and "SELECT" not in caplog.text
+        assert "OperationalError (Driver, code 42P01)" in caplog.text
+
+    def test_the_description_is_the_type_and_driver_class_only(self):
+        from sqlalchemy.exc import IntegrityError
+
+        described = mw._describe_error(IntegrityError("INSERT ... VALUES (%s)", ("secret-value",), Exception("duplicate")))
+        assert "secret-value" not in described and described.startswith("IntegrityError")
+        assert mw._describe_error(ValueError("plain")) == "ValueError: plain"

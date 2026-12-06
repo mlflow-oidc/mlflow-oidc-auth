@@ -550,13 +550,19 @@ def _fetch_jwks(
         requests.exceptions.ConnectionError,
         requests.exceptions.Timeout,
         requests.exceptions.ChunkedEncodingError,
+        requests.exceptions.ContentDecodingError,
         ConnectionError,
         TimeoutError,
         JwksFetchFailed,
     ) as e:
         # The IdP could not be reached or answered with a server fault: transient and retryable.
+        # Every one of them ends as a 503. ``requests``' connection errors and timeouts already map
+        # to one; the rest (a broken or undecodable body, a bare ``ConnectionResetError``) are wrapped
+        # here, so no transient class depends on a later ``except`` knowing about it.
         _log_transient_fetch_fault(label, e)
-        raise
+        if isinstance(e, (JwksFetchFailed, requests.exceptions.ConnectionError, requests.exceptions.Timeout, TimeoutError)):
+            raise
+        raise JwksFetchFailed(f"JWKS fetch failed: {type(e).__name__}") from e
     except JwksFetchPermanent as e:
         _log_permanent_fetch_fault(label, e)
         raise
@@ -1334,10 +1340,16 @@ async def _validate_token_async(token: str, validator: Callable[[str], Any]) -> 
         # without a thread and look once more against what it left; only if that still needs a
         # fetch is the request not judged.
         if e.flight is None:
+            if e.lead is not None:
+                _abandon_flight(e.lead)
             raise JwksUnavailable("identity provider keys not available yet") from e
         await _wait_flight_async(e.flight, max(0.0, deadline - time.monotonic()))
         try:
             with jwks_offline():
                 return validator(token)
         except JwksNeedsFetch as again:
+            # This pass may have registered a fetch for a leader that will never run (this caller is
+            # giving up): release it, or the next request would wait on a flight nobody is running.
+            if again.lead is not None:
+                _abandon_flight(again.lead)
             raise JwksUnavailable("identity provider keys not available yet") from again
