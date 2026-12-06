@@ -34,16 +34,13 @@ from mlflow_oidc_auth.auth_pools import (
     AUTH_DB_POOL,
     PROVISION_POOL,
     PROVISION_WAIT_SECONDS,
-    auth_db_workers,
     describe_error,
     error_chain,
     is_store_unavailable,
     log_refusal,
     refusal_log,
-    warn_if_the_database_pool_is_small,  # noqa: F401  (re-exported for callers and tests)
 )
 from mlflow_oidc_auth.bounded_pool import call_deadline
-from mlflow_oidc_auth.inmemory_db import users_db_is_in_memory  # noqa: F401  (patched here by tests)
 from mlflow_oidc_auth.audit import emit_audit_event
 from mlflow_oidc_auth.auth import AuthUnavailable, JwksFetchPermanent, JwksRefreshSuppressed, validate_token, validate_token_async
 from mlflow_oidc_auth.config import config
@@ -95,7 +92,6 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 
 _AUTH_DB_POOL = AUTH_DB_POOL  # the pools live in ``auth_pools``; these names stay for the tests that patch them here
 _PROVISION_POOL = PROVISION_POOL
-_auth_db_workers = auth_db_workers
 _refusal_log = refusal_log
 _log_refusal = log_refusal
 _is_store_unavailable = is_store_unavailable
