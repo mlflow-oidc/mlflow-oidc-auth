@@ -110,6 +110,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.warning("The database pool size could not be checked", exc_info=True)
 
     try:
+        # Initialise the lazy store (its migrations) in a thread now, so the first requests do not do it inside an auth
+        # pool worker under a 30 second deadline. As on main an unreachable database does not stop startup: it is
+        # logged, and the first request initialises (or fails to initialise) the store as before. An in-memory SQLite
+        # database is only visible to the thread that opens it, so it is left to the request path.
+        from mlflow_oidc_auth.inmemory_db import users_db_is_in_memory
+        from mlflow_oidc_auth.store import store as _lazy_store
+
+        if not users_db_is_in_memory() and not _lazy_store.is_initialised():
+            await asyncio.to_thread(_lazy_store._get_instance)
+    except Exception as e:
+        logger.warning("The user database could not be initialised at startup; the first request will retry: %s", type(e).__name__)
+
+    try:
         # A second lifespan in one process (the first stopped the scan thread) revives the refresher. Only when none is
         # recorded, and never by initialising the lazy store here, which would run its migrations on the event loop.
         from mlflow_oidc_auth.repository import user_token as _user_token

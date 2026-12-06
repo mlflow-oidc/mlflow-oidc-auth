@@ -3719,3 +3719,72 @@ class TestAdminLookupLogoutAndOutageMarkers:
             with pytest.raises(HTTPException) as caught:
                 await saml_router.saml_logout_context(request, "sid")
         assert caught.value.status_code == 503
+
+
+class TestPass46:
+    @pytest.mark.parametrize(
+        "uri, expected",
+        [
+            ("sqlite://", True),
+            ("sqlite:///", True),
+            ("sqlite:///:memory:", True),
+            ("sqlite+pysqlite://", True),
+            ("sqlite+pysqlite:///:memory:", True),
+            ("sqlite:///file::memory:?cache=shared&uri=true", True),
+            ("sqlite:///file:x?mode=memory&uri=true", True),
+            ("sqlite:///relative.db", False),
+            ("sqlite+pysqlite:////abs/path/x.db", False),
+            ("sqlite:///memory.db", False),
+            ("postgresql://u:p@h/db?options=:memory:", False),
+            ("", False),
+        ],
+    )
+    def test_in_memory_is_decided_by_the_parsed_database_part(self, uri, expected):
+        from mlflow_oidc_auth.inmemory_db import users_db_is_in_memory
+
+        with patch("mlflow_oidc_auth.inmemory_db.config.OIDC_USERS_DB_URI", uri):
+            assert users_db_is_in_memory() is expected
+
+    @pytest.mark.asyncio
+    async def test_a_wrapped_store_outage_while_re_reading_a_row_is_unavailable_not_expired(self):
+        from sqlalchemy import exc as sa_exc
+
+        from mlflow_oidc_auth.routers import auth as auth_router
+
+        outage = sa_exc.OperationalError("SELECT", {}, Exception("connection refused"))
+        with patch.object(auth_router, "resolve_session_row", side_effect=outage):
+            with pytest.raises(auth_module.AuthUnavailable):
+                await auth_router._read_row_tokens("sid", MagicMock())
+
+    @pytest.mark.asyncio
+    async def test_the_lifespan_initialises_the_lazy_store_in_a_thread_and_survives_an_unreachable_database(self, caplog):
+        import threading
+
+        from mlflow_oidc_auth import app as app_module
+
+        seen = {}
+
+        class LazyStore:
+            def is_initialised(self):
+                return False
+
+            def _get_instance(self):
+                seen["thread"] = threading.current_thread()
+                if seen.get("fail"):
+                    raise RuntimeError("connection refused")
+
+        for fail in (False, True):
+            seen.clear()
+            seen["fail"] = fail
+            with (
+                patch.object(app_module, "ensure_all_clients_registered", return_value={}),
+                patch("mlflow_oidc_auth.issue_detection_guard.start_guard", return_value=False),
+                patch("mlflow_oidc_auth.middleware.auth_middleware.shutdown_auth_pools"),
+                patch("mlflow_oidc_auth.store.store", LazyStore()),
+                patch("mlflow_oidc_auth.inmemory_db.config.OIDC_USERS_DB_URI", "postgresql://u@h/db"),
+                caplog.at_level(logging.WARNING),
+            ):
+                async with app_module.lifespan(MagicMock()):
+                    pass
+            assert seen["thread"] is not threading.main_thread()
+        assert "could not be initialised at startup" in caplog.text

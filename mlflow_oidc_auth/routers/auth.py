@@ -284,6 +284,10 @@ async def _read_row_tokens(session_id: str, vault) -> Optional[SessionTokens]:
     except AuthUnavailable:
         raise  # not judged: the caller answers 503 and keeps the session, rather than treating it as expired
     except Exception as exc:
+        from mlflow_oidc_auth.middleware.auth_middleware import _is_store_unavailable
+
+        if _is_store_unavailable(exc):
+            raise AuthUnavailable("the session store is unavailable") from exc
         logger.warning("Could not re-read a session during refresh: %s", type(exc).__name__)
         return None
     return vault.decrypt(getattr(latest, "encrypted_tokens", None)) if latest is not None else None

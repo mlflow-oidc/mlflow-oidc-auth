@@ -15,6 +15,11 @@ def users_db_is_in_memory() -> bool:
         True for ``sqlite://``, ``sqlite:///``, ``sqlite:///:memory:``, ``file::memory:`` forms and ``mode=memory``.
     """
     uri = str(getattr(config, "OIDC_USERS_DB_URI", "") or "").strip().lower()
-    if not uri.startswith("sqlite"):
+    scheme, separator, rest = uri.partition("://")
+    if not separator or scheme.split("+", 1)[0] != "sqlite":  # ``sqlite+pysqlite`` and the like name the same database
         return False
-    return uri in ("sqlite://", "sqlite:///") or ":memory:" in uri or "mode=memory" in uri
+    database, _, query = rest.partition("?")
+    database = database[1:] if database.startswith("/") else database
+    if database in ("", ":memory:") or "mode=memory" in query:
+        return True
+    return database.startswith("file:") and ":memory:" in database
