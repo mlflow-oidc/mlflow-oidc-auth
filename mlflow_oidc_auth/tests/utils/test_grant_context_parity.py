@@ -343,6 +343,8 @@ def world(tmp_path, monkeypatch):
     """A real store, made the singleton, plus a fake tracking store the resolvers both read."""
     import mlflow_oidc_auth.store as store_module
     from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
+
+    monkeypatch.delenv("MLFLOW_WORKSPACE", raising=False)  # the served workspace is not the environment's
     from mlflow_oidc_auth.utils import permissions
     from mlflow_oidc_auth.utils.workspace_cache import flush_workspace_cache
 
@@ -826,11 +828,21 @@ def test_header_less_list_is_empty_without_read_on_the_served_workspace(world, d
     assert not any(listed for _, listed in decisions.values()), decisions  # every list, gateway resources included
 
 
-@pytest.mark.parametrize("default", ["READ", "MANAGE"])
-def test_header_less_list_with_read_on_the_served_workspace_follows_the_global_default(world, default):
+@pytest.mark.parametrize(
+    ("workspace_permission", "default", "expected"),
+    [
+        ("READ", "MANAGE", False),  # capped at the caller's READ on the served workspace, as before: never wider than main
+        ("READ", "NO_PERMISSIONS", False),
+        ("MANAGE", "READ", False),  # capped at the global default
+        ("MANAGE", "MANAGE", True),
+        ("EDIT", "MANAGE", False),
+    ],
+)
+def test_header_less_list_is_the_lower_of_the_default_and_the_served_permission(world, workspace_permission, default, expected):
+    """With READ on the served workspace, an ungranted resource is manageable only if both allow it (every list type)."""
     store, _ = world
     store.create_user("alice", "Alice")
-    store.create_workspace_permission("default", "alice", "READ")
+    store.create_workspace_permission("default", "alice", workspace_permission)
 
     with (
         patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
@@ -840,7 +852,23 @@ def test_header_less_list_with_read_on_the_served_workspace_follows_the_global_d
         decisions = _manageable_both_ways("alice", "3")
 
     for resource, (single, listed) in decisions.items():
-        assert listed == single == (default == "MANAGE"), resource
+        assert listed is expected, resource
+        assert not listed or single, resource  # never shows what the follow-up action refuses
+
+
+def test_header_less_list_shows_at_most_the_served_permission(world):
+    from mlflow_oidc_auth.utils.batch_permissions import batch_resolve_model_permissions
+
+    store, _ = world
+    store.create_user("alice", "Alice")
+    store.create_workspace_permission("default", "alice", "READ")
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", "MANAGE"),
+        as_request("alice", None),
+    ):
+        result = batch_resolve_model_permissions("alice", [SimpleNamespace(name="alpha-1")])["alpha-1"]
+    assert (result.kind, result.permission.name) == ("workspace", "READ")
 
 
 @pytest.mark.parametrize("granted", [True, False])
@@ -997,7 +1025,7 @@ def test_a_list_does_not_count_default_permission_fallbacks(world, monkeypatch):
 
     store, _ = world
     store.create_user("alice", "Alice")
-    store.create_workspace_permission("default", "alice", "READ")
+    store.create_workspace_permission("default", "alice", "MANAGE")
     counts = {}
     monkeypatch.setattr(permissions, "_FALLBACK_COUNTS", counts)
     with (

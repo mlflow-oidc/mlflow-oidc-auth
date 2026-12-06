@@ -645,7 +645,7 @@ class TestTheExperimentListAgreesWithTheSingleCheck:
         assert api.alice.get(EXPERIMENTS_API).json() == []
         assert api.alice.get(f"{USERS_API}/{ALICE}/registered-models").json() == []
 
-    def test_a_header_less_list_with_read_on_the_served_workspace_follows_the_global_default(self, api, store, listing, monkeypatch):
+    def test_a_header_less_list_with_read_on_the_served_workspace_is_capped_by_that_permission(self, api, store, listing, monkeypatch):
         from types import SimpleNamespace
 
         monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", "MANAGE")
@@ -653,7 +653,7 @@ class TestTheExperimentListAgreesWithTheSingleCheck:
         store.create_workspace_permission("default", ALICE, "READ")
         _clear_cache()
 
-        assert {row["id"] for row in api.alice.get(EXPERIMENTS_API).json()} == {"42"}  # "team-b" is gated on its own workspace
+        assert {row["id"] for row in api.alice.get(EXPERIMENTS_API).json()} == set()  # READ caps the default, as before
         assert [row["name"] for row in api.alice.get(f"{USERS_API}/{ALICE}/registered-models").json()] == ["churn"]
 
     def test_a_request_naming_a_workspace_lists_its_experiments(self, api, store, listing, monkeypatch):

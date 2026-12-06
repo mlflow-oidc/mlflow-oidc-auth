@@ -12,12 +12,13 @@ The workspace fallback applies in the workspace the request names (``X-MLFLOW-WO
 (issue #480). A header-less request gets no workspace fallback, whatever workspace MLflow serves it
 from. Instead, the lists of such a request (experiments, models, prompts and the gateway resources) are:
 
-* gated on ``READ`` of the workspace MLflow serves it from, as MLflow's own search is: without it a
-  resource decided by ``DEFAULT_MLFLOW_PERMISSION`` is hidden, whatever the default is. A caller's
-  explicit grant (user, group, pattern) is not hidden: the single check allows it too. With a raised
-  default and no ``READ`` there, these lists are intentionally narrower than the single check: they
-  follow MLflow's search scope, so a list never shows what the follow-up action refuses but may omit
-  what a direct action would allow;
+* held to what MLflow's own search of the workspace it serves them from allows, for what only
+  ``DEFAULT_MLFLOW_PERMISSION`` decides: hidden without ``READ`` on that workspace, else capped at
+  the caller's permission there (the lower of the two), which is what these lists showed before
+  #480, so they are never wider than before. A caller's explicit grant (user, group, pattern) is
+  not touched: resource grants are decided before the workspace fallback, and the single check
+  allows them. With a raised default these lists are therefore intentionally narrower than the
+  single check, which a direct action would allow, but never show what the follow-up action refuses;
 * for an experiment entity of another workspace, gated on ``READ`` of that workspace too and
   judged there as before: by its grants (that workspace's patterns) and the caller's permission on
   it. A header-less single check cannot reach such an entity (MLflow serves the default workspace).
@@ -36,6 +37,7 @@ from mlflow_oidc_auth.utils.grant_context import (
     PROMPT,
     REGISTERED_MODEL,
     GrantContext,
+    grants_read,
     load_grant_context,
     resolve,
 )
@@ -48,16 +50,23 @@ _SCOPE_DENIED = PermissionResult(NO_PERMISSIONS, "workspace-deny")
 
 
 def _gated(ctx: GrantContext, result: PermissionResult) -> PermissionResult:
-    """``result``, unless the global default decided it and the caller cannot read the served workspace.
+    """``result`` of a header-less list, held to what MLflow's search of the served workspace allows.
 
-    A list is never wider than MLflow's own search of the workspace (empty without ``READ`` there),
-    and never narrower than the single check: a caller's explicit grant (user, group, pattern)
-    stands, only the ``DEFAULT_MLFLOW_PERMISSION`` fallback is gated. A list resolves many resources
-    the caller did not name, so its fallbacks do not count toward the default-permission fallback
-    counters and warnings (single checks do).
+    Only a ``fallback`` result (the global default decided) is touched; an explicit grant of the
+    caller stands, as the single check allows it. With no ``READ`` on the served workspace the
+    resource is hidden. With it, the caller gets the lower of the global default and their
+    permission on that workspace, which is what such a list showed before #480: never wider.
+    A list resolves many resources the caller did not name, so its fallbacks do not count toward the
+    default-permission fallback counters and warnings (single checks do).
     """
-    if result.kind == "fallback" and ctx.served_scope_denied():
+    if result.kind != "fallback" or not ctx.names_no_workspace:
+        return result
+    served = ctx.served_workspace_permission()
+    if not grants_read(served):
         return _SCOPE_DENIED
+    # NO_PERMISSIONS ranks above every grant numerically but is the lowest: a default that denies stays.
+    if result.permission.can_read and served.priority < result.permission.priority:
+        return PermissionResult(served, "workspace")
     return result
 
 

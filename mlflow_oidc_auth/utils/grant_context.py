@@ -571,6 +571,11 @@ def _request_workspace() -> str | None:
     return get_authorization_workspace()
 
 
+def grants_read(permission: Optional[Permission]) -> bool:
+    """Whether a workspace permission (None: none held) is at least ``READ``: the one workspace-access test."""
+    return permission is not None and permission.can_read
+
+
 class GrantContext:
     """One user's grants for one request (or batch), resolved in memory where that is exact.
 
@@ -675,25 +680,36 @@ class GrantContext:
 
     def can_read_workspace(self, workspace: str) -> bool:
         """Whether the user holds at least ``READ`` on ``workspace`` (the one workspace-access test)."""
-        permission = self.workspace_permission(workspace)
-        return permission is not None and permission.can_read
+        return grants_read(self.workspace_permission(workspace))
+
+    def served_workspace_permission(self) -> Optional[Permission]:
+        """The user's permission on the workspace MLflow's own search of a header-less request runs in.
+
+        That is ``resolve_entity_workspace_name(None)``, the call ``hooks.after_request`` uses for
+        every search scope. For a request naming no workspace it is the same workspace as
+        ``grant_workspace`` (``current_grant_workspace()``: MLflow's request workspace, which falls
+        back to ``MLFLOW_WORKSPACE`` and then ``default``); only whitespace in a configured name is
+        normalized differently, which MLflow's search does too.
+        """
+        from mlflow.utils.workspace_utils import resolve_entity_workspace_name
+
+        return self.workspace_permission(resolve_entity_workspace_name(None))
+
+    @property
+    def names_no_workspace(self) -> bool:
+        """Whether workspaces are on and the request names none: no workspace fallback applies."""
+        return bool(config.MLFLOW_ENABLE_WORKSPACES) and self.request_workspace is None
 
     def served_scope_denied(self) -> bool:
         """Whether a header-less request's list is outside what the caller may read.
 
-        With workspaces on, a request naming no workspace is served from MLflow's workspace
-        (``current_grant_workspace()``), and MLflow's own search of it is denied to a caller without
-        ``READ`` there (``hooks.after_request._search_scope_denied``). A list must be no wider: for
-        such a caller a resource decided by the global default is hidden, whatever the default says.
-        Callers apply it only to a ``fallback`` result: an explicit grant stands.
-        False when workspaces are off or the request names a workspace (its fallback gates it).
+        MLflow's own search of the served workspace is denied to a caller without ``READ`` there
+        (``hooks.after_request._search_scope_denied``). False when workspaces are off or the request
+        names a workspace (its fallback gates it).
         """
-        if not config.MLFLOW_ENABLE_WORKSPACES or self.request_workspace is not None:
+        if not self.names_no_workspace:
             return False
-        from mlflow.utils.workspace_utils import resolve_entity_workspace_name
-
-        # The workspace MLflow's own search runs in, as hooks.after_request._search_scope_workspace.
-        return not self.can_read_workspace(resolve_entity_workspace_name(None))
+        return not grants_read(self.served_workspace_permission())
 
     def note_experiment(self, experiment_id: str, name: str | None = None, workspace: str | None = None) -> None:
         """Record what the caller already knows of an experiment, from an MLflow entity it holds.
@@ -974,7 +990,7 @@ def _resolve_in_entity_workspace(ctx: GrantContext, resource_type: str, resource
     keeps unique across workspaces, so their direct grants are the same rows either way.
     """
     access = ctx.workspace_permission(workspace)
-    if access is None or not access.can_read:
+    if not ctx.can_read_workspace(workspace):
         return PermissionResult(NO_PERMISSIONS, "workspace-deny")
     result = walk_sources(_lookups(ctx, resource_type, resource_id, name, workspace), config.PERMISSION_SOURCE_ORDER, config.DEFAULT_MLFLOW_PERMISSION)
     return workspace_fallback(

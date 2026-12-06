@@ -26,6 +26,12 @@ from mlflow_oidc_auth.utils.batch_permissions import (
 from mlflow_oidc_auth.utils.grant_context import best_matching_regex
 
 
+@pytest.fixture(autouse=True)
+def _no_environment_workspace(monkeypatch):
+    """The served workspace must not depend on the environment the suite runs in."""
+    monkeypatch.delenv("MLFLOW_WORKSPACE", raising=False)
+
+
 def _find(regexes, name, workspace=None):
     rule = best_matching_regex(regexes, name, "model name", workspace)
     return rule.permission if rule is not None else None
@@ -614,9 +620,12 @@ class TestApplyWorkspaceFallback:
     def test_returns_original_fallback_when_no_active_workspace(self):
         from mlflow_oidc_auth.permissions import READ
 
-        # Readable served workspace: no fallback of its own, the global default decides.
+        # Readable served workspace: no fallback of its own; the lower of the default and that permission.
         result, ws = self._resolve(request_workspace=None, workspace_permission=READ, default="EDIT")
-        assert (result.kind, result.permission.name) == ("fallback", "EDIT")
+        assert (result.kind, result.permission.name) == ("workspace", "READ")
+        result, _ = self._resolve(request_workspace=None, workspace_permission=READ, default="NO_PERMISSIONS")
+        assert (result.kind, result.permission.name) == ("fallback", "NO_PERMISSIONS")
+        result, ws = self._resolve(request_workspace=None, workspace_permission=READ, default="EDIT")
         ws.assert_called_once_with("testuser", "default")
 
     def test_header_less_without_read_on_the_served_workspace_is_denied(self):
@@ -743,12 +752,12 @@ class TestHeaderLessRequestServedFromAProviderWorkspace:
         ):
             yield ctx, lookup
 
-    def test_with_read_the_global_default_decides_not_the_workspace_permission(self):
+    def test_with_read_the_lower_of_the_default_and_the_workspace_permission_applies(self):
         from mlflow_oidc_auth.permissions import READ
 
         with self._served(READ, default="EDIT") as (ctx, lookup):
             result = resolve_model_permission_from_context(ctx, "m")
-        assert (result.kind, result.permission.name) == ("fallback", "EDIT")
+        assert (result.kind, result.permission.name) == ("workspace", "READ")
         lookup.assert_called_with("testuser", "ws-x")
 
     def test_without_read_on_the_served_workspace_nothing_is_listed(self):
