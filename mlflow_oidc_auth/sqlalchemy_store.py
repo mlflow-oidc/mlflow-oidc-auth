@@ -1743,14 +1743,28 @@ class SqlAlchemyStore:
     ) -> list[WorkspaceGroupRegexPermission]:
         """List all group regex workspace permissions (admin view)."""
         with self.ManagedSessionMaker() as session:
+            from mlflow_oidc_auth.db.models import SqlGroup
             from mlflow_oidc_auth.db.models.workspace import (
                 SqlWorkspaceGroupRegexPermission,
             )
 
             from mlflow_oidc_auth.permissions import regex_grant_order
 
-            rows = session.query(SqlWorkspaceGroupRegexPermission).order_by(*regex_grant_order(SqlWorkspaceGroupRegexPermission)).all()
-            return [r.to_mlflow_entity() for r in rows]
+            # One joined statement: the grant row only holds the group's internal id, and the admin
+            # listing must report the group's name.
+            # An outer join, so a grant whose group row is missing still lists (named by its id).
+            rows = (
+                session.query(SqlWorkspaceGroupRegexPermission, SqlGroup.group_name)
+                .outerjoin(SqlGroup, SqlGroup.id == SqlWorkspaceGroupRegexPermission.group_id)
+                .order_by(*regex_grant_order(SqlWorkspaceGroupRegexPermission))
+                .all()
+            )
+            entities = []
+            for row, group_name in rows:
+                entity = row.to_mlflow_entity()
+                entity.group_name = group_name if group_name is not None else str(row.group_id)
+                entities.append(entity)
+            return entities
 
     def update_workspace_group_regex_permission(self, id: int, group_name: str, regex: str, priority: int, permission: str) -> WorkspaceGroupRegexPermission:
         """Update a group regex workspace permission."""
@@ -2070,10 +2084,12 @@ class SqlAlchemyStore:
         return self.group_repo.delete_directory_group(group_name, **kwargs)
 
     def list_group_details(self) -> List[dict]:
-        """Every group with its external id and member count, in two column-only statements.
+        """Every group with its external id, member count and whether a directory owns any of it.
 
-        Groups carry no ``managed_by`` of their own — ownership is recorded per membership on
-        ``user_groups`` — so none is reported here.
+        Three column-only statements, none per row. ``directory_managed`` is true when the group's
+        own ``managed_by``, or that of any of its memberships, is not ``manual``: exactly what the
+        ownership guard looks at, so it says whether deleting the group needs ``admin_override``
+        under ``enforce``.
         """
         from sqlalchemy import func
 
@@ -2081,8 +2097,17 @@ class SqlAlchemyStore:
 
         with self.ManagedSessionMaker() as session:
             counts = dict(session.query(SqlUserGroup.group_id, func.count(SqlUserGroup.id)).group_by(SqlUserGroup.group_id).all())
-            rows = session.query(SqlGroup.id, SqlGroup.group_name, SqlGroup.external_id).order_by(SqlGroup.group_name).all()
-            return [{"group_name": r.group_name, "external_id": r.external_id, "member_count": int(counts.get(r.id, 0))} for r in rows]
+            foreign_members = {gid for (gid,) in session.query(SqlUserGroup.group_id).filter(SqlUserGroup.managed_by != "manual").distinct().all()}
+            rows = session.query(SqlGroup.id, SqlGroup.group_name, SqlGroup.external_id, SqlGroup.managed_by).order_by(SqlGroup.group_name).all()
+            return [
+                {
+                    "group_name": r.group_name,
+                    "external_id": r.external_id,
+                    "member_count": int(counts.get(r.id, 0)),
+                    "directory_managed": r.managed_by != "manual" or r.id in foreign_members,
+                }
+                for r in rows
+            ]
 
 
 # ---------------------------------------------------------------------------

@@ -4,6 +4,7 @@ import {
 } from "./create-api-fetcher.ts";
 import { requestWithStatus } from "./api-utils";
 import { createPagedFetcher } from "./paged-list";
+import { apiRequest } from "./typed-http";
 import { STATIC_API_ENDPOINTS } from "../configs/api-endpoints";
 import type {
   EntityPermission,
@@ -48,6 +49,19 @@ export const createGroup = async (
   );
   return { message: data.message, status };
 };
+
+/**
+ * Delete a group with its memberships and every grant it holds, admin-only. A group or
+ * membership another source owns (SCIM) is refused with 409 unless `adminOverride` is set.
+ */
+export const deleteGroup = (
+  groupName: string,
+  adminOverride = false,
+): Promise<{ message: string }> =>
+  apiRequest("delete", "/api/2.0/mlflow/permissions/groups/{group_name}", {
+    path: { group_name: groupName },
+    body: { admin_override: adminOverride },
+  });
 
 export const fetchAllExperiments = createStaticApiFetcher<ExperimentListItem[]>(
   {

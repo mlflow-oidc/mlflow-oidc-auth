@@ -114,6 +114,18 @@
         "title": "AuthStatusResponse",
         "type": "object"
       },
+      "Body_delete_group_api_2_0_mlflow_permissions_groups__group_name__delete": {
+        "properties": {
+          "admin_override": {
+            "default": false,
+            "description": "Break glass: delete a group or memberships another source owns. Always audited.",
+            "title": "Admin Override",
+            "type": "boolean"
+          }
+        },
+        "title": "Body_delete_group_api_2_0_mlflow_permissions_groups__group_name__delete",
+        "type": "object"
+      },
       "Body_delete_user_api_2_0_mlflow_users_delete": {
         "properties": {
           "admin_override": {
@@ -934,6 +946,12 @@
       "GroupDetail": {
         "description": "A group with its external id and member count (``GET /permissions/groups/details``).",
         "properties": {
+          "directory_managed": {
+            "default": false,
+            "description": "The group, or any of its memberships, is owned by a source other than manual (SCIM or a login)",
+            "title": "Directory Managed",
+            "type": "boolean"
+          },
           "external_id": {
             "anyOf": [
               {
@@ -960,7 +978,8 @@
         "required": [
           "group_name",
           "external_id",
-          "member_count"
+          "member_count",
+          "directory_managed"
         ],
         "title": "GroupDetail",
         "type": "object"
@@ -6146,6 +6165,69 @@
           }
         },
         "summary": "List groups with details",
+        "tags": [
+          "groups"
+        ]
+      }
+    },
+    "/api/2.0/mlflow/permissions/groups/{group_name}": {
+      "delete": {
+        "description": "Deletes a group, its memberships and every permission granted to it. Only admins can delete groups. A group, or a membership, that another source owns (SCIM, for example) is refused with 409 under MANAGED_BY_ENFORCEMENT=enforce unless the request says admin_override: true.",
+        "operationId": "delete_group_api_2_0_mlflow_permissions_groups__group_name__delete",
+        "parameters": [
+          {
+            "description": "The name of the group to delete",
+            "in": "path",
+            "name": "group_name",
+            "required": true,
+            "schema": {
+              "description": "The name of the group to delete",
+              "title": "Group Name",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_delete_group_api_2_0_mlflow_permissions_groups__group_name__delete"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusMessageResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "Forbidden - Insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "409": {
+            "description": "Refused by the ownership guard"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete a group",
         "tags": [
           "groups"
         ]

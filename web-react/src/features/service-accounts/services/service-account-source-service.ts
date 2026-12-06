@@ -16,10 +16,13 @@ export const INTERNAL_SOURCE = "internal";
 export const fetchServiceAccountSources = (
   signal?: AbortSignal,
 ): Promise<ServiceAccountSource[]> =>
-  request<ServiceAccountSource[]>(STATIC_API_ENDPOINTS.SERVICE_ACCOUNT_SOURCES, {
-    method: "GET",
-    signal,
-  });
+  request<ServiceAccountSource[]>(
+    STATIC_API_ENDPOINTS.SERVICE_ACCOUNT_SOURCES,
+    {
+      method: "GET",
+      signal,
+    },
+  );
 
 export const setServiceAccountSource = (
   username: string,

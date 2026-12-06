@@ -214,3 +214,4 @@ class GroupDetail(ResponseModel):
     group_name: str = Field(..., description="Group name")
     external_id: Optional[str] = Field(None, description="Directory id, when provisioned")
     member_count: int = Field(..., description="Number of members")
+    directory_managed: bool = Field(False, description="The group, or any of its memberships, is owned by a source other than manual (SCIM or a login)")
