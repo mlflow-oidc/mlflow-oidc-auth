@@ -1149,20 +1149,27 @@ def _external_binding_denial(username: str, provider, subject: str, is_admin: bo
         if not slow:
             raise _NeedsSlowPath()
         with _stripe(username):
-            decided = decide(list(store.user_identity_repo.list_identities_for_username(username)))
+            before = list(store.user_identity_repo.list_identities_for_username(username))
+            decided = decide(before)
             if decided is None:
                 # The first token from its provider binds the account to that subject.
                 store.user_identity_repo.link(provider.id, subject, username, allow_additional_provider=True)
                 # Still checked afterwards: another replica is not behind this lock, and the earliest binding wins.
-                bound = [s for p, s in store.user_identity_repo.list_identities_for_username(username) if p == provider.id]
+                after = list(store.user_identity_repo.list_identities_for_username(username))
+                bound = [s for p, s in after if p == provider.id]
                 if not bound:
                     return "the service account's binding could not be checked"
                 if bound[0] != subject:
                     store.user_identity_repo.unlink(provider.id, subject, username)
                     return refusal
-                emit_audit_event(
-                    "auth.identity_adopted", actor=username, resource_type="user", resource_id=username, detail={"provider": provider.id, "method": "bearer"}
-                )
+                if (provider.id, subject) not in before:  # audited only when this call wrote the row
+                    emit_audit_event(
+                        "auth.identity_adopted",
+                        actor=username,
+                        resource_type="user",
+                        resource_id=username,
+                        detail={"provider": provider.id, "method": "bearer"},
+                    )
             elif decided:
                 return decided
     elif decided:

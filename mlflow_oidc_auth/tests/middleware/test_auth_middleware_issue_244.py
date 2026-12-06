@@ -2825,3 +2825,69 @@ class TestAPlaceholderOnlyBindingIsBound:
             patch.object(mw, "_unbound_person", return_value=True),
         ):
             assert mw._adoptable_by(MagicMock(id="other"), "person@x") is False
+
+
+class TestFirstBindAuditFollowsTheWrittenRow:
+    def test_a_first_bind_of_the_placeholder_pair_audits_once_and_repeats_do_not(self):
+        rows = []
+
+        class Repo:
+            def list_identities_for_username(self, name):
+                return list(rows)
+
+            def link(self, p, s, name, allow_additional_provider=False):
+                if (p, s) not in rows:
+                    rows.append((p, s))
+
+            def unlink(self, p, s, name):
+                rows.remove((p, s))
+
+        cache = MagicMock()
+        cache.get.return_value = None  # the cache expired every time
+        with (
+            patch.object(mw, "store", MagicMock(user_identity_repo=Repo())),
+            patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
+            patch.object(mw, "emit_audit_event") as audit,
+        ):
+            for _ in range(3):
+                assert mw._external_binding_denial("svc@x", MagicMock(id="default"), "svc@x", False, slow=True) == ""
+        assert rows == [("default", "svc@x")]
+        assert audit.call_count == 1
+
+
+class TestAFetchFaultOutsideRequestsIsTransient:
+    @pytest.mark.parametrize("failure", [OSError("trust store unavailable"), __import__("ssl").SSLError("context creation failed")])
+    def test_a_bare_os_or_ssl_error_is_a_503_not_a_permanent_fault(self, failure):
+        def get(url, **kw):
+            raise failure
+
+        with patch.object(auth_module.http_client, "get", get):
+            with pytest.raises(auth_module.JwksFetchFailed):
+                auth_module._fetch_jwks("https://idp/jwks", label="provider p1", direct=True, verify=None, auth_token=None)
+
+    def test_a_certificate_that_does_not_verify_outside_requests_stays_permanent(self):
+        import ssl
+
+        def get(url, **kw):
+            raise ssl.SSLCertVerificationError("certificate verify failed: self-signed certificate")
+
+        with patch.object(auth_module.http_client, "get", get):
+            with pytest.raises(auth_module.JwksFetchPermanent):
+                auth_module._fetch_jwks("https://idp/jwks", label="provider p1", direct=True, verify=None, auth_token=None)
+
+
+class TestLifespanStopsTheLegacyRefresher:
+    @pytest.mark.asyncio
+    async def test_it_is_stopped_next_to_the_auth_pools(self):
+        from mlflow_oidc_auth import app as app_module
+
+        with (
+            patch.object(app_module, "ensure_all_clients_registered", return_value={}),
+            patch("mlflow_oidc_auth.issue_detection_guard.start_guard", return_value=False),
+            patch("mlflow_oidc_auth.middleware.auth_middleware.shutdown_auth_pools") as pools,
+            patch("mlflow_oidc_auth.repository.user_token.stop_legacy_refresher") as refresher,
+        ):
+            async with app_module.lifespan(MagicMock()):
+                refresher.assert_not_called()
+        pools.assert_called_once()
+        refresher.assert_called_once()

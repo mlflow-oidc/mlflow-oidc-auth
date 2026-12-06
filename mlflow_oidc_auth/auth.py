@@ -675,6 +675,14 @@ def _fetch_jwks(
         # refused, and the operator is told which provider is misconfigured.
         _log_permanent_fetch_fault(label, e)
         raise JwksFetchPermanent(f"JWKS source for {label} is misconfigured: {type(e).__name__}") from e
+    except OSError as e:
+        # Raised outside ``requests`` (creating the TLS context from the OS trust store, a socket under it): a
+        # certificate that does not verify is configuration, anything else is the environment and may clear.
+        if _ssl_fault_is_permanent(e):
+            _log_permanent_fetch_fault(label, e)
+            raise JwksFetchPermanent(f"JWKS source for {label} is misconfigured: {type(e).__name__}") from e
+        _log_transient_fetch_fault(label, e)
+        raise JwksFetchFailed(f"JWKS fetch failed: {type(e).__name__}") from e
 
 
 _CERT_FAULT_PATTERN = re.compile(r"certificate_verify_failed|certificate verify failed|hostname mismatch|hostname .* (?:doesn't|does not) match", re.IGNORECASE)

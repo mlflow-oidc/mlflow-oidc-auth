@@ -132,6 +132,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         from mlflow_oidc_auth.middleware.auth_middleware import shutdown_auth_pools
 
         shutdown_auth_pools()  # never waits for a call in progress
+        from mlflow_oidc_auth.repository.user_token import stop_legacy_refresher
+
+        stop_legacy_refresher()  # the legacy-secret scan thread; never joined here
     except Exception:
         logger.warning("Authentication pools could not be shut down", exc_info=True)
     logger.info("Shutting down MLflow OIDC Auth Plugin...")
