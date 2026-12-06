@@ -166,7 +166,7 @@ The workspace the fallback applies in is the one the request names with the `X-M
 - With `READ` there, the global `DEFAULT_MLFLOW_PERMISSION` decides, as the single action already does. A caller with `MANAGE` on `default`, no grant on a resource and `DEFAULT_MLFLOW_PERMISSION=NO_PERMISSIONS` no longer sees it as manageable; with a raised default (`READ` or `MANAGE`) a list may now show that default where it used to show the workspace permission, which is what the single check already allowed.
 - An experiment whose entity is in another workspace is, as before, gated on `READ` of its own workspace and judged there: by its grants (that workspace's patterns), then the caller's permission on that workspace. A header-less single check cannot reach such an experiment (MLflow serves the `default` workspace), so nothing actionable is hidden.
 
-The web UI sends `X-MLFLOW-WORKSPACE` whenever a workspace is selected, so it is unaffected. 
+The web UI sends `X-MLFLOW-WORKSPACE` whenever a workspace is selected, so it is unaffected.
 
 The registry membership checks (MCP server search, MCP and skill creation) and skill permissions intentionally keep using the workspace MLflow serves the request from: they decide whether a caller may use the registry the request will actually touch, and applying no workspace there would open it to any caller.
 
