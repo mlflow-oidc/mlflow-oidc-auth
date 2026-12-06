@@ -159,6 +159,7 @@ class AppConfig:
         # this, a hung IdP can block request threads until the OS-level TCP
         # timeout (~2 minutes), causing cascading auth failures.
         self.OIDC_HTTP_TIMEOUT_SECONDS = config_manager.get_int("OIDC_HTTP_TIMEOUT_SECONDS", default=10)
+        self.BASIC_AUTH_MAX_QUEUED = config_manager.get_int("BASIC_AUTH_MAX_QUEUED", default=512)
         # TLS verification for OIDC discovery/JWKS and the token endpoint. Default True;
         # only disable for providers with self-signed certs in trusted networks.
         self.OIDC_VERIFY_SSL = config_manager.get_bool("OIDC_VERIFY_SSL", default=True)

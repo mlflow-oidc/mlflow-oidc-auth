@@ -20,9 +20,10 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Tuple
 
 from mlflow_oidc_auth.auth import AuthUnavailable
+from mlflow_oidc_auth.config import config
 
-# One verification at a time; at most this many more may wait. Beyond it: 503, never 401.
-BASIC_AUTH_MAX_QUEUED = 32
+# One verification at a time; at most ``config.BASIC_AUTH_MAX_QUEUED`` more may wait (0: unbounded).
+# Beyond it: 503, never 401.
 _BASIC_AUTH_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlflow-oidc-basic-auth")
 _pending = 0
 _pending_lock = threading.Lock()
@@ -66,7 +67,8 @@ async def _run_on_verifier(fn: Callable[..., Any], *args: Any) -> Any:
     """Run ``fn`` on the single verification thread, or raise :class:`BasicAuthSaturated` when its queue is full."""
     global _pending
     with _pending_lock:
-        if _pending >= 1 + BASIC_AUTH_MAX_QUEUED:
+        limit = int(config.BASIC_AUTH_MAX_QUEUED)
+        if limit > 0 and _pending >= 1 + limit:
             raise BasicAuthSaturated("too many basic-auth verifications are waiting")
         _pending += 1
 
@@ -108,7 +110,9 @@ async def verify_basic_credential(check: Callable[[str, str], Any], username: st
                 _DUMMY_SLOTS.release()
 
         try:
-            await asyncio.wrap_future(_DUMMY_EXECUTOR.submit(run_dummy))
+            dummy = _DUMMY_EXECUTOR.submit(run_dummy)
         except BaseException:
+            _DUMMY_SLOTS.release()  # the task that would have released it never started
             raise
+        await asyncio.wrap_future(dummy)
     return outcome

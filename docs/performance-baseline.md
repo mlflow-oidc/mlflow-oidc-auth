@@ -98,11 +98,18 @@ lookup, taken at start-up and re-taken every hour whatever the answer was (no co
 legacy hash any more, but a restored or imported table could bring one back); while it is false the
 scrypt dummy does not run. The trade-off: equalisation lasts only while legacy secrets remain, and each
 failure then costs about one scrypt; run the token migration (re-issue or delete the carried-over
-secrets) to remove both the timing difference and that cost. The cheap pbkdf2 dummy always runs. The scrypt dummy never runs on the verification thread: it runs
-on a separate two-thread pool and is skipped when that is busy, and the verification queue itself is
-bounded (32 waiting), past which a request gets the retryable 503, never a 401. Equalisation is
-best-effort under flood: it degrades first, and a valid verification never queues behind it.
-The limit: a row hashed with other parameters than these two still costs what it costs. A rejected basic-auth credential adds no statements: the reason (`TokenCheck`) comes from the
+secrets) to remove both the timing difference and that cost. The cheap pbkdf2 dummy always runs.
+
+The scrypt dummy never runs on the verification thread. It runs on a separate two-thread pool and is
+skipped when that pool is busy, so equalisation is best-effort under flood: it degrades first, and
+a valid verification never queues behind it.
+
+The verification queue itself is bounded by `BASIC_AUTH_MAX_QUEUED` (default 512, `0` for unbounded
+as before). Past the bound a request gets the retryable 503, never a 401.
+
+The limit: a row hashed with other parameters than these two still costs what it costs.
+
+A rejected basic-auth credential adds no statements: the reason (`TokenCheck`) comes from the
 lookup that already runs, and is only logged and audited (`auth.denied_bad_credentials`).
 
 ## Baseline

@@ -270,6 +270,9 @@ def _load_jwks(
     """
     flight_key = (scope, cache_key)
     asked_at = time.monotonic_ns()
+    # A refresh inside one validation accepts a fetch completed since that validation began (a cold
+    # cache followed by a bad signature is one fetch, not two).
+    asked_at = min(asked_at, _jwks_validation_started.get() or asked_at)
     offline = _jwks_offline.get()
     # One deadline for everything this call waits for, however many flights it waits out.
     deadline = time.monotonic() + _jwks_wait_limit()
@@ -327,6 +330,9 @@ def _load_jwks(
         return _await_jwks_flight(flight, deadline=deadline)
 
     try:
+        # The fetch begins now, not when the flight was registered (on the loop, for a pool leader):
+        # a refresh in the same validation accepts a fetch that began after the validation did.
+        flight.started = time.monotonic_ns()
         jwks = _fetch_jwks(url, label=label, direct=direct, verify=verify, auth_token=auth_token)
         with lock:
             cache[cache_key] = jwks
@@ -824,6 +830,10 @@ class _ValidatedClaims(dict):
         _ClaimsRegistry(leeway=0, **self.options).validate(dict(self))
 
 
+class UnknownKeyId(ValueError):
+    """The token names a ``kid`` the key set does not hold: the signature of a rotation not yet seen."""
+
+
 def _select_jwk(jwks: Any, header: dict[str, Any]) -> dict:
     """The single key in ``jwks`` that ``header`` names, or an error.
 
@@ -849,6 +859,7 @@ def _select_jwk(jwks: Any, header: dict[str, Any]) -> dict:
         for candidate in keys:
             if candidate.get("kid") == kid:
                 return candidate
+        raise UnknownKeyId("Invalid JSON Web Key Set")
     elif len(keys) == 1:
         return keys[0]
     raise ValueError("Invalid JSON Web Key Set")
@@ -944,6 +955,9 @@ def _jwt_for(provider) -> _TokenDecoder:
     return _TokenDecoder(algorithms)
 
 
+_jwks_validation_started: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("jwks_validation_started", default=None)
+
+
 def validate_token(token: str):
     """Validate a bearer token against the provider that issued it.
 
@@ -959,6 +973,15 @@ def validate_token(token: str):
         ValueError: If no provider matches the token's issuer.
         Exception: Whatever joserfc raises for a token that does not validate.
     """
+    started = _jwks_validation_started.set(time.monotonic_ns())
+    try:
+        return _validate_token(token)
+    finally:
+        _jwks_validation_started.reset(started)
+
+
+def _validate_token(token: str):
+    """The body of :func:`validate_token`."""
     provider = _resolve_provider(token)
     claims_options = _claims_options_for(provider)
     decoder = _jwt_for(provider)
@@ -968,7 +991,8 @@ def validate_token(token: str):
         payload = decoder.decode(token, jwks, claims_options=claims_options)
         payload.validate()
         return payload
-    except BadSignatureError as e:
+    except (BadSignatureError, UnknownKeyId) as e:
+        # An unknown ``kid`` is how a rotation first shows: same refresh, same cooldown, as a bad signature.
         # Refresh *this* provider's keys and retry once, for key rotation. Logged once, by the pass
         # that decides: an offline pass that has to hand over to the pool raises first, silently.
         try:
@@ -1101,5 +1125,14 @@ async def _validate_token_async(token: str, validator: Callable[[str], Any]) -> 
     try:
         return await asyncio.wrap_future(work)
     except JwksNeedsFetch as e:
-        # The leader met another flight it must not block on; this request is not judged.
-        raise JwksUnavailable("identity provider keys not available yet") from e
+        # The leader met another flight (typically a refresh) it must not block on. Wait it out
+        # without a thread and look once more against what it left; only if that still needs a
+        # fetch is the request not judged.
+        if e.flight is None:
+            raise JwksUnavailable("identity provider keys not available yet") from e
+        await _wait_flight_async(e.flight, max(0.0, deadline - time.monotonic()))
+        try:
+            with jwks_offline():
+                return validator(token)
+        except JwksNeedsFetch as again:
+            raise JwksUnavailable("identity provider keys not available yet") from again

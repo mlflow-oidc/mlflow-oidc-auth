@@ -399,7 +399,7 @@ class TestBasicAuthVerificationIsBoundedAndNeverStarvedByDummies:
     async def test_a_full_queue_answers_503_not_401(self, middleware):
         from mlflow_oidc_auth import basic_auth_pool
 
-        with patch.object(basic_auth_pool, "_pending", 1 + basic_auth_pool.BASIC_AUTH_MAX_QUEUED):
+        with patch.object(basic_auth_pool, "_pending", 1 + basic_auth_pool.config.BASIC_AUTH_MAX_QUEUED):
             result = await middleware._authenticate_basic_auth(_basic("a@example.com", "x"))
         assert result == (False, None, mw._UNAVAILABLE_MESSAGE)
 
@@ -416,7 +416,7 @@ class TestBasicAuthVerificationIsBoundedAndNeverStarvedByDummies:
         async def search():
             return {}
 
-        with patch.object(basic_auth_pool, "_pending", 1 + basic_auth_pool.BASIC_AUTH_MAX_QUEUED):
+        with patch.object(basic_auth_pool, "_pending", 1 + basic_auth_pool.config.BASIC_AUTH_MAX_QUEUED):
             response = TestClient(app).get("/api/2.0/mlflow/experiments/search", auth=("a@example.com", "x"))
         assert response.status_code == 503 and response.headers["Retry-After"] and response.json()["error_code"] == "TEMPORARILY_UNAVAILABLE"
 
@@ -457,3 +457,44 @@ class TestBasicAuthVerificationIsBoundedAndNeverStarvedByDummies:
             assert len(skipped) >= 6
             release_dummies.set()
             assert all(r is TokenCheck.UNKNOWN_USER for r in await asyncio.gather(*failures))
+
+    @pytest.mark.asyncio
+    async def test_the_cap_is_a_setting_and_zero_never_sheds(self):
+        from mlflow_oidc_auth import basic_auth_pool
+
+        assert basic_auth_pool.config.BASIC_AUTH_MAX_QUEUED == 512
+        with patch.object(basic_auth_pool.config, "BASIC_AUTH_MAX_QUEUED", 2), patch.object(basic_auth_pool, "_pending", 3):
+            with pytest.raises(basic_auth_pool.BasicAuthSaturated):
+                await basic_auth_pool.verify_basic_credential(lambda u, p: TokenCheck.OK, "a", "b")
+        with patch.object(basic_auth_pool.config, "BASIC_AUTH_MAX_QUEUED", 0), patch.object(basic_auth_pool, "_pending", 10**6):
+            assert await basic_auth_pool.verify_basic_credential(lambda u, p: TokenCheck.OK, "a", "b") is TokenCheck.OK
+            basic_auth_pool._pending = 10**6  # the patched value is restored on exit; keep the counter honest
+
+    @pytest.mark.asyncio
+    async def test_a_failed_dummy_submit_releases_its_slot(self):
+        from mlflow_oidc_auth import basic_auth_pool
+        from mlflow_oidc_auth.repository import user_token
+
+        def owes(username, password):
+            user_token._dummy_deferral.owed = True
+            return TokenCheck.UNKNOWN_USER
+
+        with patch.object(basic_auth_pool._DUMMY_EXECUTOR, "submit", side_effect=RuntimeError("shut down")):
+            with pytest.raises(RuntimeError):
+                await basic_auth_pool.verify_basic_credential(owes, "a", "b")
+        for _ in range(basic_auth_pool._DUMMY_WORKERS):  # every slot is still free
+            assert basic_auth_pool._DUMMY_SLOTS.acquire(blocking=False)
+        for _ in range(basic_auth_pool._DUMMY_WORKERS):
+            basic_auth_pool._DUMMY_SLOTS.release()
+
+
+class TestWindowClosedNoticeText:
+    def test_the_log_line_follows_the_notice_state(self, caplog):
+        import logging
+
+        middleware = AuthMiddleware(app=lambda *a: None)
+        notice = {"state": "window_closed", "accounts": "unknown", "suppressed": 7, "budget": 30}
+        with patch.object(mw, "_should_audit_bad_credentials", return_value=(False, [notice], 0)), caplog.at_level(logging.WARNING):
+            middleware._record_bad_credentials("x", TokenCheck.UNKNOWN_USER, None)
+        assert "dropped 7 events in the previous window" in caplog.text
+        assert "exceeded the audit budget" not in caplog.text

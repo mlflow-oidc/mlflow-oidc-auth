@@ -455,10 +455,6 @@ class TestRequestHelpersFastAPI(unittest.TestCase):
         asyncio.run(test_async())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestBasicAuthDependencyNeverTrustsATypedUsername:
     def _app(self):
         from fastapi import Depends, FastAPI
@@ -585,3 +581,7 @@ class TestSessionWinsOverBearer:
         with patch("mlflow_oidc_auth.utils.request_helpers_fastapi.get_username_from_session", return_value=None):
             response = TestClient(app).get("/unprotected/who?basic_username=admin@corp&bearer_username=admin@corp")
         assert response.status_code == 401
+
+
+if __name__ == "__main__":
+    unittest.main()

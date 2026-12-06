@@ -822,3 +822,92 @@ async def test_waiters_on_an_abandoned_flight_get_a_retryable_failure_not_a_runt
 
     with pytest.raises(auth.JwksUnavailable):
         await auth.validate_token_async("t", validator)
+
+
+class TestRotationByUnknownKidAndColdCache:
+    def _setup(self, idp):
+        from joserfc.errors import BadSignatureError
+
+        provider = MagicMock(id="p1", jwks_inline=None, jwks_uri=None, in_cluster=False, discovery_url=URL, ca_bundle_path=None)
+
+        class Payload(dict):
+            def validate(self):
+                pass
+
+        def decode(self, token, jwks, claims_options=None):
+            kids = [k.get("kid") for k in jwks["keys"]]
+            if token == "forged-sig":
+                raise BadSignatureError("bad")
+            if token == "new-kid" and "v1" not in kids:
+                raise auth.UnknownKeyId("Invalid JSON Web Key Set")
+            if token == "forged-kid":
+                raise auth.UnknownKeyId("Invalid JSON Web Key Set")
+            return Payload(sub="ok")
+
+        patches = [
+            patch.object(auth, "_resolve_provider", return_value=provider),
+            patch.object(auth, "_claims_options_for", return_value=None),
+            patch.object(auth, "_jwt_for", return_value=type("D", (), {"decode": decode})()),
+            patch.object(auth.http_client, "get", idp.get),
+        ]
+        for p in patches:
+            p.start()
+        key = (provider.id, provider.discovery_url)
+        return patches, key
+
+    @pytest.mark.asyncio
+    async def test_a_new_kid_is_accepted_after_one_refresh_and_a_forged_one_costs_one_fetch_per_window(self):
+        idp = FakeIdP()
+        patches, key = self._setup(idp)
+        try:
+            auth._provider_jwks_cache[key] = {"keys": [{"kid": "v0"}]}
+            idp.version = 1  # the IdP rotated
+            assert (await auth.validate_token_async("new-kid"))["sub"] == "ok"
+            assert idp.calls == 2  # one refresh: discovery + jwks
+            for _ in range(5):
+                with pytest.raises(auth.UnknownKeyId):
+                    await auth.validate_token_async("forged-kid")
+            assert idp.calls == 2, "inside the window a forged kid causes no further fetch"
+        finally:
+            for p in patches:
+                p.stop()
+            auth._provider_jwks_cache.pop(key, None)
+
+    @pytest.mark.asyncio
+    async def test_a_cold_cache_with_a_bad_signature_fetches_once(self):
+        from joserfc.errors import BadSignatureError
+
+        idp = FakeIdP()
+        patches, key = self._setup(idp)
+        try:
+            auth._provider_jwks_cache.pop(key, None)
+            with pytest.raises(BadSignatureError):
+                await auth.validate_token_async("forged-sig")
+            assert idp.calls == 2, "one fetch (discovery + jwks), not a fetch and a refresh"
+        finally:
+            for p in patches:
+                p.stop()
+            auth._provider_jwks_cache.pop(key, None)
+
+    @pytest.mark.asyncio
+    async def test_a_pool_leader_that_meets_another_flight_awaits_it_and_retries_once(self):
+        import asyncio
+
+        lead = auth._JwksFlight()
+        lead.key = ("t", "k")
+        auth._jwks_flights[lead.key] = lead
+        foreign = auth._JwksFlight(refresh=True)
+        calls = []
+
+        def validator(token):
+            calls.append(auth._jwks_lead.get() is not None)
+            if not calls[1:] and not calls[0]:
+                raise auth.JwksNeedsFetch("fetch", lead=lead)
+            if calls[-1]:
+                raise auth.JwksNeedsFetch("busy", flight=foreign)
+            return "granted"
+
+        loop = asyncio.get_running_loop()
+        loop.call_later(0.2, lambda: foreign.future.set_result(None))
+        assert await auth.validate_token_async("t", validator) == "granted"
+        assert calls == [False, True, False]

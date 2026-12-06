@@ -659,12 +659,20 @@ class AuthMiddleware(BaseHTTPMiddleware):
         claimed = _claimed_for_record(username, known)
         emit, notices, repeats = _should_audit_bad_credentials(claimed, reason, known)
         for notice in notices:
-            logger.warning(
-                "Failed basic-auth credentials exceeded the audit budget (%s per %ss); further events are suppressed (%s)",
-                notice["budget"],
-                DENIAL_AUDIT_WINDOW_SECONDS,
-                notice["state"],
-            )
+            if notice["state"] == "window_closed":
+                logger.warning(
+                    "Failed basic-auth credentials: dropped %s events in the previous window (budget %s per %ss)",
+                    notice.get("suppressed"),
+                    notice["budget"],
+                    DENIAL_AUDIT_WINDOW_SECONDS,
+                )
+            else:
+                logger.warning(
+                    "Failed basic-auth credentials exceeded the audit budget (%s per %ss); further events are suppressed (%s)",
+                    notice["budget"],
+                    DENIAL_AUDIT_WINDOW_SECONDS,
+                    notice["state"],
+                )
             emit_audit_event(BAD_CREDENTIALS_SUPPRESSED_EVENT, actor="anonymous", resource_type="user", detail=notice, status="denied")
         if emit:
             logger.info("Basic auth credentials rejected for %r (%s)", claimed, reason)
