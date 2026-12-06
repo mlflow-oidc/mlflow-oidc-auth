@@ -444,7 +444,17 @@ class _NeedsSlowPath(Exception):
 
 # Misconfiguration or a missing schema: waiting does not fix it, so it is a 401 logged at ERROR.
 # Operational errors that are routine under load: answered 503 without the ERROR line unclassified ones get.
-_KNOWN_TRANSIENT_STORE_MARKERS = ("database is locked", "database table is locked", "busy")
+_KNOWN_TRANSIENT_STORE_MARKERS = (
+    "database is locked",
+    "database table is locked",
+    "busy",
+    # The routine outages of a networked database (psycopg2, mysqlclient, pyodbc): a 503, not an "unrecognised" ERROR.
+    "connection refused",
+    "could not connect",
+    "server closed the connection",
+    "connection reset",
+    "timeout expired",
+)
 _PERMANENT_STORE_MARKERS = (
     "password authentication failed",
     "authentication failed",
@@ -2186,36 +2196,6 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # Try session-based authentication
         return await self._authenticate_session(request)
 
-    def _get_user_admin_status(self, username: str) -> bool:
-        """
-        Check if a user is an admin.
-
-        Args:
-            username: Username to check
-
-        Returns:
-            True only if the user is an administrator **and** may authenticate. A deactivated or
-            deleted admin returns False: the raw flag is preserved inside
-            :meth:`_get_user_auth_state` so the denial path can report accurately, but a method
-            named "is this an admin" must never answer True for an account that is being turned
-            away (issue #306 review).
-        """
-        is_admin, is_active, _ = self._get_user_auth_state(username)
-        return is_admin and is_active
-
-    def _get_user_auth_state(self, username: str) -> Tuple[bool, bool, str]:
-        """``(is_admin, is_active, denial_reason)``; see :meth:`_get_user_auth_facts`.
-
-        Never raises (fail closed): where the facts lookup reports the store unavailable, this returns
-        the deny tuple ``(False, False, DENIAL_LOOKUP_ERROR)``.
-        """
-        try:
-            is_admin, is_active, denial_reason, _ = self._get_user_auth_facts(username)
-        except AuthUnavailable:
-            # Never raises: a store that cannot be read is an account that may not authenticate here.
-            return False, False, DENIAL_LOOKUP_ERROR
-        return is_admin, is_active, denial_reason
-
     def _get_user_auth_facts(self, username: str) -> Tuple[bool, bool, str, Tuple[bool, Optional[str]]]:
         """Read the facts the auth path needs about a user, in one lookup.
 
@@ -2238,7 +2218,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         Raises:
             AuthUnavailable: The database is unreachable or its pool timed out. That is no verdict on
                 the account, so it is not a ``lookup_error`` denial; the request path answers a
-                retryable 503. :meth:`_get_user_auth_state` and :meth:`_get_user_admin_status` catch it.
+                retryable 503. The caller answers the 503.
         """
         try:
             user = store.get_user_profile(username)

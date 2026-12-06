@@ -791,6 +791,8 @@ async def _logout_context(request: Request, session_id: Optional[str]) -> tuple[
     Tokens recorded for a provider other than the one the row names are dropped: a credential is
     only ever offered back to the issuer that minted it. Best effort — logout never fails over
     this; anything unreadable yields ``("default", None)``, which is the pre-#367 behaviour.
+    The exception is a pool or store that is unavailable: that is no answer, so it raises a retryable 503
+    and the session is kept.
 
     Parameters:
         request: The logout request (its ``state`` may already hold the resolved session).
@@ -809,7 +811,12 @@ async def _logout_context(request: Request, session_id: Optional[str]) -> tuple[
             return DEFAULT_PROVIDER_ID, None
         tokens = get_token_vault().decrypt(getattr(resolved, "encrypted_tokens", None))
     except Exception as exc:
-        logger.debug("Could not read the session's provider and tokens for logout: %s", type(exc).__name__)
+        from mlflow_oidc_auth.utils.request_helpers_fastapi import raise_503_if_not_judged
+
+        # Not judged: answer a retryable 503 and keep the session, so the user can retry and the IdP
+        # revocation is not silently skipped (the session is revoked only after this read).
+        raise_503_if_not_judged(exc)
+        logger.warning("Could not read the session's provider and tokens for logout: %s", type(exc).__name__)
         return DEFAULT_PROVIDER_ID, None
     row_provider = getattr(resolved, "provider_id", None)
     token_provider = tokens.provider_id if tokens is not None else None

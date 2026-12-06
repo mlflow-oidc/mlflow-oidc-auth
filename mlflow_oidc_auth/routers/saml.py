@@ -382,7 +382,8 @@ async def saml_logout_context(request: Request, session_id: Optional[str]) -> Op
     """The SAML provider and tokens behind ``session_id``, when a SAML login opened it.
 
     Read by ``/logout`` *before* it revokes the session — a revoked row no longer resolves.
-    Best effort: logout never fails over this.
+    Best effort: logout never fails over this, except that a pool or store that is unavailable raises a
+    retryable 503 (``HTTPException``) and the session is kept.
     """
     if not session_id:
         return None
@@ -402,7 +403,11 @@ async def saml_logout_context(request: Request, session_id: Optional[str]) -> Op
             tokens = None
         return provider, tokens
     except Exception as exc:
-        logger.debug("Could not read the session's SAML context for logout: %s", type(exc).__name__)
+        from mlflow_oidc_auth.utils.request_helpers_fastapi import raise_503_if_not_judged
+
+        # Not judged: a retryable 503 that keeps the session, so single logout is not silently skipped.
+        raise_503_if_not_judged(exc)
+        logger.warning("Could not read the session's SAML context for logout: %s", type(exc).__name__)
         return None
 
 

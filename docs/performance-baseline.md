@@ -145,10 +145,13 @@ One residual remains: under verifier load, a prefix-less password for a username
 secret waits on the verifier queue (it is hashed there), while one for a username without it does
 not, so latency can reveal that a legacy secret exists. Migrating to tokens removes it.
 
-A basic-auth request adds no statement for waiting: the verification re-reads nothing. A token revoked
-while a request waited for verification can therefore authenticate that one request; the wait is bounded by
-the verifier's 30-second deadline. When `last_used_at` is stale the write that records the use matches the
-token's id and hash, so a token revoked or replaced before that write is refused.
+A basic-auth request that waited more than 1 second between its lookup and its verification issues
+one extra read-only `SELECT ... WHERE id = :id AND token_hash = :hash` (the revocation re-check, no UPDATE),
+and is refused if no row is found. This is a deliberate, maintainer-approved exception to the statement budget:
+a 4th statement only on basic-auth requests that queued for more than a second. The budget above is measured
+on unqueued requests, which the perf gate covers; they issue no such statement. When `last_used_at` is stale
+the write that records the use matches the token's id and hash instead, so a token revoked or replaced before
+that write is refused.
 
 The verification queue is unbounded by default. `BASIC_AUTH_MAX_QUEUED` (default `0`) is an opt-in bound; past it a request gets the retryable 503,
 never a 401. There is no per-client limit. The cost of a flood: junk credentials cost one cheap query plus
@@ -178,7 +181,7 @@ Identical in all 72 cells (2 databases x {1, 50, 500} users x {0, 20, 200} group
 | Scenario | Statements per request | Where they go |
 |---|---:|---|
 | `unprotected` | **0** | `_is_unprotected_route` returns before any store access |
-| `session` | **2** | `_get_user_admin_status` -> `get_profile`: one `load_only` select on `users`, one `selectinload` on `groups` |
+| `session` | **2** | `_get_user_auth_facts` -> `get_profile`: one `load_only` select on `users`, one `selectinload` on `groups` |
 | `bearer` | **2** | same; token validation itself touches no database |
 | `basic` | **3** | one select in `UserTokenRepository.authenticate` to load the matching token row (by prefix, or by being the user's one prefix-less carried-over token), then the 2 above |
 

@@ -626,39 +626,6 @@ class TestAuthMiddleware:
         assert username is None
         assert error == "No session authentication"
 
-    def test_get_user_admin_status_admin_user(self, auth_middleware, mock_store):
-        """Test admin status check for admin user."""
-        with patch("mlflow_oidc_auth.middleware.auth_middleware.store", mock_store):
-            is_admin = auth_middleware._get_user_admin_status("admin@example.com")
-
-            assert is_admin is True
-            mock_store.get_user.assert_called_once_with("admin@example.com")
-
-    def test_get_user_admin_status_regular_user(self, auth_middleware, mock_store):
-        """Test admin status check for regular user."""
-        with patch("mlflow_oidc_auth.middleware.auth_middleware.store", mock_store):
-            is_admin = auth_middleware._get_user_admin_status("user@example.com")
-
-            assert is_admin is False
-            mock_store.get_user.assert_called_once_with("user@example.com")
-
-    def test_get_user_admin_status_nonexistent_user(self, auth_middleware, mock_store):
-        """Test admin status check for nonexistent user."""
-        with patch("mlflow_oidc_auth.middleware.auth_middleware.store", mock_store):
-            is_admin = auth_middleware._get_user_admin_status("nonexistent@example.com")
-
-            assert is_admin is False
-            mock_store.get_user.assert_called_once_with("nonexistent@example.com")
-
-    def test_get_user_admin_status_store_exception(self, auth_middleware, mock_store):
-        """Test admin status check when store raises exception."""
-        mock_store.get_user.side_effect = Exception("Database error")
-
-        with patch("mlflow_oidc_auth.middleware.auth_middleware.store", mock_store):
-            is_admin = auth_middleware._get_user_admin_status("user@example.com")
-
-            assert is_admin is False
-
     @pytest.mark.asyncio
     async def test_handle_auth_redirect_automatic_login(self, auth_middleware, create_mock_request, mock_config):
         """Test authentication redirect with automatic login enabled.

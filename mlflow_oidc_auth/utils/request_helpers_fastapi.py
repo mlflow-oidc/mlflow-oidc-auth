@@ -182,8 +182,18 @@ async def get_is_admin(request: Request) -> bool:
     """
 
     username = await get_username(request=request)
-    getter = getattr(store, "get_user_profile", None) or getattr(store, "get_user")
-    user = getter(username)
+    from mlflow_oidc_auth.middleware.auth_middleware import _AUTH_DB_POOL, PROVISION_WAIT_SECONDS
+
+    def lookup(name: str):
+        # Resolved in the worker: on a lazy store, reading the attribute on the loop would initialise the store there.
+        getter = getattr(store, "get_user_profile", None) or getattr(store, "get_user")
+        return getter(name)
+
+    try:
+        user = await _AUTH_DB_POOL.run(lookup, username, timeout=PROVISION_WAIT_SECONDS)
+    except Exception as e:
+        raise_503_if_not_judged(e)  # not judged: a retryable 503, never a verdict on the account
+        raise
     return bool(getattr(user, "is_admin", False))
 
 

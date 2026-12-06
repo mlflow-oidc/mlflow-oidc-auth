@@ -6,7 +6,7 @@ import base64
 from mlflow_oidc_auth import basic_auth_pool
 import logging
 import threading
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -1433,13 +1433,6 @@ class TestAuthUnavailableLogCarriesTheReason:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                 await client.get("/api/2.0/mlflow/experiments/search", headers={"Authorization": "Bearer tok"})
         assert "the user store is unavailable" in caplog.text and "queue full" not in caplog.text
-
-
-class TestAuthStateNeverRaises:
-    def test_state_and_admin_status_fail_closed_when_the_store_is_unavailable(self, middleware):
-        with patch.object(AuthMiddleware, "_get_user_auth_facts", side_effect=auth_module.AuthUnavailable("down")):
-            assert middleware._get_user_auth_state("a@example.com") == (False, False, mw.DENIAL_LOOKUP_ERROR)
-            assert middleware._get_user_admin_status("a@example.com") is False
 
 
 class TestJunkNeverTakesTheVerificationThread:
@@ -3621,3 +3614,108 @@ class TestARefreshWaitersTimeoutIsLogged:
                     auth_module._validate_token("tok")
         errors = [r for r in caplog.records if r.levelno >= logging.ERROR and "provider p1" in r.getMessage() and "Failed to fetch JWKS" in r.getMessage()]
         assert len(errors) == 1
+
+
+class TestAdminLookupLogoutAndOutageMarkers:
+    @pytest.mark.asyncio
+    async def test_get_is_admin_runs_in_the_pool_and_keeps_a_503(self):
+        from fastapi import HTTPException
+
+        from mlflow_oidc_auth.utils import request_helpers_fastapi as helpers
+
+        seen = {}
+
+        def run(fn, *args, timeout=None):
+            seen["thread_arg"] = args
+            return fn(*args)
+
+        fake_store = MagicMock()
+        fake_store.get_user_profile.return_value = MagicMock(is_admin=True)
+        with (
+            patch.object(helpers, "get_username", AsyncMock(return_value="a@x")),
+            patch.object(helpers, "store", fake_store),
+            patch.object(mw._AUTH_DB_POOL, "run", run),
+        ):
+            assert await helpers.get_is_admin(MagicMock()) is True
+        assert seen["thread_arg"] == ("a@x",)
+
+        for failure in (auth_module.AuthUnavailable("full"), RuntimeError("connection refused")):
+            with (
+                patch.object(helpers, "get_username", AsyncMock(return_value="a@x")),
+                patch.object(mw._AUTH_DB_POOL, "run", side_effect=failure),
+            ):
+                if isinstance(failure, RuntimeError):
+                    with pytest.raises(RuntimeError):
+                        await helpers.get_is_admin(MagicMock())
+                else:
+                    with pytest.raises(HTTPException) as caught:
+                        await helpers.get_is_admin(MagicMock())
+                    assert caught.value.status_code == 503
+
+    def test_a_psycopg2_style_outage_is_a_503_without_the_unrecognised_error(self, caplog):
+        from sqlalchemy import exc as sa_exc
+
+        mw._refusal_log.clear() if hasattr(mw, "_refusal_log") else None
+        for text in (
+            'connection to server at "db" (10.0.0.1), port 5432 failed: Connection refused',
+            "could not connect to server: No route to host",
+            "server closed the connection unexpectedly",
+            "connection reset by peer",
+            "timeout expired",
+        ):
+            error = sa_exc.OperationalError("SELECT 1", {}, Exception(text))
+            with caplog.at_level(logging.ERROR):
+                assert mw._is_store_unavailable(error) is True
+        assert "Unrecognised database operational error" not in caplog.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", [auth_module.AuthUnavailable("full"), "outage"])
+    async def test_logout_is_a_503_and_keeps_the_session_when_the_pool_cannot_answer(self, failure):
+        from fastapi import HTTPException
+        from sqlalchemy import exc as sa_exc
+
+        from mlflow_oidc_auth.routers import auth as auth_router
+
+        if failure == "outage":
+            failure = sa_exc.OperationalError("SELECT", {}, Exception("connection refused"))
+        session = {"session_id": "sid"}
+        request = MagicMock()
+        request.session = session
+        request.state = MagicMock(resolved_session=None, username="u")
+        fake_store = MagicMock()
+        with (
+            patch.object(auth_router, "resolve_session_row", side_effect=failure),
+            patch.object(auth_router, "store", fake_store),
+        ):
+            with pytest.raises(HTTPException) as caught:
+                await auth_router.logout(request)
+        assert caught.value.status_code == 503
+        assert session == {"session_id": "sid"}
+        fake_store.revoke_auth_session.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_other_unreadable_context_errors_keep_the_best_effort_default_and_warn(self, caplog):
+        from mlflow_oidc_auth.routers import auth as auth_router
+        from mlflow_oidc_auth.routers import saml as saml_router
+
+        request = MagicMock()
+        request.state = MagicMock(resolved_session=None)
+        with patch.object(auth_router, "resolve_session_row", side_effect=ValueError("bug")), caplog.at_level(logging.WARNING):
+            provider, tokens = await auth_router._logout_context(request, "sid")
+            assert (provider, tokens) == (auth_router.DEFAULT_PROVIDER_ID, None)
+            assert await saml_router.saml_logout_context(request, "sid") is None
+        assert caplog.text.count("Could not read the session's") == 2
+
+    @pytest.mark.asyncio
+    async def test_saml_logout_context_raises_a_503_when_not_judged(self):
+        from fastapi import HTTPException
+
+        from mlflow_oidc_auth.routers import auth as auth_router
+        from mlflow_oidc_auth.routers import saml as saml_router
+
+        request = MagicMock()
+        request.state = MagicMock(resolved_session=None)
+        with patch.object(auth_router, "resolve_session_row", side_effect=auth_module.AuthUnavailable("full")):
+            with pytest.raises(HTTPException) as caught:
+                await saml_router.saml_logout_context(request, "sid")
+        assert caught.value.status_code == 503

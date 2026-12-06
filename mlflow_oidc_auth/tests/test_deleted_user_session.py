@@ -277,32 +277,6 @@ class TestDenialAuditIsThrottled:
         assert auth_middleware_module._denial_audit_seen.maxsize <= 4096
 
 
-class TestAdminStatusShim:
-    def test_an_inactive_admin_is_not_reported_as_admin(self, store):
-        """A method named "is this an admin" must not answer True for an account being turned
-        away — these are exactly the deprovisioned admins #311 exists to shut out."""
-        from sqlalchemy import text
-
-        middleware = AuthMiddleware.__new__(AuthMiddleware)
-        store.create_user("adm@example.com", "Adm", is_admin=True)
-        store.create_user("keeper@example.com", "Keeper", is_admin=True)
-        assert middleware._get_user_admin_status("adm@example.com") is True
-
-        with store.engine.begin() as conn:
-            conn.execute(text("UPDATE users SET active = 0 WHERE username = 'adm@example.com'"))
-
-        assert middleware._get_user_admin_status("adm@example.com") is False
-
-    def test_a_deleted_admin_is_not_reported_as_admin(self, store):
-        middleware = AuthMiddleware.__new__(AuthMiddleware)
-        store.create_user("adm@example.com", "Adm", is_admin=True)
-        store.create_user("keeper@example.com", "Keeper", is_admin=True)
-
-        store.delete_user("adm@example.com")
-
-        assert middleware._get_user_admin_status("adm@example.com") is False
-
-
 class TestDenialIsReportedAsDeletion:
     """A deleted user is not an inactive one, and an operator reading the log should not have to
     guess which happened."""

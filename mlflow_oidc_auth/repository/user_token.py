@@ -23,7 +23,7 @@ import threading
 import weakref
 import time
 from enum import Enum
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable, List, Optional, Tuple, Union
 
@@ -83,6 +83,9 @@ MAX_TOKEN_LIFETIME = timedelta(days=366)
 #: turn every basic-authenticated read into a write; to the minute is all an operator needs to
 #: tell a live token from a forgotten one.
 LAST_USED_RESOLUTION_SECONDS = 60
+# A verification that ends this long after its lookup (a queue wait, a slow hash) re-reads the row even when its
+# ``last_used_at`` is fresh (a read, never a write): a maintainer-approved exception to the statement budget.
+STALE_LOOKUP_SECONDS = 1.0
 
 MAX_NAME_LENGTH = 255
 
@@ -433,6 +436,7 @@ class TokenCandidate:
     token_hash: str
     expires_at: datetime
     last_used_at: Optional[datetime]
+    looked_up_at: float = field(default_factory=time.monotonic)  # ``time.monotonic()`` when the row was read
 
 
 class TokenCheck(str, Enum):
@@ -818,9 +822,10 @@ class UserTokenRepository:
         """Stage two: verify ``plaintext`` against the candidate's hash (outside any session), then record the use.
 
         When ``last_used_at`` is stale the write is matched on the id and the hash, so a token revoked or replaced since
-        the lookup is refused. When it is fresh nothing is read or written (the statement budget is a hard limit), so a
-        token revoked while this request waited for verification can authenticate that one request; the wait is bounded by
-        the verifier's 30-second deadline.
+        the lookup is refused. When it is fresh and more than ``STALE_LOOKUP_SECONDS`` passed since the lookup (a queue wait),
+        one read-only ``SELECT`` on the id and the hash runs instead, and the token is refused if no row is found. This is a
+        deliberate, maintainer-approved exception to the statement budget: a 4th statement only on basic-auth requests that
+        queued for more than a second, which the unqueued perf gate does not measure. Otherwise nothing is read or written.
 
         Parameters:
             candidate: What :meth:`lookup` found.
@@ -844,5 +849,14 @@ class UserTokenRepository:
                     .update({SqlUserToken.last_used_at: now}, synchronize_session=False)
                 )
             if not updated:
+                return TokenCheck.UNKNOWN
+        elif time.monotonic() - candidate.looked_up_at > STALE_LOOKUP_SECONDS:
+            # A long wait since the lookup: the use is not due to be written, but the row is read again, so a token
+            # revoked in the meantime is refused. A read only; writes stay at most once per LAST_USED_RESOLUTION_SECONDS.
+            with self._Session(read_only=True) as session:
+                still_there = (
+                    session.query(SqlUserToken.id).filter(SqlUserToken.id == candidate.token_id, SqlUserToken.token_hash == candidate.token_hash).first()
+                )
+            if still_there is None:
                 return TokenCheck.UNKNOWN
         return TokenCheck.OK
