@@ -58,8 +58,9 @@ def _gated(ctx: GrantContext, result: PermissionResult, in_served_workspace: Opt
     read the served workspace (``GrantContext.served_scope_denied``) or, for an experiment whose
     entity names no workspace, when MLflow does not find it there. Otherwise the caller gets the
     lower of the global default and their permission on that workspace: never wider than before.
-    A list resolves many resources the caller did not name, so its fallbacks do not count toward the
-    default-permission fallback counters and warnings (single checks do).
+    A list of a header-less request resolves many resources the caller did not name, so its
+    fallbacks do not count toward the default-permission fallback counters and warnings (single
+    checks do). With workspaces off, or a request naming a workspace, lists count as before.
     """
     if result.kind != "fallback" or not ctx.names_no_workspace:
         return result
@@ -111,7 +112,7 @@ def resolve_experiment_permission_from_context(
     Returns:
         PermissionResult with the resolved permission.
     """
-    result = resolve(ctx, EXPERIMENT, experiment_id, name=experiment_name, resource_workspace=experiment_workspace, record_fallback=False)
+    result = resolve(ctx, EXPERIMENT, experiment_id, name=experiment_name, resource_workspace=experiment_workspace, record_fallback=not ctx.names_no_workspace)
     if experiment_workspace is not None:
         return _gated(ctx, result)
     # No entity to say where the experiment lives: ask MLflow, as the workspace fallback always did.
@@ -130,7 +131,7 @@ def resolve_model_permission_from_context(ctx: GrantContext, model_name: str) ->
     Returns:
         PermissionResult with the resolved permission.
     """
-    return _gated(ctx, resolve(ctx, REGISTERED_MODEL, model_name, record_fallback=False))
+    return _gated(ctx, resolve(ctx, REGISTERED_MODEL, model_name, record_fallback=not ctx.names_no_workspace))
 
 
 def resolve_prompt_permission_from_context(ctx: GrantContext, prompt_name: str) -> PermissionResult:
@@ -145,7 +146,7 @@ def resolve_prompt_permission_from_context(ctx: GrantContext, prompt_name: str) 
     Returns:
         PermissionResult with the resolved permission.
     """
-    return _gated(ctx, resolve(ctx, PROMPT, prompt_name, record_fallback=False))
+    return _gated(ctx, resolve(ctx, PROMPT, prompt_name, record_fallback=not ctx.names_no_workspace))
 
 
 def batch_resolve_experiment_permissions(username: str, experiments: List) -> Dict[str, PermissionResult]:
@@ -266,7 +267,7 @@ def _filter_manageable_by_name(username: str, resource_type: str, items: List, n
         if not name:
             continue
         try:
-            if _gated(ctx, resolve(ctx, resource_type, name, record_fallback=False)).permission.can_manage:
+            if _gated(ctx, resolve(ctx, resource_type, name, record_fallback=not ctx.names_no_workspace)).permission.can_manage:
                 manageable.append(item)
         except Exception:
             # Treat errors (missing resource etc.) as not manageable. The name is not logged: for

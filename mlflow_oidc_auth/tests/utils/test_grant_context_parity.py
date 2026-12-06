@@ -1082,3 +1082,36 @@ def test_header_less_list_asks_mlflow_where_an_entity_without_a_workspace_lives(
     ):
         assert bool(filter_manageable_experiments("alice", [entity])) is found
     lookup.assert_called_once_with("3")
+
+
+def test_with_workspaces_off_a_list_counts_default_permission_fallbacks_as_before(world, monkeypatch):
+    """Only a header-less list with workspaces on is exempt from the fallback counters."""
+    from mlflow_oidc_auth.utils import permissions
+    from mlflow_oidc_auth.utils.batch_permissions import filter_manageable_models
+
+    store, _ = world
+    store.create_user("alice", "Alice")
+    counts = {}
+    monkeypatch.setattr(permissions, "_FALLBACK_COUNTS", counts)
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", False),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", "MANAGE"),
+        as_request("alice", None),
+    ):
+        assert filter_manageable_models("alice", [SimpleNamespace(name="alpha-1")])
+    assert counts == {"registered_model": 1}
+
+
+def test_the_served_workspace_is_the_grant_workspace_even_when_the_environment_pads_it(world, monkeypatch):
+    """A header-less request reads grants and gates lists in one normalized workspace name."""
+    store, _ = world
+    store.create_user("alice", "Alice")
+    store.create_workspace_permission("ws-x", "alice", "READ")
+    monkeypatch.setenv("MLFLOW_WORKSPACE", " ws-x ")
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        as_request("alice", None),
+    ):
+        ctx = load_grant_context("alice", bulk=True)
+        assert ctx.served_workspace() == ctx.grant_workspace == "ws-x"
+        assert not ctx.served_scope_denied()

@@ -603,6 +603,7 @@ class GrantContext:
         self._workspace_permissions: Dict[str, Optional[Permission]] = {}
         self._experiment_names: Dict[str, str] = {}
         self._experiment_hints: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
+        self._served_workspace: str | None = None
         self._decisions: Dict[Tuple[str, str, Optional[str], Optional[str]], PermissionResult] = {}
         self._generation: Any = _UNREAD
         self.oldest_read: Optional[float] = None
@@ -682,18 +683,24 @@ class GrantContext:
         """Whether the user holds at least ``READ`` on ``workspace`` (the one workspace-access test)."""
         return grants_read(self.workspace_permission(workspace))
 
-    def served_workspace_permission(self) -> Optional[Permission]:
-        """The user's permission on the workspace MLflow's own search of a header-less request runs in.
+    def served_workspace(self) -> str:
+        """The workspace MLflow's own search of a header-less request runs in, derived once per context.
 
-        That is ``resolve_entity_workspace_name(None)``, the call ``hooks.after_request`` uses for
-        every search scope. For a request naming no workspace it is the same workspace as
-        ``grant_workspace`` (``current_grant_workspace()``: MLflow's request workspace, which falls
-        back to ``MLFLOW_WORKSPACE`` and then ``default``); only whitespace in a configured name is
-        normalized differently, which MLflow's search does too.
+        ``resolve_entity_workspace_name(None)``, the call ``hooks.after_request`` uses for every search
+        scope. For a request naming no workspace it equals ``grant_workspace``
+        (``current_grant_workspace()``): both read MLflow's request workspace, which MLflow
+        normalizes, falling back to ``MLFLOW_WORKSPACE`` and then ``default`` (pinned by a parity test
+        with a padded ``MLFLOW_WORKSPACE``).
         """
-        from mlflow.utils.workspace_utils import resolve_entity_workspace_name
+        if self._served_workspace is None:
+            from mlflow.utils.workspace_utils import resolve_entity_workspace_name
 
-        return self.workspace_permission(resolve_entity_workspace_name(None))
+            self._served_workspace = resolve_entity_workspace_name(None)
+        return self._served_workspace
+
+    def served_workspace_permission(self) -> Optional[Permission]:
+        """The user's permission on :meth:`served_workspace`."""
+        return self.workspace_permission(self.served_workspace())
 
     @property
     def names_no_workspace(self) -> bool:

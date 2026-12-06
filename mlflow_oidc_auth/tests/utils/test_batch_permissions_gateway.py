@@ -36,7 +36,7 @@ def _decide_through_the_check(monkeypatch):
     """
     from mlflow_oidc_auth.utils import permissions
 
-    monkeypatch.setattr(batch_permissions, "load_grant_context", lambda username, *args, **kwargs: SimpleNamespace(username=username))
+    monkeypatch.setattr(batch_permissions, "load_grant_context", lambda username, *args, **kwargs: SimpleNamespace(username=username, names_no_workspace=False))
 
     def decide(ctx, resource_type, name, **kwargs):
         allowed = getattr(permissions, _CHECKS[resource_type])(name, ctx.username)
