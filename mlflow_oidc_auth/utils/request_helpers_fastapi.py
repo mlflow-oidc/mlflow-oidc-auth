@@ -64,6 +64,17 @@ async def get_username_from_session(request: Request) -> Optional[str]:
         else:
             logger.debug("No usable session found")
     except Exception as e:
+        from mlflow_oidc_auth.auth import AuthUnavailable
+        from mlflow_oidc_auth.middleware.auth_middleware import _is_store_unavailable
+        from mlflow_oidc_auth.responses.client_error import AUTH_UNAVAILABLE_MESSAGE, AUTH_UNAVAILABLE_RETRY_AFTER_SECONDS
+
+        if isinstance(e, AuthUnavailable) or _is_store_unavailable(e):
+            # Not judged: a saturated pool or an unreachable store is a retryable 503, never "no session".
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=AUTH_UNAVAILABLE_MESSAGE,
+                headers={"Retry-After": str(AUTH_UNAVAILABLE_RETRY_AFTER_SECONDS)},
+            ) from None
         logger.debug(f"Error accessing session: {e}")
 
     logger.debug("No username found in request state or session")
@@ -136,6 +147,8 @@ async def get_username(request: Request) -> str:
     try:
         return await get_authenticated_username(request=request)
     except HTTPException as e:
+        if e.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+            raise  # not judged: stays a retryable 503
         # Convert FastAPI exception to MLflow exception for backward compatibility
         if "Authentication" in e.detail or "credentials" in e.detail:
             raise MlflowException(e.detail, UNAUTHENTICATED)
@@ -175,7 +188,9 @@ async def is_authenticated(request: Request) -> bool:
     try:
         username = await get_authenticated_username(request=request)
         return bool(username)
-    except HTTPException:
+    except HTTPException as e:
+        if e.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+            raise  # not judged: a retryable 503, not "unauthenticated"
         return False
 
 

@@ -78,24 +78,10 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 # auth facts) run here, off the event loop, in a copy of the request's context. They never write the
 # ContextVars the request needs (``_WORKLOAD_BEARER``, ``_BEARER_IDENTITY``): those are set on the
 # loop from what the lookups return. They add no statement to the per-request budget.
-_AUTH_POOL_RESERVED_FOR_OTHER_THREADS = 5  # the provisioning, basic-auth lookup and verification threads
-_AUTH_POOL_RESERVED_FOR_THE_REST = 5  # connections left for everything else in the process
-_AUTH_POOL_COMFORTABLE_CAPACITY = 13  # below this the lookup pool falls under 3 threads; the default 15 does not warn
-
-
-def _db_pool_capacity() -> int:
-    """The SQLAlchemy pool's capacity, ``size + max_overflow``, with its own defaults of 5 and 10 where a setting is 0.
-
-    Returns:
-        The number of connections the process can hold at once.
-    """
-    size = int(getattr(config, "DB_POOL_SIZE", 0) or 0) or 5
-    overflow = int(getattr(config, "DB_POOL_MAX_OVERFLOW", 0) or 0) or 10
-    return size + overflow
 
 
 def _database_is_sqlite() -> bool:
-    """Whether the plugin's database is SQLite, whose connections are cheap and whose pool settings are ignored.
+    """Whether the plugin's database is SQLite, whose engine ignores the pool settings.
 
     Returns:
         True when ``OIDC_USERS_DB_URI`` names a SQLite database.
@@ -103,7 +89,39 @@ def _database_is_sqlite() -> bool:
     return str(getattr(config, "OIDC_USERS_DB_URI", "") or "").startswith("sqlite")
 
 
-_SQLITE_AUTH_DB_WORKERS = 8  # SQLite opens connections on demand and ignores the pool size settings
+_SQLITE_FILE_POOL_CAPACITY = 5 + 10  # SQLAlchemy's default QueuePool, which a SQLite file engine gets whatever the settings say
+_SQLITE_MEMORY_WORKERS = 8  # an in-memory SQLite engine keeps one connection per thread (SingletonThreadPool): nothing to run out of
+
+
+def _is_sqlite_memory() -> bool:
+    """Whether the SQLite database is in memory (a ``SingletonThreadPool`` engine).
+
+    Returns:
+        True for ``sqlite://`` and ``sqlite:///:memory:``.
+    """
+    uri = str(getattr(config, "OIDC_USERS_DB_URI", "") or "")
+    return uri in ("sqlite://", "sqlite:///:memory:") or uri.startswith("sqlite:///:memory:")
+
+
+def _db_pool_capacity() -> int:
+    """The SQLAlchemy pool's capacity, ``size + max_overflow``, with its own defaults of 5 and 10 where a setting is 0.
+
+    A SQLite file engine ignores both settings and always gets those defaults (15).
+
+    Returns:
+        The number of connections the process can hold at once.
+    """
+    if _database_is_sqlite():
+        return _SQLITE_FILE_POOL_CAPACITY
+    size = int(getattr(config, "DB_POOL_SIZE", 0) or 0) or 5
+    overflow = int(getattr(config, "DB_POOL_MAX_OVERFLOW", 0) or 0) or 10
+    return size + overflow
+
+
+_AUTH_POOL_RESERVED_FOR_OTHER_THREADS = 5  # the provisioning, basic-auth lookup and verification threads
+_AUTH_POOL_RESERVED_FOR_THE_REST = 5  # connections left for everything else in the process
+_AUTH_POOL_COMFORTABLE_CAPACITY = 13  # below this the lookup pool falls under 3 threads; the default 15 does not warn
+_SQLITE_MIN_WORKERS_BEFORE_WARNING = 3
 
 
 def _auth_db_workers() -> int:
@@ -112,13 +130,14 @@ def _auth_db_workers() -> int:
     Each worker holds a connection while it queries. The 2 provisioning threads, the 2 basic-auth lookup threads and
     the verification thread need theirs (5), and 5 more stay free for the rest of the process, so the workers get the
     pool's capacity (``size + max_overflow``) less those 10, and at least 1. A thread without a connection waits for
-    ``pool_timeout`` and then fails as a 503. SQLite ignores the pool settings and opens connections cheaply, so it always gets 8.
+    ``pool_timeout`` and then fails as a 503. A SQLite file engine ignores the settings and has the default pool of 15
+    (so 5 workers); an in-memory one keeps a connection per thread and gets 8.
 
     Returns:
-        The worker count, between 1 and 8 (5 with the default pool of 15); always 8 on SQLite, which ignores the pool settings.
+        The worker count, between 1 and 8 (5 with the default pool of 15).
     """
-    if _database_is_sqlite():
-        return _SQLITE_AUTH_DB_WORKERS
+    if _database_is_sqlite() and _is_sqlite_memory():
+        return _SQLITE_MEMORY_WORKERS
     return max(1, min(8, _db_pool_capacity() - _AUTH_POOL_RESERVED_FOR_OTHER_THREADS - _AUTH_POOL_RESERVED_FOR_THE_REST))
 
 
@@ -128,10 +147,13 @@ def warn_if_the_database_pool_is_small() -> None:
     Returns:
         None. The warning recommends raising ``OIDC_DB_POOL_SIZE`` or ``OIDC_DB_POOL_MAX_OVERFLOW``.
     """
-    if _database_is_sqlite():
-        return
     capacity = _db_pool_capacity()
-    if capacity < _AUTH_POOL_COMFORTABLE_CAPACITY:
+    if _database_is_sqlite():
+        # The settings do not apply: only warn if the fixed pool leaves the lookup threads short.
+        small = _auth_db_workers() < _SQLITE_MIN_WORKERS_BEFORE_WARNING
+    else:
+        small = capacity < _AUTH_POOL_COMFORTABLE_CAPACITY
+    if small:
         logger.warning(
             "The database pool (size + max overflow = %d) is small for the authentication pools (%d auth-facts workers plus %d other threads): "
             "raise OIDC_DB_POOL_SIZE or OIDC_DB_POOL_MAX_OVERFLOW so that it is at least %d, or requests may wait for a connection and fail as 503.",
@@ -692,7 +714,7 @@ _refusal_log: dict = {}
 _refusal_log_lock = threading.Lock()
 
 
-def _log_refusal(kind: str, message: str, level: int = logging.WARNING) -> None:
+def _log_refusal(kind: str, message: str, level: int = logging.WARNING, error_type: str = "") -> None:
     """Log a request refused as unavailable (not judged): WARNING once per window per kind, DEBUG after.
 
     A flood that fills a queue would otherwise write a warning per request. The first refusal of a
@@ -703,10 +725,12 @@ def _log_refusal(kind: str, message: str, level: int = logging.WARNING) -> None:
         kind: What refused (``"basic"`` or ``"bearer"``); each has its own window.
         message: The log text (no credential, no token).
         level: The level of the one loud line per window (WARNING by default).
+        error_type: The class name of what refused. The window is per ``(kind, error_type)``, so a different
+            cause (an identity provider outage after a queue saturation) is logged in its own right.
     """
     now = time.monotonic()
     with _refusal_log_lock:
-        state = _refusal_log.setdefault(kind, {"start": None, "suppressed": 0})
+        state = _refusal_log.setdefault((kind, error_type), {"start": None, "suppressed": 0})
         if state["start"] is None or now - state["start"] >= DENIAL_AUDIT_WINDOW_SECONDS:
             held_back = state["suppressed"]
             state.update(start=now, suppressed=0)
@@ -1145,29 +1169,23 @@ def _external_binding_denial(username: str, provider, subject: str, is_admin: bo
     refusal = "this service account is bound to another subject of its provider"
 
     def decide(identities):
-        """``""`` or a refusal when the identities already decide; None when this provider has no subject bound yet."""
+        """``""`` (bound to this subject) or a refusal when the identities already decide; None when the first token binds."""
+        # The identity migration's placeholder (default, username) is not a subject binding.
         subjects = [s for p, s in identities if p == provider.id and not (p == "default" and s == username)]
         if subjects:
             return "" if subject in subjects else refusal
-        if set(identities) == {("default", username)}:
-            if is_admin:
-                # An administrator account is bound when created, by an administrator: the placeholder is not that.
-                return "an external administrator service account has no subject bound"
-            # Only the identity migration's placeholder: the account is bound to the subject equal to its own
-            # name on provider ``default``, and to nothing else. Never adopted for another subject or provider.
-            return (
-                ""
-                if provider.id == "default" and subject == username
-                else "this service account has only a migrated identity; an administrator must bind its subject"
-            )
-        return None
-
-    decided = decide(list(store.user_identity_repo.list_identities_for_username(username)))
-    if decided is None:
         if is_admin:
             # An administrator account is bound when created; whoever could mint a token naming
             # it first must not get to choose its subject.
             return "an external administrator service account has no subject bound"
+        if provider.id == "default" and ("default", username) in identities:
+            # Only the migration's placeholder stands for the ``default`` provider: it binds the account to the
+            # subject equal to its own name and to nothing else (``link`` would have written nothing new).
+            return "" if subject == username else "this service account has only a migrated identity; an administrator must bind its subject"
+        return None
+
+    decided = decide(list(store.user_identity_repo.list_identities_for_username(username)))
+    if decided is None:
         # The slow path, once per account: serialized per username on the stripe provisioning uses, so
         # two first tokens with different subjects cannot both bind. The bound steady state above
         # never gets here and takes no lock.
@@ -1187,7 +1205,7 @@ def _external_binding_denial(username: str, provider, subject: str, is_admin: bo
                 if bound[0] != subject:
                     store.user_identity_repo.unlink(provider.id, subject, username)
                     return refusal
-                if (provider.id, subject) not in before:  # audited only when this call wrote the row
+                if (provider.id, subject) in after and (provider.id, subject) not in before:  # audited only when a row was written
                     emit_audit_event(
                         "auth.identity_adopted",
                         actor=username,
@@ -1401,7 +1419,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             )
         except AuthUnavailable as e:
             # The verification queue is full: the credential was not judged. Retryable, not a 401.
-            _log_refusal("basic", "Basic auth could not be judged: %s: %s" % (type(e).__name__, e))
+            _log_refusal("basic", "Basic auth could not be judged: %s: %s" % (type(e).__name__, e), error_type=type(e).__name__)
             return False, None, _UNAVAILABLE_MESSAGE
         except Exception as e:
             if not _is_store_unavailable(e):
@@ -1409,12 +1427,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 # is what it always was: the credential does not authenticate. A store fault that is
                 # not a connection problem is an operator's to fix, so it is logged at ERROR.
                 level = logging.ERROR if _is_store_fault(e) else logging.WARNING
-                logger.log(level, "Basic auth error: %s", _describe_error(e))
+                _log_refusal("basic_error", "Basic auth error: %s" % _describe_error(e), level=level, error_type=type(e).__name__)
                 _log_traceback("Basic auth error traceback", e)
                 return False, None, "Invalid basic auth format"
             # The store could not answer (database down, lock timeout...): the credential was not
             # judged, so this is not a credential failure. Retryable 503, audited as unavailable.
-            _log_refusal("basic", "Basic auth could not be verified, store error: %s" % type(e).__name__)
+            _log_refusal("basic", "Basic auth could not be verified, store error: %s" % type(e).__name__, error_type=type(e).__name__)
             try:
                 if _should_audit_denial("-", "basic_store_unavailable"):
                     emit_audit_event(
@@ -1977,7 +1995,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         except AuthUnavailable as e:
             # Not judged, as opposed to invalid: the identity provider's keys could not be had (or
             # the pool that fetches them is full). Retryable, unlike a bad token; still a refusal.
-            _log_refusal("bearer", "Bearer validation refused, keys unavailable or pool saturated: %s" % type(e).__name__)
+            _log_refusal("bearer", "Bearer validation refused, keys unavailable or pool saturated: %s" % type(e).__name__, error_type=type(e).__name__)
             return False, None, _UNAVAILABLE_MESSAGE
         except JwksFetchPermanent:
             # A misconfigured key source: logged by the fetch once per window. Not a line per request.
@@ -1986,7 +2004,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         except Exception as e:
             if _is_store_unavailable(e):
                 # A database outage while looking the account up is not an invalid token.
-                _log_refusal("bearer_store", "Bearer lookup refused, the user store is unavailable: %s" % type(e).__name__)
+                _log_refusal("bearer_store", "Bearer lookup refused, the user store is unavailable: %s" % type(e).__name__, error_type=type(e).__name__)
                 return False, None, _UNAVAILABLE_MESSAGE
             logger.warning("Bearer auth error: %s", _describe_error(e))
             _log_traceback("Bearer auth error traceback", e)
@@ -2028,11 +2046,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
                         # Off the event loop, on the pool that holds the other auth-path lookups (same statements).
                         resolved = await _AUTH_DB_POOL.run(store.resolve_auth_session, session_id, timeout=PROVISION_WAIT_SECONDS)
                     except AuthUnavailable as e:
-                        _log_refusal("session_store", "Session lookup refused, the auth pool is unavailable: %s" % type(e).__name__)
+                        _log_refusal(
+                            "session_store", "Session lookup refused, the auth pool is unavailable: %s" % type(e).__name__, error_type=type(e).__name__
+                        )
                         return False, None, _UNAVAILABLE_MESSAGE  # not judged: the session is kept
                     except Exception as e:
                         if _is_store_unavailable(e):
-                            _log_refusal("session_store", "Session lookup refused, the user store is unavailable: %s" % type(e).__name__)
+                            _log_refusal(
+                                "session_store", "Session lookup refused, the user store is unavailable: %s" % type(e).__name__, error_type=type(e).__name__
+                            )
                             return False, None, _UNAVAILABLE_MESSAGE  # the session is kept: nothing says it is invalid
                         raise
                     if resolved is None:
@@ -2355,7 +2377,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                         else:
                             refusal = _service_account_denial(username, account[0], account[1], method, bearer_identity, is_admin)  # no lookup for a person
                 except AuthUnavailable as e:
-                    _log_refusal("auth_db", "Authentication lookup refused: %s: %s" % (type(e).__name__, e))
+                    _log_refusal("auth_db", "Authentication lookup refused: %s: %s" % (type(e).__name__, e), error_type=type(e).__name__)
                     return self._unavailable(request, path)
                 if is_active:
                     if refusal:

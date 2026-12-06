@@ -451,5 +451,43 @@ class TestSessionFallbackRunsOffTheLoop:
             assert asyncio.run(get_username_from_session(request)) is None
 
 
+class TestSessionFallbackOutageIsA503(unittest.TestCase):
+    @staticmethod
+    def _request():
+        request = MagicMock(spec=Request)
+        request.state = MagicMock(username=None)
+        request.session = {"session_id": "sid"}
+        return request
+
+    def test_a_saturated_pool_is_a_503_with_retry_after(self):
+        from mlflow_oidc_auth.auth import AuthUnavailable
+        from mlflow_oidc_auth.middleware import auth_middleware
+
+        async def full(fn, *args, timeout=None):
+            raise AuthUnavailable("full")
+
+        with patch.object(auth_middleware._AUTH_DB_POOL, "run", full):
+            with self.assertRaises(HTTPException) as caught:
+                asyncio.run(get_username_from_session(self._request()))
+            assert caught.exception.status_code == 503 and "Retry-After" in caught.exception.headers
+            with self.assertRaises(HTTPException) as caught:  # the legacy helpers keep it a 503
+                asyncio.run(get_username(self._request()))
+            assert caught.exception.status_code == 503
+            from mlflow_oidc_auth.utils.request_helpers_fastapi import is_authenticated
+
+            with self.assertRaises(HTTPException) as caught:  # what /oidc/ui/config.json depends on
+                asyncio.run(is_authenticated(self._request()))
+            assert caught.exception.status_code == 503
+
+    def test_an_ordinary_error_is_still_no_session(self):
+        from mlflow_oidc_auth.middleware import auth_middleware
+
+        async def broken(fn, *args, timeout=None):
+            raise RuntimeError("boom")
+
+        with patch.object(auth_middleware._AUTH_DB_POOL, "run", broken):
+            assert asyncio.run(get_username_from_session(self._request())) is None
+
+
 if __name__ == "__main__":
     unittest.main()

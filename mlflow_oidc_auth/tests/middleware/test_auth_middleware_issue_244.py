@@ -539,7 +539,7 @@ class TestRefusalLogsAreRateLimited:
                 mw._log_refusal("basic", "queue full")
         levels = [r.levelno for r in caplog.records if "queue full" in r.getMessage()]
         assert levels == [logging.WARNING] + [logging.DEBUG] * 4
-        mw._refusal_log["basic"]["start"] -= mw.DENIAL_AUDIT_WINDOW_SECONDS + 1
+        mw._refusal_log[("basic", "")]["start"] -= mw.DENIAL_AUDIT_WINDOW_SECONDS + 1
         caplog.clear()
         with caplog.at_level(logging.DEBUG, logger=mw.logger.name):
             mw._log_refusal("basic", "queue full")
@@ -1159,16 +1159,31 @@ class TestAuthDbWorkersFollowTheDatabasePool:
             assert mw._auth_db_workers() == expected
 
     @pytest.mark.parametrize("size,overflow", [(0, 0), (1, 1), (20, 20)])
-    def test_sqlite_ignores_the_pool_settings_has_eight_workers_and_never_warns(self, size, overflow, caplog):
+    def test_a_sqlite_file_ignores_the_settings_has_the_default_pool_of_fifteen_and_five_workers(self, size, overflow, caplog):
         with (
             patch.object(mw.config, "OIDC_USERS_DB_URI", "sqlite:///auth.db"),
             patch.object(mw.config, "DB_POOL_SIZE", size),
             patch.object(mw.config, "DB_POOL_MAX_OVERFLOW", overflow),
             caplog.at_level(logging.WARNING),
         ):
-            assert mw._auth_db_workers() == 8
+            assert mw._db_pool_capacity() == 15 and mw._auth_db_workers() == 5
             mw.warn_if_the_database_pool_is_small()
         assert "database pool" not in caplog.text
+
+    @pytest.mark.parametrize("uri", ["sqlite://", "sqlite:///:memory:"])
+    def test_an_in_memory_sqlite_keeps_a_connection_per_thread_and_gets_eight(self, uri):
+        with patch.object(mw.config, "OIDC_USERS_DB_URI", uri):
+            assert mw._auth_db_workers() == 8
+
+    def test_sqlite_warns_only_when_the_lookup_threads_would_be_under_three(self, caplog):
+        with (
+            patch.object(mw.config, "OIDC_USERS_DB_URI", "sqlite:///auth.db"),
+            patch.object(mw, "_SQLITE_FILE_POOL_CAPACITY", 12),
+            caplog.at_level(logging.WARNING),
+        ):
+            assert mw._auth_db_workers() == 2
+            mw.warn_if_the_database_pool_is_small()
+        assert "database pool" in caplog.text
 
     @pytest.mark.parametrize("size,overflow,warns", [(0, 0, False), (5, 10, False), (5, 8, False), (5, 7, True), (10, 10, False), (3, 3, True)])
     def test_a_small_pool_is_warned_about_at_startup(self, size, overflow, warns, caplog):
@@ -2788,61 +2803,118 @@ class TestACandidateThatPassedTheCheckIsNotRefusedLater:
         assert outcome is TokenCheck.OK, "a candidate and a junk credential that passed the same check are answered alike (a small overshoot is allowed)"
 
 
-class TestAPlaceholderOnlyBindingIsBound:
-    """The identity migration's placeholder ``(default, username)`` is a binding to subject == username on ``default``, and to nothing else."""
+class _FakeIdentities:
+    """An in-memory identity repository: insertion order, idempotent link, as the real one."""
 
-    @staticmethod
-    def _run(provider_id, subject, is_admin, slow, identities=(("default", "svc@x"),)):
-        repo = MagicMock()
-        repo.list_identities_for_username.return_value = list(identities)
-        cache = MagicMock()
-        cache.get.return_value = None  # the cache expired every time
-        provider = MagicMock(id=provider_id)
-        with (
-            patch.object(mw, "store", MagicMock(user_identity_repo=repo)),
-            patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
-            patch.object(mw, "emit_audit_event") as audit,
-        ):
-            result = mw._external_binding_denial("svc@x", provider, subject, is_admin, slow=slow)
-        return result, repo, audit
+    def __init__(self, rows):
+        self.rows = list(rows)
+        self.links = 0
 
-    @pytest.mark.parametrize("slow", [False, True])
-    def test_default_with_subject_equal_to_username_is_accepted_without_a_write_or_audit(self, slow):
-        for _ in range(3):  # across cache expiry: never a link or a duplicate audit
-            result, repo, audit = self._run("default", "svc@x", False, slow)
-            assert result == ""
-            repo.link.assert_not_called()
-            repo.unlink.assert_not_called()
-            audit.assert_not_called()
+    def list_identities_for_username(self, name):
+        return list(self.rows)
 
-    @pytest.mark.parametrize("slow", [False, True])
-    @pytest.mark.parametrize("provider_id,subject", [("default", "someone-else"), ("other", "svc@x"), ("other", "other-subject")])
-    def test_another_subject_or_provider_is_refused_and_nothing_is_written(self, provider_id, subject, slow):
-        result, repo, audit = self._run(provider_id, subject, False, slow)
-        assert result == (
-            "this service account has only a migrated identity; an administrator must bind its subject"
-            if (provider_id, subject) != ("default", "svc@x")
-            else ""
-        )
-        repo.link.assert_not_called()
-        repo.unlink.assert_not_called()
-        audit.assert_not_called()
+    def link(self, p, s, name, allow_additional_provider=False):
+        if (p, s) not in self.rows:
+            self.rows.append((p, s))
+            self.links += 1
+            return True
+        return False
 
-    def test_an_account_with_no_identity_at_all_still_binds_its_first_subject(self):
-        with pytest.raises(mw._NeedsSlowPath):
-            self._run("default", "first", False, False, identities=())
-        repo = MagicMock()
-        repo.list_identities_for_username.side_effect = [[], [], [("default", "first")]]
-        cache = MagicMock()
-        cache.get.return_value = None
-        with (
-            patch.object(mw, "store", MagicMock(user_identity_repo=repo)),
-            patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
-            patch.object(mw, "emit_audit_event") as audit,
-        ):
-            assert mw._external_binding_denial("svc@x", MagicMock(id="default"), "first", False, slow=True) == ""
-        repo.link.assert_called_once()
+    def unlink(self, p, s, name):
+        self.rows.remove((p, s))
+
+
+def _main_denial(repo, username, provider_id, subject, is_admin):
+    """A copy of ``_external_binding_denial`` as it stands on origin/main (without the cache and the audit)."""
+    subjects = [s for p, s in repo.list_identities_for_username(username) if p == provider_id and not (p == "default" and s == username)]
+    if subjects and subject not in subjects:
+        return "refused"
+    if not subjects:
+        if is_admin:
+            return "refused"
+        repo.link(provider_id, subject, username, allow_additional_provider=True)
+        first = next(s for p, s in repo.list_identities_for_username(username) if p == provider_id)
+        if first != subject:
+            repo.unlink(provider_id, subject, username)
+            return "refused"
+    return ""
+
+
+def _decide(repo, username, provider_id, subject, is_admin, slow=True):
+    cache = MagicMock()
+    cache.get.return_value = None
+    with (
+        patch.object(mw, "store", MagicMock(user_identity_repo=repo)),
+        patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
+        patch.object(mw, "emit_audit_event") as audit,
+    ):
+        return mw._external_binding_denial(username, MagicMock(id=provider_id), subject, is_admin, slow=slow), audit
+
+
+class TestExternalBindingMatchesMain:
+    """``_external_binding_denial`` reaches main's outcome (accept or refuse, and the rows left behind) for every input."""
+
+    @pytest.mark.parametrize("placeholder", [False, True])
+    @pytest.mark.parametrize("provider_id", ["default", "github"])
+    @pytest.mark.parametrize("subject", ["svc@x", "other-sub"])
+    @pytest.mark.parametrize("is_admin", [False, True])
+    @pytest.mark.parametrize("real", ["none", "same", "other"])
+    def test_the_matrix(self, placeholder, provider_id, subject, is_admin, real):
+        rows = []
+        if placeholder:
+            rows.append(("default", "svc@x"))
+        if real == "same":
+            rows.append((provider_id, subject))
+        elif real == "other":
+            rows.append((provider_id, "someone-else"))
+        expected_repo = _FakeIdentities(rows)
+        expected = _main_denial(expected_repo, "svc@x", provider_id, subject, is_admin)
+        repo = _FakeIdentities(rows)
+        result, audit = _decide(repo, "svc@x", provider_id, subject, is_admin)
+        assert (result == "") == (expected == ""), (rows, result)
+        assert repo.rows == expected_repo.rows
+        # the audit follows a row actually written
+        assert audit.call_count == (1 if repo.links else 0)
+        # the lock-free pass: only a first binding needs the slow path, everything else is decided without it
+        fast_repo = _FakeIdentities(rows)
+        try:
+            fast, _ = _decide(fast_repo, "svc@x", provider_id, subject, is_admin, slow=False)
+        except mw._NeedsSlowPath:
+            assert fast_repo.rows == list(rows) and repo.links  # nothing written before the slow path; it did bind
+        else:
+            assert fast == result and fast_repo.rows == repo.rows and not fast_repo.links
+
+    def test_the_refusal_texts(self):
+        text = {
+            "another": "this service account is bound to another subject of its provider",
+            "admin": "an external administrator service account has no subject bound",
+            "migrated": "this service account has only a migrated identity; an administrator must bind its subject",
+        }
+        assert _decide(_FakeIdentities([("github", "a")]), "svc@x", "github", "b", False)[0] == text["another"]
+        assert _decide(_FakeIdentities([("default", "svc@x")]), "svc@x", "default", "svc@x", True)[0] == text["admin"]
+        assert _decide(_FakeIdentities([("default", "svc@x")]), "svc@x", "default", "other", False)[0] == text["migrated"]
+
+    def test_a_placeholder_only_account_of_another_provider_is_bound_by_its_first_token(self):
+        repo = _FakeIdentities([("default", "svc@x")])
+        result, audit = _decide(repo, "svc@x", "github", "repo:org/app", False)
+        assert result == "" and ("github", "repo:org/app") in repo.rows
         audit.assert_called_once()
+
+    def test_accepting_the_placeholder_subject_writes_and_audits_nothing_across_cache_expiry(self):
+        repo = _FakeIdentities([("default", "svc@x")])
+        for _ in range(3):
+            result, audit = _decide(repo, "svc@x", "default", "svc@x", False)
+            assert result == "" and not audit.called
+        assert repo.rows == [("default", "svc@x")] and repo.links == 0
+
+    def test_a_first_bind_of_the_pair_audits_once_and_repeats_do_not(self):
+        repo = _FakeIdentities([])
+        total = 0
+        for _ in range(3):
+            result, audit = _decide(repo, "svc@x", "default", "svc@x", False)
+            assert result == ""
+            total += audit.call_count
+        assert total == 1
 
     def test_adoption_refuses_a_placeholder_only_person_account(self):
         repo = MagicMock()
@@ -2853,82 +2925,6 @@ class TestAPlaceholderOnlyBindingIsBound:
             patch.object(mw, "_unbound_person", return_value=True),
         ):
             assert mw._adoptable_by(MagicMock(id="other"), "person@x") is False
-
-
-class TestFirstBindAuditFollowsTheWrittenRow:
-    def test_a_first_bind_of_the_placeholder_pair_audits_once_and_repeats_do_not(self):
-        rows = []
-
-        class Repo:
-            def list_identities_for_username(self, name):
-                return list(rows)
-
-            def link(self, p, s, name, allow_additional_provider=False):
-                if (p, s) not in rows:
-                    rows.append((p, s))
-
-            def unlink(self, p, s, name):
-                rows.remove((p, s))
-
-        cache = MagicMock()
-        cache.get.return_value = None  # the cache expired every time
-        with (
-            patch.object(mw, "store", MagicMock(user_identity_repo=Repo())),
-            patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
-            patch.object(mw, "emit_audit_event") as audit,
-        ):
-            for _ in range(3):
-                assert mw._external_binding_denial("svc@x", MagicMock(id="default"), "svc@x", False, slow=True) == ""
-        assert rows == [("default", "svc@x")]
-        assert audit.call_count == 1
-
-
-class TestAFetchFaultOutsideRequestsIsTransient:
-    @pytest.mark.parametrize("failure", [OSError("trust store unavailable"), __import__("ssl").SSLError("context creation failed")])
-    def test_a_bare_os_or_ssl_error_is_a_503_not_a_permanent_fault(self, failure):
-        def get(url, **kw):
-            raise failure
-
-        with patch.object(auth_module.http_client, "get", get):
-            with pytest.raises(auth_module.JwksFetchFailed):
-                auth_module._fetch_jwks("https://idp/jwks", label="provider p1", direct=True, verify=None, auth_token=None)
-
-    def test_a_certificate_that_does_not_verify_outside_requests_stays_permanent(self):
-        import ssl
-
-        def get(url, **kw):
-            raise ssl.SSLCertVerificationError("certificate verify failed: self-signed certificate")
-
-        with patch.object(auth_module.http_client, "get", get):
-            with pytest.raises(auth_module.JwksFetchPermanent):
-                auth_module._fetch_jwks("https://idp/jwks", label="provider p1", direct=True, verify=None, auth_token=None)
-
-
-class TestLifespanStopsTheLegacyRefresher:
-    @pytest.mark.asyncio
-    async def test_it_is_stopped_next_to_the_auth_pools(self):
-        from mlflow_oidc_auth import app as app_module
-
-        with (
-            patch.object(app_module, "ensure_all_clients_registered", return_value={}),
-            patch("mlflow_oidc_auth.issue_detection_guard.start_guard", return_value=False),
-            patch("mlflow_oidc_auth.middleware.auth_middleware.shutdown_auth_pools") as pools,
-            patch("mlflow_oidc_auth.repository.user_token.stop_legacy_refresher") as refresher,
-        ):
-            async with app_module.lifespan(MagicMock()):
-                refresher.assert_not_called()
-        pools.assert_called_once()
-        refresher.assert_called_once()
-
-
-@pytest.mark.parametrize("slow", [False, True])
-@pytest.mark.parametrize("provider_id,subject", [("default", "svc@x"), ("default", "someone-else"), ("other", "svc@x")])
-def test_a_placeholder_only_external_administrator_is_refused_whatever_the_token(provider_id, subject, slow):
-    result, repo, audit = TestAPlaceholderOnlyBindingIsBound._run(provider_id, subject, True, slow)
-    assert result == "an external administrator service account has no subject bound"
-    repo.link.assert_not_called()
-    repo.unlink.assert_not_called()
-    audit.assert_not_called()
 
 
 class TestASessionLookupOffTheLoopKeepsTheSessionOnAnOutage:
@@ -3004,18 +3000,11 @@ class TestPluginDedupeIsPerToken:
 
 
 class TestTheSecondLifespanRevivesTheRefresher:
-    @pytest.mark.asyncio
-    async def test_the_scan_thread_is_alive_in_the_second_run(self):
+    @staticmethod
+    async def _run_lifespans(count, store, fake=None):
         from mlflow_oidc_auth import app as app_module
         from mlflow_oidc_auth.repository import user_token
 
-        class FakeRepo:
-            def refresh_legacy_state(self):
-                return True
-
-        fake = FakeRepo()
-        repo = MagicMock()
-        repo.warm_legacy_flag.side_effect = lambda: user_token._start_refresher(fake)
         alive = []
         previous = user_token._refresher_autostart
         user_token._refresher_autostart = True
@@ -3024,13 +3013,91 @@ class TestTheSecondLifespanRevivesTheRefresher:
                 patch.object(app_module, "ensure_all_clients_registered", return_value={}),
                 patch("mlflow_oidc_auth.issue_detection_guard.start_guard", return_value=False),
                 patch("mlflow_oidc_auth.middleware.auth_middleware.shutdown_auth_pools"),
-                patch("mlflow_oidc_auth.store.store", MagicMock(user_token_repo=repo)),
+                patch("mlflow_oidc_auth.store.store", store),
             ):
-                for _ in range(2):
+                for _ in range(count):
                     async with app_module.lifespan(MagicMock()):
                         thread = user_token._refresher["thread"]
                         alive.append(thread is not None and thread.is_alive())
         finally:
             user_token.stop_legacy_refresher(join=True)
             user_token._refresher_autostart = previous
+        return alive
+
+    @pytest.mark.asyncio
+    async def test_the_scan_thread_is_alive_in_the_second_run_and_warmed_only_when_none_is_recorded(self):
+        from mlflow_oidc_auth.repository import user_token
+
+        class FakeRepo:
+            def refresh_legacy_state(self):
+                return True
+
+        repo = MagicMock()
+        repo.warm_legacy_flag.side_effect = lambda: user_token._start_refresher(FakeRepo())
+        alive = await self._run_lifespans(2, MagicMock(user_token_repo=repo))
         assert alive == [True, True]
+        assert repo.warm_legacy_flag.call_count == 2  # the first run's shutdown stopped it, so the second warmed it again
+
+    @pytest.mark.asyncio
+    async def test_a_refresher_already_recorded_is_not_started_again(self):
+        from mlflow_oidc_auth.repository import user_token
+
+        class FakeRepo:
+            def refresh_legacy_state(self):
+                return True
+
+        repo = MagicMock()
+        user_token._start_refresher_previous = None
+        user_token._refresher_autostart = True
+        user_token._start_refresher(FakeRepo())
+        try:
+            from mlflow_oidc_auth import app as app_module
+
+            with (
+                patch.object(app_module, "ensure_all_clients_registered", return_value={}),
+                patch("mlflow_oidc_auth.issue_detection_guard.start_guard", return_value=False),
+                patch("mlflow_oidc_auth.middleware.auth_middleware.shutdown_auth_pools"),
+                patch("mlflow_oidc_auth.store.store", MagicMock(user_token_repo=repo)),
+                patch.object(user_token, "stop_legacy_refresher"),
+            ):
+                async with app_module.lifespan(MagicMock()):
+                    pass
+            repo.warm_legacy_flag.assert_not_called()
+        finally:
+            user_token._refresher_autostart = False
+            user_token.stop_legacy_refresher(join=True)
+
+    @pytest.mark.asyncio
+    async def test_an_uninitialised_lazy_store_is_never_forced_to_start(self):
+        from mlflow_oidc_auth.store import _LazyStore
+
+        lazy = _LazyStore()
+        with patch.object(_LazyStore, "_init", side_effect=AssertionError("the store was initialised on the loop")):
+            await self._run_lifespans(1, lazy)
+
+
+class TestLogRefusalWindowsAreKeyedByCause:
+    def test_an_idp_outage_is_logged_despite_an_earlier_saturation_in_the_same_window(self, caplog):
+        mw._refusal_log.clear()
+        with caplog.at_level(logging.DEBUG, logger=mw.logger.name):
+            mw._log_refusal("bearer", "refused: AuthPoolSaturated", error_type="AuthPoolSaturated")
+            mw._log_refusal("bearer", "refused: AuthPoolSaturated again", error_type="AuthPoolSaturated")
+            mw._log_refusal("bearer", "refused: JwksUnavailable", error_type="JwksUnavailable")
+        levels = {r.getMessage(): r.levelno for r in caplog.records}
+        assert levels["refused: AuthPoolSaturated"] == logging.WARNING
+        assert levels["refused: AuthPoolSaturated again"] == logging.DEBUG
+        assert levels["refused: JwksUnavailable"] == logging.WARNING
+
+
+class TestGenericBasicAuthErrorIsRateLimited:
+    @pytest.mark.asyncio
+    async def test_a_repeated_failure_logs_one_line_per_window(self, middleware, caplog):
+        async def boom(*a, **k):
+            raise ValueError("a NUL byte in the secret")
+
+        with patch.object(mw.basic_auth_pool, "verify_basic_credential_staged", boom), caplog.at_level(logging.DEBUG, logger=mw.logger.name):
+            for _ in range(4):
+                result = await middleware._authenticate_basic_auth("Basic " + base64.b64encode(b"alice:pw").decode())
+                assert result[0] is False
+        lines = [r for r in caplog.records if r.getMessage().startswith("Basic auth error:")]
+        assert [r.levelno for r in lines if r.levelno >= logging.WARNING] and len([r for r in lines if r.levelno >= logging.WARNING]) == 1

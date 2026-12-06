@@ -110,10 +110,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.warning("The database pool size could not be checked", exc_info=True)
 
     try:
-        # Idempotent: a second lifespan in one process (the first stopped the scan thread) revives the refresher.
+        # A second lifespan in one process (the first stopped the scan thread) revives the refresher. Only when none is
+        # recorded, and never by initialising the lazy store here, which would run its migrations on the event loop.
+        from mlflow_oidc_auth.repository import user_token as _user_token
         from mlflow_oidc_auth.store import store as _auth_store
 
-        _auth_store.user_token_repo.warm_legacy_flag()
+        initialised = getattr(type(_auth_store), "__name__", "") != "_LazyStore" or object.__getattribute__(_auth_store, "_instance") is not None
+        if _user_token._refresher.get("thread") is None and initialised:
+            _auth_store.user_token_repo.warm_legacy_flag()
     except Exception:
         logger.warning("The legacy-secret scan could not start", exc_info=True)
 
