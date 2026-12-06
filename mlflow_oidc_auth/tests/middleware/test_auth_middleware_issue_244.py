@@ -1569,7 +1569,7 @@ class TestProvisioningPoolIsBoundedAndRefusalsAreRemembered:
             gate.set()
             await asyncio.gather(*tasks)
 
-    def test_the_default_bound_is_64(self):
+    def test_the_default_is_unbounded(self):
         from mlflow_oidc_auth.config import AppConfig
 
         with patch.dict("os.environ", {}, clear=False):
