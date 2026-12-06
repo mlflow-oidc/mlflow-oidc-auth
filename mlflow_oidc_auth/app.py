@@ -322,6 +322,7 @@ def create_app() -> FastAPI:
     if config.EXTEND_MLFLOW_MENU or config.EXTEND_MLFLOW_REAUTH:
         from mlflow_oidc_auth import hack
 
+        hack.check_snippets()
         app.view_functions["serve"] = hack.index
 
     # Set Flask app secret key

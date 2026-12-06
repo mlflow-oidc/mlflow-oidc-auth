@@ -4,4 +4,6 @@ pushd web-react &&\
 yarn install &&\
 yarn release &&\
 popd &&\
-python -m build
+rm -rf dist build mlflow_oidc_auth.egg-info &&\
+python -m build &&\
+python scripts/ci/check_wheel_contents.py --require-ui dist/*.whl
