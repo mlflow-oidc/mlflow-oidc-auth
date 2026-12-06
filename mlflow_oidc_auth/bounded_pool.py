@@ -18,6 +18,19 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Optional
 
 from mlflow_oidc_auth.auth import AuthUnavailable
+from mlflow_oidc_auth.logger import get_logger
+
+logger = get_logger()
+
+
+def _retrieve(future: Future) -> None:
+    """Retrieve the outcome of work whose caller stopped waiting, so it is never left unretrieved (DEBUG only).
+
+    Parameters:
+        future: The finished (or cancelled) work.
+    """
+    if not future.cancelled() and future.exception() is not None:
+        logger.debug("Abandoned authentication work ended with %s", type(future.exception()).__name__)
 
 
 class AuthPoolSaturated(AuthUnavailable):
@@ -96,4 +109,9 @@ class BoundedPool:
             # Shielded: giving up on the wait must not cancel the worker's future, which still has to finish.
             return await asyncio.wait_for(asyncio.shield(waiting), timeout)
         except asyncio.TimeoutError:
+            # Work that has not started is withdrawn (it would only run for a caller that has gone); work
+            # that has keeps running to its end. Whatever it ends with is retrieved, so nothing is left unretrieved.
+            work.cancel()
+            work.add_done_callback(_retrieve)
+            waiting.add_done_callback(lambda f: f.cancelled() or f.exception())  # the asyncio side of the same outcome
             raise AuthPoolSaturated("the authentication lookup did not finish in time") from None

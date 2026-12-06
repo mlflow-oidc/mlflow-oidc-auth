@@ -98,7 +98,7 @@ the middleware established, or the session). The database lookups in the bearer 
 in a bounded pool of 8 threads (`mlflow-oidc-auth-db`), in a copy of the request's context, off
 the event loop. They never write the request's context variables (`_BEARER_IDENTITY`,
 `_WORKLOAD_BEARER`): those are set on the loop from what the lookups return. Overflow of the pool's
-queue is unbounded by default; the opt-in `AUTH_DB_MAX_QUEUED` makes its overflow the same retryable 503. First-use provisioning runs on a separate 2-thread pool. The statement budget above is unchanged:
+queue is unbounded by default; the opt-in `AUTH_DB_MAX_QUEUED` makes its overflow the same retryable 503. First-use provisioning runs on a separate 2-thread pool, bounded by `AUTH_PROVISION_MAX_QUEUED` (default 64), and an account it refuses is remembered for 30 seconds. The statement budget above is unchanged:
 the same calls, on another thread.
 
 A failed access-token credential is made to cost the same time whichever way it fails, but only while

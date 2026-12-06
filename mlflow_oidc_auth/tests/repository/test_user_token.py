@@ -940,3 +940,56 @@ class TestTwoStageCheck:
             assert user_token_module.cheap_verification_seconds() == 0.01
         finally:
             user_token_module._cheap_cost["seconds"] = None
+
+
+class TestRevokedOrReplacedBetweenLookupAndVerify:
+    def test_a_token_deleted_after_the_lookup_is_refused_when_the_use_is_recorded(self, store):
+        record, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
+        candidate = store.user_token_repo.lookup(ALICE, good)
+        store.delete_user_token(ALICE, record.id)  # revoked after the lookup, before the verify
+        assert store.user_token_repo.verify(candidate, good) is user_token_module.TokenCheck.UNKNOWN
+
+    def test_a_token_replaced_after_the_lookup_is_refused(self, store):
+        _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
+        candidate = store.user_token_repo.lookup(ALICE, good)
+        store.user_token_repo.replace(ALICE, "ci", _in(30), ALICE)  # rotation: the old row goes
+        assert store.user_token_repo.verify(candidate, good) is user_token_module.TokenCheck.UNKNOWN
+
+    def test_a_row_whose_hash_changed_in_place_is_refused_too(self, store):
+        from mlflow_oidc_auth.db.models import SqlUserToken
+
+        record, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
+        candidate = store.user_token_repo.lookup(ALICE, good)
+        with store.engine.begin() as conn:
+            conn.execute(SqlUserToken.__table__.update().where(SqlUserToken.__table__.c.id == record.id).values(token_hash="pbkdf2:sha256:1000$x$y"))
+        assert store.user_token_repo.verify(candidate, good) is user_token_module.TokenCheck.UNKNOWN
+
+    def test_a_live_token_still_verifies(self, store):
+        _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
+        assert store.user_token_repo.verify(store.user_token_repo.lookup(ALICE, good), good) is user_token_module.TokenCheck.OK
+
+
+def test_two_concurrent_first_uses_after_a_fork_start_one_scan_thread(tmp_path):
+    import os
+    import threading
+
+    from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
+
+    fresh = SqlAlchemyStore()
+    fresh.init_db(f"sqlite:///{tmp_path / 'fork.db'}")
+    user_token_module._refresher["pid"] = os.getpid() + 1
+    starts = []
+    real = user_token_module._start_refresher
+    gate = threading.Barrier(2)
+
+    def counting(repo):
+        starts.append(1)
+        return real(repo)
+
+    with patch.object(user_token_module, "_start_refresher", counting):
+        workers = [threading.Thread(target=lambda: (gate.wait(5), user_token_module._restart_refresher_if_forked())) for _ in range(2)]
+        for w in workers:
+            w.start()
+        for w in workers:
+            w.join(10)
+    assert len(starts) == 1

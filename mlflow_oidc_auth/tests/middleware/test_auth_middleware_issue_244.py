@@ -1470,3 +1470,185 @@ class TestForkHooks:
         assert hasattr(os, "register_at_fork")
         for module in (auth_module, mw, mw.basic_auth_pool):
             assert callable(module._reset_after_fork)
+
+
+class TestManagedSessionWrapperIsUnwrapped:
+    """MLflow's managed session re-raises a database error as ``MlflowException(...) from e``: classify and log through it."""
+
+    @staticmethod
+    def _real_store(tmp_path):
+        from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
+
+        s = SqlAlchemyStore()
+        s.init_db(f"sqlite:///{tmp_path / 'auth.db'}")
+        return s
+
+    @staticmethod
+    def _outage(secret):
+        from sqlalchemy.exc import OperationalError
+
+        return OperationalError(
+            f"SELECT users.id FROM users WHERE users.username = '{secret}'", {"username_1": secret}, Exception("could not connect to server")
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_real_store_outage_is_503_for_basic_auth_with_the_audit_event_and_no_username_in_our_logs(self, middleware, tmp_path, caplog):
+        from sqlalchemy.engine import Engine
+
+        secret = "ghp_PastedSecretInTheUsernameField456"
+        real = self._real_store(tmp_path)
+        with (
+            patch.object(mw, "store", real),
+            patch.object(mw, "emit_audit_event") as emit,
+            patch.object(Engine, "connect", side_effect=self._outage(secret)),
+            caplog.at_level(logging.DEBUG),
+        ):
+            result = await middleware._authenticate_basic_auth(_basic(secret, "x"))
+        assert result == (False, None, mw._UNAVAILABLE_MESSAGE)
+        assert [c.args[0] for c in emit.call_args_list] == ["auth.unavailable_basic_store"]
+        ours = "\n".join(r.getMessage() for r in caplog.records if not r.name.startswith("mlflow") and r.name != "sqlalchemy.engine")
+        assert secret not in ours and "SELECT" not in ours
+
+    @pytest.mark.asyncio
+    async def test_a_real_store_outage_on_the_bearer_path_is_503(self, tmp_path, caplog):
+        import httpx
+        from fastapi import FastAPI
+        from sqlalchemy.engine import Engine
+
+        secret = "user.secret.name@example.com"
+        real = self._real_store(tmp_path)
+        app = FastAPI()
+        app.add_middleware(AuthMiddleware)
+
+        async def fake_validate(token, validator=None):
+            return {"email": secret}
+
+        with (
+            patch.object(mw, "validate_token_async", fake_validate),
+            patch.object(AuthMiddleware, "_provider_for", return_value=None),
+            patch.object(mw, "store", real),
+            patch.object(Engine, "connect", side_effect=self._outage(secret)),
+            caplog.at_level(logging.DEBUG),
+        ):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.get("/api/2.0/mlflow/experiments/search", headers={"Authorization": "Bearer tok"})
+        assert response.status_code == 503 and response.headers["Retry-After"]
+        ours = "\n".join(r.getMessage() for r in caplog.records if not r.name.startswith("mlflow") and r.name != "sqlalchemy.engine")
+        assert "SELECT" not in ours and "username_1" not in ours
+
+    def test_the_chain_is_unwrapped_by_every_helper_and_the_wrapped_text_is_never_described(self):
+        from mlflow.exceptions import MlflowException
+        from mlflow.protos.databricks_pb2 import TEMPORARILY_UNAVAILABLE
+
+        inner = self._outage("topsecret")
+        wrapped = MlflowException(message=inner, error_code=TEMPORARILY_UNAVAILABLE)
+        wrapped.__cause__ = inner
+        assert mw._is_store_unavailable(wrapped) and mw._is_store_fault(wrapped)
+        described = mw._describe_error(wrapped)
+        assert "topsecret" not in described and described.startswith("MlflowException <- OperationalError")
+
+    def test_a_wrapped_permanent_fault_stays_permanent(self):
+        from mlflow.exceptions import MlflowException
+        from sqlalchemy.exc import OperationalError
+
+        inner = OperationalError("s", {}, Exception("FATAL: password authentication failed for user x"))
+        wrapped = MlflowException(message=inner)
+        wrapped.__cause__ = inner
+        assert not mw._is_store_unavailable(wrapped)
+
+
+class TestProvisioningPoolIsBoundedAndRefusalsAreRemembered:
+    @pytest.mark.asyncio
+    async def test_a_full_provisioning_queue_is_503(self):
+        gate = threading.Event()
+        with patch.object(mw.config, "AUTH_PROVISION_MAX_QUEUED", 2):
+            tasks = [asyncio.create_task(mw._PROVISION_POOL.run(gate.wait, 10)) for _ in range(2 + 2)]
+            await asyncio.sleep(0.2)
+            with pytest.raises(auth_module.AuthUnavailable):
+                await mw._PROVISION_POOL.run(lambda: None)
+            gate.set()
+            await asyncio.gather(*tasks)
+
+    def test_the_default_bound_is_64(self):
+        from mlflow_oidc_auth.config import AppConfig
+
+        with patch.dict("os.environ", {}, clear=False):
+            __import__("os").environ.pop("AUTH_PROVISION_MAX_QUEUED", None)
+            assert AppConfig().AUTH_PROVISION_MAX_QUEUED == 64
+        with patch.dict("os.environ", {"AUTH_PROVISION_MAX_QUEUED": "-1"}):
+            with pytest.raises(ValueError, match="AUTH_PROVISION_MAX_QUEUED"):
+                AppConfig()
+
+    @pytest.mark.asyncio
+    async def test_a_refused_account_is_not_sent_to_the_pool_again_for_the_window(self, middleware):
+        async def fake_validate(token, validator=None):
+            return {"email": "nobody@example.com", "sub": "s1"}
+
+        provider = MagicMock(id="p1", interactive=True, type="oidc")
+        calls = []
+
+        async def pool_run(fn, *args, **kwargs):
+            calls.append(fn.__name__)
+            if fn.__name__ == "_provision_and_bind" and "timeout" not in kwargs:
+                raise mw._NeedsProvisioning()
+            return False  # provisioning refused
+
+        mw._NOT_PROVISIONABLE.clear()
+        with (
+            patch.object(mw, "validate_token_async", fake_validate),
+            patch.object(AuthMiddleware, "_provider_for", return_value=provider),
+            patch.object(mw.config.AUTH_PROVIDERS, "providers", [provider]),
+            patch.object(mw.config, "OIDC_PROVISION_ON_BEARER_AUTH", True),
+            patch.object(mw._AUTH_DB_POOL, "run", pool_run),
+            patch.object(mw._PROVISION_POOL, "run", pool_run),
+        ):
+            first = await middleware._authenticate_bearer_token("Bearer tok")
+            hops_after_first = len(calls)
+            second = await middleware._authenticate_bearer_token("Bearer tok")
+        assert first[0] is False and second[0] is False
+        assert calls[hops_after_first:] == ["_provision_and_bind"], "the repeat looked the account up but never reached the provisioning pool"
+        assert calls.count("_provision_and_bind") == 3  # fast, slow (refused), fast again
+
+    @pytest.mark.asyncio
+    async def test_a_waiter_that_gives_up_cancels_work_that_has_not_started_and_nothing_is_left_unretrieved(self):
+        from mlflow_oidc_auth.bounded_pool import BoundedPool
+
+        pool = BoundedPool(workers=1, name="t")
+        gate = threading.Event()
+        ran = []
+        blocker = asyncio.create_task(pool.run(gate.wait, 10))
+        await asyncio.sleep(0.1)
+        with pytest.raises(auth_module.AuthUnavailable):
+            await pool.run(lambda: ran.append(1), timeout=0.1)  # queued behind the blocker, never started
+        gate.set()
+        await blocker
+        await asyncio.sleep(0.1)
+        assert ran == [], "work that had not started was withdrawn"
+        assert pool._pending == 0
+
+    @pytest.mark.asyncio
+    async def test_the_outcome_of_abandoned_running_work_is_retrieved(self, caplog):
+        from mlflow_oidc_auth.bounded_pool import BoundedPool
+
+        pool = BoundedPool(workers=1, name="t")
+        gate = threading.Event()
+
+        def boom():
+            gate.wait(5)
+            raise RuntimeError("late failure")
+
+        with caplog.at_level(logging.DEBUG, logger=mw.logger.name):
+            with pytest.raises(auth_module.AuthUnavailable):
+                await pool.run(boom, timeout=0.1)
+            gate.set()
+            await asyncio.sleep(0.3)
+        assert "Abandoned authentication work ended with RuntimeError" in caplog.text
+
+
+class TestOneSourceOfTruthForTheSingleProviderShortcut:
+    def test_the_helper_and_the_identity_function_agree(self):
+        with patch.object(mw.config.AUTH_PROVIDERS, "providers", [MagicMock()]):
+            assert mw._bearer_identity_is_trivial() is True
+            assert mw._bearer_identity(None, {}, "a@example.com") == ("a@example.com", False)
+        with patch.object(mw.config.AUTH_PROVIDERS, "providers", [MagicMock(), MagicMock()]):
+            assert mw._bearer_identity_is_trivial() is False

@@ -1247,9 +1247,6 @@ def _may_predate_rotation(token: str, error: BaseException, fetched_wall: Option
     if isinstance(error, UnknownKeyId) or fetched_wall is None:
         return True
     try:
-        import base64
-        import json
-
         segment = token.split(".")[1]
         claims = json.loads(base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4)))
         times = [claims[name] for name in ("iat", "nbf") if isinstance(claims.get(name), (int, float)) and not isinstance(claims.get(name), bool)]

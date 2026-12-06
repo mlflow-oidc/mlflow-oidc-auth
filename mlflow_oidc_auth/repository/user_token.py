@@ -309,6 +309,7 @@ def _restart_refresher_if_forked() -> None:
         owner = _refresher.get("owner")
         if recorded is None or recorded == os.getpid():
             return
+        _refresher["pid"] = os.getpid()  # claimed before the lock is released: one caller per process starts the scan
     repo = owner() if owner is not None else None
     if repo is not None:
         _start_refresher(repo)
@@ -766,5 +767,13 @@ class UserTokenRepository:
             return TokenCheck.EXPIRED
         if candidate.last_used_at is None or (now - candidate.last_used_at).total_seconds() >= LAST_USED_RESOLUTION_SECONDS:
             with self._Session(read_only=False) as session:
-                session.query(SqlUserToken).filter(SqlUserToken.id == candidate.token_id).update({SqlUserToken.last_used_at: now})
+                # Matched on the hash as well as the id: a token revoked or replaced since the lookup
+                # (rotation deletes the row and writes a new one) updates nothing, and is refused.
+                updated = (
+                    session.query(SqlUserToken)
+                    .filter(SqlUserToken.id == candidate.token_id, SqlUserToken.token_hash == candidate.token_hash)
+                    .update({SqlUserToken.last_used_at: now}, synchronize_session=False)
+                )
+            if not updated:
+                return TokenCheck.UNKNOWN
         return TokenCheck.OK

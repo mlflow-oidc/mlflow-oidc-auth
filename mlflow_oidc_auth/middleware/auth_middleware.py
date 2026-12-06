@@ -101,7 +101,12 @@ _AUTH_DB_POOL = BoundedPool(workers=_auth_db_workers(), name="mlflow-oidc-auth-d
 # Longest a request waits for first-use provisioning (a stripe lock held by a slow or hung group-detection
 # plugin included) before it is answered 503; the worker itself runs on and releases its lock when done.
 PROVISION_WAIT_SECONDS = 30.0
-_PROVISION_POOL = BoundedPool(workers=2, name="mlflow-oidc-auth-provision")  # unbounded: only first-use provisioning waits here
+_PROVISION_POOL = BoundedPool(workers=2, name="mlflow-oidc-auth-provision", max_queued=lambda: config.AUTH_PROVISION_MAX_QUEUED)
+# Accounts a first-use provisioning refused (nothing created, or bound to another identity), by (provider id, username), for
+# ``NOT_PROVISIONABLE_SECONDS``: repeats are refused without a pool hop or a plugin call. Fail closed: it only delays a newly
+# authorised user by up to that long. Touched on the event loop only.
+NOT_PROVISIONABLE_SECONDS = 30.0
+_NOT_PROVISIONABLE: TTLCache = TTLCache(maxsize=1024, ttl=NOT_PROVISIONABLE_SECONDS)
 
 
 # usernames whose account is being provisioned right now, each with an event set when it is done.
@@ -182,7 +187,41 @@ _TRANSIENT_MYSQL_CODES = frozenset({1040, 1053, 2002, 2003, 2006, 2013, 2055})
 _PERMANENT_MYSQL_CODES = frozenset({1044, 1045, 1049, 1130, 1142, 1146})
 
 
+_CHAIN_LIMIT = 6
+
+
+def _error_chain(error: Optional[BaseException]):
+    """``error`` and the exceptions it was raised ``from``, outermost first, at most ``_CHAIN_LIMIT`` deep.
+
+    MLflow's managed session re-raises a database error as ``MlflowException(...) from e``; the
+    classification has to look through that wrapper.
+
+    Parameters:
+        error: The exception to start from (None gives nothing).
+
+    Returns:
+        A generator of the exceptions in the chain.
+    """
+    seen = set()
+    while error is not None and id(error) not in seen and len(seen) < _CHAIN_LIMIT:
+        seen.add(id(error))
+        yield error
+        error = error.__cause__
+
+
 def _is_store_unavailable(error: BaseException) -> bool:
+    """Whether ``error``, or anything it was raised from, is the database being unreachable or too slow (see :func:`_is_unavailable_one`).
+
+    Parameters:
+        error: What the lookup raised, possibly wrapped by MLflow's managed session.
+
+    Returns:
+        True when any exception in the chain is a connection-level or timeout failure.
+    """
+    return any(_is_unavailable_one(e) for e in _error_chain(error))
+
+
+def _is_unavailable_one(error: BaseException) -> bool:
     """Whether ``error`` is the database being unreachable or too slow, as opposed to a fault of the credential or the setup.
 
     Connection-level failures count: an invalidated connection, a pool or built-in timeout, an
@@ -244,13 +283,19 @@ def _describe_error(error: BaseException) -> str:
     """
     from sqlalchemy import exc as sa_exc
 
-    if not isinstance(error, sa_exc.SQLAlchemyError):
+    chain = list(_error_chain(error))
+    inner = next((e for e in chain if isinstance(e, sa_exc.SQLAlchemyError)), None)
+    if inner is None and len(chain) == 1:
         return f"{type(error).__name__}: {error}"
-    original = getattr(error, "orig", None)
+    if inner is None:
+        # A wrapper (MlflowException) around something else: its text is the wrapped error's text, so not logged.
+        return " <- ".join(type(e).__name__ for e in chain)
+    original = getattr(inner, "orig", None)
+    prefix = "".join(f"{type(e).__name__} <- " for e in chain[: chain.index(inner)])
     if original is None:
-        return type(error).__name__
+        return prefix + type(inner).__name__
     code = getattr(original, "pgcode", None) or (original.args[0] if original.args and isinstance(original.args[0], int) else None)
-    return f"{type(error).__name__} ({type(original).__name__}{f', code {code}' if code else ''})"
+    return f"{prefix}{type(inner).__name__} ({type(original).__name__}{f', code {code}' if code else ''})"
 
 
 def _log_traceback(message: str, error: BaseException) -> None:
@@ -262,15 +307,23 @@ def _log_traceback(message: str, error: BaseException) -> None:
     """
     from sqlalchemy import exc as sa_exc
 
-    if not isinstance(error, sa_exc.SQLAlchemyError):
-        logger.debug(message, exc_info=True)
+    chain = list(_error_chain(error))
+    if len(chain) == 1 and not isinstance(error, sa_exc.SQLAlchemyError):
+        logger.debug(message, exc_info=True)  # a wrapper or a database error carries the statement parameters in its text
 
 
 def _is_store_fault(error: BaseException) -> bool:
-    """Whether ``error`` is a database fault (a missing table, an unopenable file), not a fault of the credential."""
+    """Whether ``error`` (or what it wraps) is a database fault (a missing table, an unopenable file), not a fault of the credential.
+
+    Parameters:
+        error: What the lookup raised, possibly wrapped by MLflow's managed session.
+
+    Returns:
+        True for a SQLAlchemy ``DatabaseError`` that is not a ``DataError`` anywhere in the chain.
+    """
     from sqlalchemy import exc as sa_exc
 
-    return isinstance(error, sa_exc.DatabaseError) and not isinstance(error, sa_exc.DataError)
+    return any(isinstance(e, sa_exc.DatabaseError) and not isinstance(e, sa_exc.DataError) for e in _error_chain(error))
 
 
 def _authenticate_basic_auth_sync(username: str, password: str) -> Union[TokenCheck, bool]:
@@ -567,6 +620,15 @@ def normalize_workspace_header(raw_workspace: Optional[str]) -> Optional[str]:
     return raw_workspace.strip() or None
 
 
+def _bearer_identity_is_trivial() -> bool:
+    """Whether bearer identity needs no lookup: a single provider is one identity space, so the claims name the user.
+
+    Returns:
+        True when at most one provider is configured. The one place this is decided.
+    """
+    return len(config.AUTH_PROVIDERS.providers) <= 1
+
+
 def _bearer_identity(provider, payload, username: str) -> Tuple[Optional[str], bool]:
     """The local user a bearer token may act as, or None to refuse it.
 
@@ -592,7 +654,7 @@ def _bearer_identity(provider, payload, username: str) -> Tuple[Optional[str], b
     """
     from mlflow_oidc_auth.utils.bearer_identity_cache import bearer_identity_cache
 
-    if len(config.AUTH_PROVIDERS.providers) <= 1:
+    if _bearer_identity_is_trivial():
         return username, False
     if provider is None:
         logger.warning("Refusing a bearer token: the provider that validated it could not be identified")
@@ -1383,7 +1445,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             if error_msg:
                 return False, None, error_msg
 
-            if len(config.AUTH_PROVIDERS.providers) <= 1:
+            if _bearer_identity_is_trivial():
                 creating = False  # one identity space: no lookup, as _bearer_identity itself concludes, so no hop
             else:
                 username, creating = await _AUTH_DB_POOL.run(_bearer_identity, provider, payload, username)
@@ -1398,7 +1460,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 try:
                     bound = await _AUTH_DB_POOL.run(self._provision_and_bind, provider, payload, username, token, creating, False)
                 except _NeedsProvisioning:
-                    bound = await _PROVISION_POOL.run(self._provision_and_bind, provider, payload, username, token, creating, timeout=PROVISION_WAIT_SECONDS)
+                    refused = (provider.id if provider is not None else "", username)
+                    if refused in _NOT_PROVISIONABLE:
+                        bound = False  # refused a moment ago: no hop, no plugin call
+                    else:
+                        bound = await _PROVISION_POOL.run(
+                            self._provision_and_bind, provider, payload, username, token, creating, timeout=PROVISION_WAIT_SECONDS
+                        )
+                        if not bound:
+                            _NOT_PROVISIONABLE[refused] = True
             if not bound:
                 return False, None, "This account cannot be used here"
             subject = payload.get("sub")
@@ -1632,12 +1702,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 # Not logged here at all — ``dispatch`` logs the denial once, with the path and
                 # the reason, and two lines per request is twice the volume for one event.
                 return False, False, DENIAL_UNKNOWN_USER, (False, None)
-            if _is_store_unavailable(e.__cause__):
+            if _is_store_unavailable(e):
                 raise AuthUnavailable("the user store is unavailable") from e
             logger.error("Error reading auth state for %s: %s", username, _describe_error(e))
             return False, False, DENIAL_LOOKUP_ERROR, (False, None)
         except Exception as e:
-            if _is_store_unavailable(e) or _is_store_unavailable(e.__cause__):
+            if _is_store_unavailable(e):
                 # The database is unreachable or its pool timed out: not a denial of this account,
                 # so not a ``lookup_error`` either. The caller answers a retryable 503.
                 raise AuthUnavailable("the user store is unavailable") from e
@@ -1907,6 +1977,7 @@ def _reset_after_fork() -> None:
     global _provisioning_lock, _refusal_log_lock, _denial_audit_lock, _bad_credentials_lock
     _provisioning_lock = threading.Lock()
     _PROVISIONING.clear()
+    _NOT_PROVISIONABLE.clear()
     _PROVISION_LOCKS[:] = [threading.Lock() for _ in range(len(_PROVISION_LOCKS))]
     _BINDING_LOCKS[:] = [threading.Lock() for _ in range(len(_BINDING_LOCKS))]
     _refusal_log_lock = threading.Lock()
