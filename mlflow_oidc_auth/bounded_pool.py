@@ -6,7 +6,7 @@ runs on a worker thread in a copy of the caller's context (``contextvars.copy_co
 context-bound state it reads is the same. It must not *write* ContextVars the caller needs: a
 worker's context is a copy, so the caller sets those itself from what the function returns.
 
-The queue is bounded by ``config.BASIC_AUTH_MAX_QUEUED`` (0 for unbounded): past it a request is
+The queue is bounded only when ``max_queued`` says so (0, the default, is unbounded): past it a request is
 told the service is busy (:class:`AuthPoolSaturated`, an :class:`~mlflow_oidc_auth.auth.AuthUnavailable`,
 answered as a retryable 503), never that its credentials are wrong.
 """
@@ -18,7 +18,6 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable
 
 from mlflow_oidc_auth.auth import AuthUnavailable
-from mlflow_oidc_auth.config import config
 
 
 class AuthPoolSaturated(AuthUnavailable):
@@ -31,10 +30,12 @@ class BoundedPool:
     Parameters:
         workers: Number of threads.
         name: Thread-name prefix.
+        max_queued: Returns how many more calls may wait than there are workers; 0 (the default) means unbounded.
     """
 
-    def __init__(self, workers: int, name: str) -> None:
+    def __init__(self, workers: int, name: str, max_queued: Callable[[], int] = lambda: 0) -> None:
         self._workers = workers
+        self._max_queued = max_queued
         self._executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix=name)
         self._pending = 0
         self._lock = threading.Lock()
@@ -53,7 +54,7 @@ class BoundedPool:
             AuthPoolSaturated: The queue is full, or the pool could not take the work.
             Exception: Whatever ``fn`` raised.
         """
-        limit = int(config.BASIC_AUTH_MAX_QUEUED)
+        limit = int(self._max_queued())
         with self._lock:
             if limit > 0 and self._pending >= self._workers + limit:
                 raise AuthPoolSaturated("too many authentication lookups are waiting")
@@ -66,8 +67,11 @@ class BoundedPool:
         context = contextvars.copy_context()
         try:
             work = self._executor.submit(context.run, fn, *args)
-        except BaseException as e:
+        except Exception as e:
             release(None)  # type: ignore[arg-type]
             raise AuthPoolSaturated("the authentication lookup pool is not available") from e
+        except BaseException:  # cancellation or exit: give the slot back, then let it propagate
+            release(None)  # type: ignore[arg-type]
+            raise
         work.add_done_callback(release)
         return await asyncio.wrap_future(work)

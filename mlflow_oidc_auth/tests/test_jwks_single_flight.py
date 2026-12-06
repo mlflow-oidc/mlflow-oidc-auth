@@ -1185,9 +1185,19 @@ class TestProxyFaults:
         with pytest.raises(auth.JwksFetchFailed):
             self._fetch(failure)
 
-    def test_proxy_authentication_is_permanent(self):
+    def test_proxy_authentication_is_permanent_judged_from_the_wrapped_cause(self):
+        cause = OSError("Tunnel connection failed: 407 Proxy Authentication Required")
+        failure = requests.exceptions.ProxyError("Unable to connect to proxy", cause)
         with pytest.raises(auth.JwksFetchPermanent):
-            self._fetch(requests.exceptions.ProxyError("Tunnel connection failed: 407 Proxy Authentication Required"))
+            self._fetch(failure)
+
+    def test_a_proxy_on_port_8407_that_resets_is_transient(self):
+        reset = ConnectionResetError("Connection reset by peer")
+        failure = requests.exceptions.ProxyError(
+            "HTTPSConnectionPool(host='proxy', port=8407): Max retries exceeded (Caused by ProxyError('Cannot connect to proxy.', %r))" % reset, reset
+        )
+        with pytest.raises(auth.JwksFetchFailed):
+            self._fetch(failure)
 
     def test_an_invalid_proxy_url_is_permanent(self):
         with pytest.raises(auth.JwksFetchPermanent):
@@ -1199,3 +1209,18 @@ def test_releasing_a_flight_twice_or_against_a_resolved_future_is_harmless():
     auth._release_flight(flight)
     auth._release_flight(flight)
     assert flight.done.is_set() and flight.future.done()
+
+
+class TestCertificateFaultClassification:
+    @pytest.mark.parametrize("text", ["[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed", "hostname 'idp' doesn't match 'other'"])
+    def test_certificate_and_hostname_faults_are_permanent(self, text):
+        assert auth._ssl_fault_is_permanent(requests.exceptions.SSLError(text))
+
+    def test_a_certificate_error_type_is_permanent_whatever_its_text(self):
+        import ssl
+
+        assert auth._ssl_fault_is_permanent(requests.exceptions.SSLError(ssl.SSLCertVerificationError("x")))
+
+    @pytest.mark.parametrize("text", ["EOF occurred in violation of protocol", "connection to idp-hostname.example.com reset"])
+    def test_a_reset_that_merely_mentions_a_hostname_is_transient(self, text):
+        assert not auth._ssl_fault_is_permanent(requests.exceptions.SSLError(text))

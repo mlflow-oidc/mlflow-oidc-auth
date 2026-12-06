@@ -370,7 +370,7 @@ class TestBasicAuthVerificationIsBoundedAndNeverStarvedByDummies:
     async def test_a_full_queue_answers_503_not_401(self, middleware):
         from mlflow_oidc_auth import basic_auth_pool
 
-        with patch.object(basic_auth_pool, "_pending", 1 + basic_auth_pool.config.BASIC_AUTH_MAX_QUEUED):
+        with patch.object(basic_auth_pool.config, "BASIC_AUTH_MAX_QUEUED", 512), patch.object(basic_auth_pool, "_pending", 513):
             result = await middleware._authenticate_basic_auth(_basic("a@example.com", "x"))
         assert result == (False, None, mw._UNAVAILABLE_MESSAGE)
 
@@ -387,7 +387,7 @@ class TestBasicAuthVerificationIsBoundedAndNeverStarvedByDummies:
         async def search():
             return {}
 
-        with patch.object(basic_auth_pool, "_pending", 1 + basic_auth_pool.config.BASIC_AUTH_MAX_QUEUED):
+        with patch.object(basic_auth_pool.config, "BASIC_AUTH_MAX_QUEUED", 512), patch.object(basic_auth_pool, "_pending", 513):
             response = TestClient(app).get("/api/2.0/mlflow/experiments/search", auth=("a@example.com", "x"))
         assert response.status_code == 503 and response.headers["Retry-After"] and response.json()["error_code"] == "TEMPORARILY_UNAVAILABLE"
 
@@ -500,7 +500,7 @@ class TestBasicAuthVerificationIsBoundedAndNeverStarvedByDummies:
     async def test_the_cap_is_a_setting_and_zero_never_sheds(self):
         from mlflow_oidc_auth import basic_auth_pool
 
-        assert basic_auth_pool.config.BASIC_AUTH_MAX_QUEUED == 512
+        assert basic_auth_pool.config.BASIC_AUTH_MAX_QUEUED == 0, "unbounded by default, as before"
         with patch.object(basic_auth_pool.config, "BASIC_AUTH_MAX_QUEUED", 2), patch.object(basic_auth_pool, "_pending", 3):
             with pytest.raises(basic_auth_pool.BasicAuthSaturated):
                 await basic_auth_pool.verify_basic_credential(lambda u, p: TokenCheck.OK, "a", "b")
@@ -913,3 +913,86 @@ class TestProvisioningDoesNotUseTheAuthFactsPool:
             gate.set()
             await asyncio.gather(*burst)
         assert names and all(n.startswith("mlflow-oidc-auth-provision") for n in names)
+
+
+class TestDefaultsNeverShedAndABoundDoes:
+    def test_every_queue_is_unbounded_by_default(self):
+        from mlflow_oidc_auth.config import AppConfig
+
+        with patch.dict("os.environ", {}, clear=False):
+            for name in ("BASIC_AUTH_MAX_QUEUED", "AUTH_DB_MAX_QUEUED"):
+                __import__("os").environ.pop(name, None)
+            cfg = AppConfig()
+        assert cfg.BASIC_AUTH_MAX_QUEUED == 0 and cfg.AUTH_DB_MAX_QUEUED == 0
+
+    def test_a_negative_auth_db_bound_is_rejected(self):
+        from mlflow_oidc_auth.config import AppConfig
+
+        with patch.dict("os.environ", {"AUTH_DB_MAX_QUEUED": "-1"}):
+            with pytest.raises(ValueError, match="AUTH_DB_MAX_QUEUED"):
+                AppConfig()
+
+    @pytest.mark.asyncio
+    async def test_the_auth_db_pool_never_sheds_by_default_and_the_provisioning_pool_never_at_all(self):
+        gate = threading.Event()
+        with patch.object(mw.config, "AUTH_DB_MAX_QUEUED", 0), patch.object(mw.config, "BASIC_AUTH_MAX_QUEUED", 3):
+            tasks = [asyncio.create_task(pool.run(gate.wait, 10)) for pool in (mw._AUTH_DB_POOL, mw._PROVISION_POOL) for _ in range(40)]
+            await asyncio.sleep(0.2)
+            assert not any(t.done() and t.exception() for t in tasks), "nothing is shed with the default"
+            gate.set()
+            assert all(r is True for r in await asyncio.gather(*tasks))
+
+    @pytest.mark.asyncio
+    async def test_a_configured_auth_db_bound_sheds_with_503(self):
+        gate = threading.Event()
+        with patch.object(mw.config, "AUTH_DB_MAX_QUEUED", 2):
+            tasks = [asyncio.create_task(mw._AUTH_DB_POOL.run(gate.wait, 10)) for _ in range(8 + 2)]
+            await asyncio.sleep(0.2)
+            with pytest.raises(auth_module.AuthUnavailable):
+                await mw._AUTH_DB_POOL.run(lambda: None)
+            gate.set()
+            await asyncio.gather(*tasks)
+
+
+class TestSubmitFailuresReleaseTheSlot:
+    @pytest.mark.asyncio
+    async def test_cancellation_during_submit_gives_the_slot_back_and_propagates(self):
+        from mlflow_oidc_auth import basic_auth_pool
+        from mlflow_oidc_auth.bounded_pool import BoundedPool
+
+        before = basic_auth_pool._pending
+        with patch.object(basic_auth_pool._BASIC_AUTH_EXECUTOR, "submit", side_effect=asyncio.CancelledError):
+            with pytest.raises(asyncio.CancelledError):
+                await basic_auth_pool.verify_basic_credential(lambda u, p: True, "a", "b")
+        assert basic_auth_pool._pending == before
+
+        pool = BoundedPool(workers=1, name="t")
+        with patch.object(pool._executor, "submit", side_effect=KeyboardInterrupt):
+            with pytest.raises(KeyboardInterrupt):
+                await pool.run(lambda: None)
+        assert pool._pending == 0
+
+    @pytest.mark.asyncio
+    async def test_an_ordinary_submit_failure_is_a_503_and_releases_the_slot(self):
+        from mlflow_oidc_auth.bounded_pool import AuthPoolSaturated, BoundedPool
+
+        pool = BoundedPool(workers=1, name="t")
+        with patch.object(pool._executor, "submit", side_effect=RuntimeError("shut down")):
+            with pytest.raises(AuthPoolSaturated):
+                await pool.run(lambda: None)
+        assert pool._pending == 0
+
+    @pytest.mark.asyncio
+    async def test_the_bearer_leader_submit_releases_slot_and_flight_on_cancellation(self):
+        before = auth_module._bearer_pending
+        flight = auth_module._JwksFlight()
+        flight.key = ("t", "k")
+        auth_module._jwks_flights[flight.key] = flight
+
+        def validator(token):
+            raise auth_module.JwksNeedsFetch("fetch", lead=flight)
+
+        with patch.object(auth_module._BEARER_AUTH_EXECUTOR, "submit", side_effect=asyncio.CancelledError):
+            with pytest.raises(asyncio.CancelledError):
+                await auth_module.validate_token_async("t", validator)
+        assert auth_module._bearer_pending == before and flight.key not in auth_module._jwks_flights and flight.done.is_set()

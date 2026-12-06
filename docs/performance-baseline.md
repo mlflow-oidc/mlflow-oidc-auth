@@ -96,7 +96,7 @@ the middleware established, or the session). The database lookups in the bearer 
 in a bounded pool of 8 threads (`mlflow-oidc-auth-db`), in a copy of the request's context, off
 the event loop. They never write the request's context variables (`_BEARER_IDENTITY`,
 `_WORKLOAD_BEARER`): those are set on the loop from what the lookups return. Overflow of the pool's
-queue (`BASIC_AUTH_MAX_QUEUED`) is the same retryable 503. The statement budget above is unchanged:
+queue is unbounded by default; the opt-in `AUTH_DB_MAX_QUEUED` makes its overflow the same retryable 503. First-use provisioning runs on a separate 2-thread pool. The statement budget above is unchanged:
 the same calls, on another thread.
 
 A failed access-token credential is made to cost the same time whichever way it fails, but only while
@@ -124,8 +124,7 @@ be switched off by keeping workers busy and a valid verification never queues be
 token migration (re-issue or delete the carried-over secrets) to remove the timing difference
 altogether.
 
-The verification queue itself is bounded by `BASIC_AUTH_MAX_QUEUED` (default 512, `0` for unbounded
-as before; a negative value is refused at start-up). Past the bound a request gets the retryable 503,
+The verification queue is unbounded by default, as before. `BASIC_AUTH_MAX_QUEUED` (default `0`) is an opt-in bound; past it a request gets the retryable 503,
 never a 401. There is no per-client limit: what a flood of bad credentials costs the server is
 unchanged from before (one verification thread, now with a bounded queue).
 

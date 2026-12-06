@@ -6,7 +6,7 @@ and read what the middleware established (or the session).
 Verifying an access token is a database read and a password hash, so it stays off the event loop and
 on a single thread (an unauthenticated caller must not be able to fan out verifications and exhaust
 the database pool). Main had that one thread with an unbounded queue; the queue is now bounded by
-``BASIC_AUTH_MAX_QUEUED`` (default 512, 0 for unbounded as before): past the bound a request is told
+``BASIC_AUTH_MAX_QUEUED`` (default 0: unbounded, as before; an opt-in): past the bound a request is told
 the service is busy (a retryable 503 through :class:`BasicAuthSaturated`), never that its
 credentials are wrong. There is no per-client limit: what a flood costs the server is unchanged from main.
 
@@ -64,9 +64,12 @@ async def _run_on_verifier(fn: Callable[..., Any], *args: Any) -> Any:
 
     try:
         work = _BASIC_AUTH_EXECUTOR.submit(fn, *args)
-    except BaseException as e:
+    except Exception as e:
         release(None)  # type: ignore[arg-type]
         raise BasicAuthSaturated("basic-auth verification is not available") from e
+    except BaseException:  # cancellation or exit: give the slot back, then let it propagate
+        release(None)  # type: ignore[arg-type]
+        raise
     work.add_done_callback(release)
     return await asyncio.wrap_future(work)
 

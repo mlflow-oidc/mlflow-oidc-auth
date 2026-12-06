@@ -75,12 +75,12 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 # auth facts) run here, off the event loop, in a copy of the request's context. They never write the
 # ContextVars the request needs (``_WORKLOAD_BEARER``, ``_BEARER_IDENTITY``): those are set on the
 # loop from what the lookups return. The statement count is unchanged: the same calls, elsewhere.
-_AUTH_DB_POOL = BoundedPool(workers=8, name="mlflow-oidc-auth-db")
+_AUTH_DB_POOL = BoundedPool(workers=8, name="mlflow-oidc-auth-db", max_queued=lambda: config.AUTH_DB_MAX_QUEUED)
 # First-request provisioning waits on per-username locks (and writes), so it gets its own small pool:
 # a burst of first logins for one account must not occupy the threads that read every other
 # user's auth facts. Only the accounts that do not exist yet come here: every request first looks the account up on
 # ``_AUTH_DB_POOL``, without a lock, so steady-state traffic never queues behind provisioning.
-_PROVISION_POOL = BoundedPool(workers=2, name="mlflow-oidc-auth-provision")
+_PROVISION_POOL = BoundedPool(workers=2, name="mlflow-oidc-auth-provision")  # unbounded: only first-use provisioning waits here
 
 
 class _NeedsProvisioning(Exception):

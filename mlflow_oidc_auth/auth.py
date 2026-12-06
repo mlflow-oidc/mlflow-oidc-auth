@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import threading
+import re
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Iterator, Optional, Union
@@ -550,7 +551,7 @@ def _fetch_jwks(
     except requests.exceptions.ProxyError as e:
         # Only proxy authentication (407) is configuration. A proxy that is down, refuses the
         # connection or resets it is the network, and clears by itself.
-        if "407" in str(e):
+        if _proxy_fault_is_permanent(e):
             _log_permanent_fetch_fault(label, e)
             raise JwksFetchPermanent(f"JWKS source for {label} is misconfigured: {type(e).__name__}") from e
         _log_transient_fetch_fault(label, e)
@@ -591,7 +592,30 @@ def _fetch_jwks(
         raise JwksFetchPermanent(f"JWKS source for {label} is misconfigured: {type(e).__name__}") from e
 
 
-_CERT_FAULT_MARKERS = ("certificate_verify_failed", "certificate verify failed", "hostname mismatch", "doesn't match", "does not match", "hostname")
+_CERT_FAULT_PATTERN = re.compile(r"certificate_verify_failed|certificate verify failed|hostname mismatch|hostname .* (?:doesn't|does not) match", re.IGNORECASE)
+# What a proxy that wants credentials answers a CONNECT with, as urllib3 words it. A port number such as 8407 never matches.
+_PROXY_AUTH_PATTERN = re.compile(r"tunnel connection failed:\s*407\b", re.IGNORECASE)
+
+
+def _causes(error: BaseException):
+    """``error`` and everything it wraps (cause, context, exception arguments, ``reason``), each once."""
+    seen, pending = set(), [error]
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        yield current
+        pending.extend([current.__cause__, current.__context__])
+        pending.extend(a for a in getattr(current, "args", ()) if isinstance(a, BaseException))
+        reason = getattr(current, "reason", None)
+        if isinstance(reason, BaseException):
+            pending.append(reason)
+
+
+def _proxy_fault_is_permanent(error: BaseException) -> bool:
+    """Whether a ``ProxyError`` is the proxy refusing our credentials (HTTP 407 on CONNECT), judged from the wrapped cause."""
+    return any(_PROXY_AUTH_PATTERN.search(str(c)) for c in _causes(error) if isinstance(c, OSError))
 
 
 def _ssl_fault_is_permanent(error: BaseException) -> bool:
@@ -606,22 +630,9 @@ def _ssl_fault_is_permanent(error: BaseException) -> bool:
     """
     import ssl
 
-    seen, pending = set(), [error]
-    while pending:
-        current = pending.pop()
-        if current is None or id(current) in seen:
-            continue
-        seen.add(id(current))
-        if isinstance(current, (ssl.SSLCertVerificationError, ssl.CertificateError)):
+    for current in _causes(error):
+        if isinstance(current, (ssl.SSLCertVerificationError, ssl.CertificateError)) or _CERT_FAULT_PATTERN.search(str(current)):
             return True
-        text = str(current).lower()
-        if any(marker in text for marker in _CERT_FAULT_MARKERS):
-            return True
-        pending.extend([current.__cause__, current.__context__])
-        pending.extend(a for a in getattr(current, "args", ()) if isinstance(a, BaseException))
-        reason = getattr(current, "reason", None)
-        if isinstance(reason, BaseException):
-            pending.append(reason)
     return False
 
 
@@ -1336,11 +1347,16 @@ async def _validate_token_async(token: str, validator: Callable[[str], Any]) -> 
     # leaves a running validation behind keeps its slot until the thread is actually free.
     try:
         work = _BEARER_AUTH_EXECUTOR.submit(_run_as_leader, validator, token, lead)
-    except BaseException as e:  # e.g. the executor was shut down: give back the slot and the flight
+    except Exception as e:  # e.g. the executor was shut down: give back the slot and the flight
         with _bearer_pending_lock:
             _bearer_pending -= 1
         _abandon_flight(lead)
         raise AuthUnavailable("could not start the identity provider key fetch") from e
+    except BaseException:  # cancellation or exit: release, then let it propagate
+        with _bearer_pending_lock:
+            _bearer_pending -= 1
+        _abandon_flight(lead)
+        raise
     work.add_done_callback(release)
     try:
         return await asyncio.wrap_future(work)

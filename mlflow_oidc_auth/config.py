@@ -159,9 +159,12 @@ class AppConfig:
         # this, a hung IdP can block request threads until the OS-level TCP
         # timeout (~2 minutes), causing cascading auth failures.
         self.OIDC_HTTP_TIMEOUT_SECONDS = config_manager.get_int("OIDC_HTTP_TIMEOUT_SECONDS", default=10)
-        self.BASIC_AUTH_MAX_QUEUED = config_manager.get_int("BASIC_AUTH_MAX_QUEUED", default=512)
-        if self.BASIC_AUTH_MAX_QUEUED < 0:
-            raise ValueError(f"BASIC_AUTH_MAX_QUEUED must be 0 (unbounded) or a positive number, got {self.BASIC_AUTH_MAX_QUEUED}")
+        # Opt-in bounds on the authentication queues. 0 (the default) is unbounded, as before.
+        self.BASIC_AUTH_MAX_QUEUED = config_manager.get_int("BASIC_AUTH_MAX_QUEUED", default=0)
+        self.AUTH_DB_MAX_QUEUED = config_manager.get_int("AUTH_DB_MAX_QUEUED", default=0)
+        for name in ("BASIC_AUTH_MAX_QUEUED", "AUTH_DB_MAX_QUEUED"):
+            if getattr(self, name) < 0:
+                raise ValueError(f"{name} must be 0 (unbounded) or a positive number, got {getattr(self, name)}")
         # TLS verification for OIDC discovery/JWKS and the token endpoint. Default True;
         # only disable for providers with self-signed certs in trusted networks.
         self.OIDC_VERIFY_SSL = config_manager.get_bool("OIDC_VERIFY_SSL", default=True)

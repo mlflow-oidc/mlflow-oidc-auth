@@ -150,7 +150,7 @@ provider's signing keys could not be had, for one of these reasons:
 - a request waited longer than `2 * OIDC_HTTP_TIMEOUT_SECONDS + 5` seconds on a fetch already in
   progress;
 - the bounded pool that performs fetches is full;
-- for basic-auth credentials: the queue of waiting verifications (`BASIC_AUTH_MAX_QUEUED`, default 512) is full, which only a flood of bad credentials causes.
+- only if you set them (both default to `0`, unbounded): the basic-auth verification queue (`BASIC_AUTH_MAX_QUEUED`) or the database-lookup queue (`AUTH_DB_MAX_QUEUED`) is full. A flood of bad credentials is what fills the first; under one, set `BASIC_AUTH_MAX_QUEUED` (for example `512`) so excess requests are shed with a 503 instead of queueing.
 
 A key source that is misconfigured (an invalid URL, a certificate that does not verify or a hostname mismatch, a proxy fault, a 4xx answer other than 408, 425 and 429, or a body that is not JSON, e.g. an HTML error page) is not retryable: tokens are refused with a 401 and an ERROR line (once a minute per source) names the provider; fix the provider's discovery or JWKS URL.
 

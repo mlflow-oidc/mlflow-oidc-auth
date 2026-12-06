@@ -452,6 +452,8 @@ class TestEveryFailurePathCostsTheSame:
         _expire(store, record.id)
         _write_scrypt_secret(store, BOB, LEGACY_SECRET)
         store.user_token_repo.refresh_legacy_state()  # measures the legacy cost now, not inside the patched calls below
+        user_token.default_method_cost()  # likewise: its first measurement verifies a hash
+        user_token.stop_legacy_refresher(join=True)  # the background rescan would verify hashes inside the patched window
         wrong = good[:-1] + ("a" if good[-1] != "a" else "b")
         failures = {
             "mismatch_cheap": (ALICE, wrong),

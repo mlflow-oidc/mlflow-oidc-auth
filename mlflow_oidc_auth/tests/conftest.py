@@ -139,23 +139,46 @@ def _enforce_response_contract(monkeypatch):
     yield
 
 
-@pytest.fixture(autouse=True)
-def _reset_jwks_fetch_state():
-    """The JWKS single-flight table and fetch history are process-wide; one test's failed fetch must not back off the next."""
+def _reset_auth_process_state():
+    """Everything the authentication path keeps in the process: windows, logs, counters and caches."""
     from mlflow_oidc_auth import auth as _auth
+    from mlflow_oidc_auth import basic_auth_pool as _pool
+    from mlflow_oidc_auth.middleware import auth_middleware as _mw
 
     _auth._jwks_flights.clear()
     _auth._jwks_history.clear()
+    _auth._fetch_fault_log.clear()
+    _auth._unknown_kid_log.update(start=None, suppressed=0)
+    _auth._bearer_pending = 0
+    _pool._pending = 0
+    for pool in (_mw._AUTH_DB_POOL, _mw._PROVISION_POOL):
+        pool._pending = 0
+    with _mw._refusal_log_lock:
+        _mw._refusal_log.clear()
+    _mw._denial_audit_seen.clear()
+    _mw._bad_credentials_state.update(known=_mw._new_bad_credentials_state(), unknown=_mw._new_bad_credentials_state())
+
+
+@pytest.fixture(autouse=True)
+def _reset_jwks_fetch_state():
+    """Windows, fault logs, refusal logs, bad-credential budgets and pool counters are process-wide; no test may depend on another's."""
+    _reset_auth_process_state()
     yield
-    _auth._jwks_flights.clear()
-    _auth._jwks_history.clear()
+    _reset_auth_process_state()
+
+
+def _reset_legacy_state(user_token):
+    user_token.stop_legacy_refresher()
+    user_token._legacy_state.update(exists=None, checked=0.0, cost=0.0, rescan_soon=False)
+    user_token._default_cost["seconds"] = None
+    user_token._unmeasurable_warned.clear()
 
 
 @pytest.fixture(autouse=True)
 def _reset_legacy_secret_flag():
-    """The "legacy secrets exist" flag is process-wide and, once False, permanent; each test gets its own database."""
+    """The "legacy secrets exist" flag, the measured costs and the rescan thread are process-wide; each test gets its own database."""
     from mlflow_oidc_auth.repository import user_token as _user_token
 
-    _user_token._legacy_state.update(exists=None, checked=0.0)
+    _reset_legacy_state(_user_token)
     yield
-    _user_token._legacy_state.update(exists=None, checked=0.0)
+    _reset_legacy_state(_user_token)
