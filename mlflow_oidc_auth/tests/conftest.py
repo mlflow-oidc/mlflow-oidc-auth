@@ -159,4 +159,3 @@ def _reset_legacy_secret_flag():
     _user_token._legacy_state.update(exists=None, checked=0.0)
     yield
     _user_token._legacy_state.update(exists=None, checked=0.0)
-
