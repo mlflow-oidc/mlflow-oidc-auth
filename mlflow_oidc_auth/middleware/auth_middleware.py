@@ -18,7 +18,7 @@ from typing import Optional, Tuple, Union
 
 from cachetools import TTLCache
 from fastapi import Request, Response
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import PERMISSION_DENIED, RESOURCE_DOES_NOT_EXIST, UNAUTHENTICATED, ErrorCode
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -76,6 +76,10 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 # ContextVars the request needs (``_WORKLOAD_BEARER``, ``_BEARER_IDENTITY``): those are set on the
 # loop from what the lookups return. The statement count is unchanged: the same calls, elsewhere.
 _AUTH_DB_POOL = BoundedPool(workers=8, name="mlflow-oidc-auth-db")
+# First-request provisioning waits on per-username locks (and writes), so it gets its own small pool:
+# a burst of first logins for one account must not occupy the threads that read every other
+# user's auth facts. Service-account authentication runs here too (it is provisioning end to end).
+_PROVISION_POOL = BoundedPool(workers=2, name="mlflow-oidc-auth-provision")
 # Striped, so memory is bounded however many usernames appear: first-request provisioning of one account is serialized.
 _PROVISION_LOCKS = [threading.Lock() for _ in range(64)]
 
@@ -1212,7 +1216,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 # other provider's tokens are named.
                 _WORKLOAD_BEARER.set(True)
                 _BEARER_IDENTITY.set((_KUBERNETES_BEARER, provider))
-                return await _AUTH_DB_POOL.run(self._authenticate_service_account, token, payload, provider)
+                return await _PROVISION_POOL.run(self._authenticate_service_account, token, payload, provider)
 
             # Extract username from configured fields. extract_username guarantees a
             # non-empty, normalized username whenever it returns no error.
@@ -1224,7 +1228,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             if username is None:
                 return False, None, "This account cannot be used here"
 
-            if not await _AUTH_DB_POOL.run(self._provision_and_bind, provider, payload, username, token, creating):
+            if not await _PROVISION_POOL.run(self._provision_and_bind, provider, payload, username, token, creating):
                 return False, None, "This account cannot be used here"
             subject = payload.get("sub")
             _BEARER_IDENTITY.set((provider, subject.strip() if isinstance(subject, str) else ""))
@@ -1549,11 +1553,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                         refusal = await _AUTH_DB_POOL.run(_service_account_denial, username, account[0], account[1], method, bearer_identity, is_admin)
                 except AuthUnavailable as e:
                     _log_refusal("auth_db", "Authentication lookup refused, queue full: %s" % type(e).__name__)
-                    return JSONResponse(
-                        status_code=503,
-                        content=auth_unavailable_body(),
-                        headers={"Retry-After": str(_UNAVAILABLE_RETRY_AFTER_SECONDS)},
-                    )
+                    return self._unavailable(request, path)
                 if is_active:
                     if refusal:
                         logger.info("Authentication denied for service account %s on %s: %s", username, path, refusal)
@@ -1614,12 +1614,24 @@ class AuthMiddleware(BaseHTTPMiddleware):
             if error_msg == _UNAVAILABLE_MESSAGE:
                 # A distinct, retryable answer: the token was not judged, so it must not read as
                 # "invalid credentials" and make a client drop a good one.
-                return JSONResponse(
-                    status_code=503,
-                    content=auth_unavailable_body(),
-                    headers={"Retry-After": str(_UNAVAILABLE_RETRY_AFTER_SECONDS)},
-                )
+                return self._unavailable(request, path)
             return await self._deny(request, path)
+
+    def _unavailable(self, request: Request, path: str) -> Response:
+        """The retryable 503 for a request that was not judged, shaped like the surface it came from.
+
+        The REST surfaces (``/api``, ``/ajax-api``) and subresource fetches get the JSON body; a
+        top-level page navigation gets an HTML page, so a browser shows a message rather than raw JSON.
+        Both carry ``Retry-After``, and neither says why (no reason is revealed to the caller).
+        """
+        headers = {"Retry-After": str(_UNAVAILABLE_RETRY_AFTER_SECONDS)}
+        if not path.startswith(API_PATH_PREFIXES) and self._is_document_request(request):
+            return HTMLResponse(
+                status_code=503,
+                headers=headers,
+                content=f"<!doctype html><title>Service unavailable</title><h1>Service unavailable</h1><p>{_UNAVAILABLE_MESSAGE}. Please retry shortly.</p>",
+            )
+        return JSONResponse(status_code=503, content=auth_unavailable_body(), headers=headers)
 
     async def _deny(self, request: Request, path: str) -> Response:
         """Turn an unauthenticated request away.

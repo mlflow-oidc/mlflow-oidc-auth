@@ -851,3 +851,65 @@ class TestNoRawSqlParametersInLogs:
         described = mw._describe_error(IntegrityError("INSERT ... VALUES (%s)", ("secret-value",), Exception("duplicate")))
         assert "secret-value" not in described and described.startswith("IntegrityError")
         assert mw._describe_error(ValueError("plain")) == "ValueError: plain"
+
+
+class TestPoolFullAnswerFitsTheSurface:
+    @staticmethod
+    async def _get(path, headers):
+        import httpx
+        from fastapi import FastAPI
+
+        app = FastAPI()
+        app.add_middleware(AuthMiddleware)
+
+        async def fake_validate(token, validator=None):
+            return {"email": "user@example.com"}
+
+        async def refuse(*a, **k):
+            raise auth_module.AuthUnavailable("full")
+
+        with (
+            patch.object(mw, "validate_token_async", fake_validate),
+            patch.object(AuthMiddleware, "_provider_for", return_value=None),
+            patch.object(mw._AUTH_DB_POOL, "run", refuse),
+        ):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                return await client.get(path, headers={"Authorization": "Bearer tok", **headers})
+
+    @pytest.mark.asyncio
+    async def test_a_page_navigation_gets_html_with_retry_after(self):
+        response = await self._get("/some/page", {"Accept": "text/html"})
+        assert response.status_code == 503 and response.headers["Retry-After"]
+        assert response.headers["content-type"].startswith("text/html") and "Service unavailable" in response.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["/api/2.0/mlflow/experiments/search", "/ajax-api/2.0/mlflow/experiments/search"])
+    async def test_the_rest_surfaces_keep_the_json_body(self, path):
+        response = await self._get(path, {"Accept": "text/html"})
+        assert response.status_code == 503 and response.headers["Retry-After"]
+        assert response.headers["content-type"].startswith("application/json")
+
+    @pytest.mark.asyncio
+    async def test_a_subresource_fetch_gets_json(self):
+        response = await self._get("/some/chunk.js", {"Sec-Fetch-Dest": "script"})
+        assert response.status_code == 503 and response.headers["content-type"].startswith("application/json")
+
+
+class TestProvisioningDoesNotUseTheAuthFactsPool:
+    @pytest.mark.asyncio
+    async def test_a_burst_of_slow_provisioning_does_not_delay_another_users_auth_facts(self):
+        gate = threading.Event()
+        names = []
+
+        def slow():
+            names.append(threading.current_thread().name)
+            assert gate.wait(10)
+
+        burst = [asyncio.create_task(mw._PROVISION_POOL.run(slow)) for _ in range(6)]
+        try:
+            await asyncio.sleep(0.2)
+            assert await asyncio.wait_for(mw._AUTH_DB_POOL.run(lambda: "facts"), timeout=5) == "facts"
+        finally:
+            gate.set()
+            await asyncio.gather(*burst)
+        assert names and all(n.startswith("mlflow-oidc-auth-provision") for n in names)

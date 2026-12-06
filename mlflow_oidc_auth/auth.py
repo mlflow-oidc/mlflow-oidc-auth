@@ -377,8 +377,17 @@ def _load_jwks(
                 record["failure"] = (time.monotonic_ns(), _copy_error(flight.error))
             if _jwks_flights.get(flight_key) is flight:
                 del _jwks_flights[flight_key]
-        flight.done.set()
-        flight.future.set_result(None)
+        _release_flight(flight)
+
+
+def _release_flight(flight: _JwksFlight) -> None:
+    """Wake everyone waiting on ``flight``, once; safe to call again or against a racing release."""
+    flight.done.set()
+    if not flight.future.done():
+        try:
+            flight.future.set_result(None)
+        except Exception:  # lost a race with another release; nothing left to wake
+            pass
 
 
 def _failed_recently(history: dict, asked_at: int) -> bool:
@@ -396,12 +405,7 @@ def _abandon_flight(flight: _JwksFlight) -> None:
     with _jwks_flights_lock:
         if _jwks_flights.get(flight.key) is flight:
             del _jwks_flights[flight.key]
-    flight.done.set()
-    if not flight.future.done():
-        try:
-            flight.future.set_result(None)
-        except Exception:  # lost a race with the leader finishing; nothing to release
-            pass
+    _release_flight(flight)
 
 
 def _run_as_leader(validator: Callable[[str], Any], token: str, flight: _JwksFlight) -> Any:
@@ -544,8 +548,13 @@ def _fetch_jwks(
         _log_transient_fetch_fault(label, e)
         raise JwksFetchFailed(f"JWKS fetch failed: {type(e).__name__}") from e
     except requests.exceptions.ProxyError as e:
-        _log_permanent_fetch_fault(label, e)
-        raise JwksFetchPermanent(f"JWKS source for {label} is misconfigured: {type(e).__name__}") from e
+        # Only proxy authentication (407) is configuration. A proxy that is down, refuses the
+        # connection or resets it is the network, and clears by itself.
+        if "407" in str(e):
+            _log_permanent_fetch_fault(label, e)
+            raise JwksFetchPermanent(f"JWKS source for {label} is misconfigured: {type(e).__name__}") from e
+        _log_transient_fetch_fault(label, e)
+        raise JwksFetchFailed(f"JWKS fetch failed: {type(e).__name__}") from e
     except (
         requests.exceptions.ConnectionError,
         requests.exceptions.Timeout,

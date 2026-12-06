@@ -990,7 +990,6 @@ class TestOnlyTheFetchPathIsRetryable:
         [
             requests.exceptions.SSLError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate"),
             requests.exceptions.SSLError("hostname 'idp.example.com' doesn't match 'other.example.com'"),
-            requests.exceptions.ProxyError("proxy refused"),
         ],
     )
     def test_a_certificate_hostname_or_proxy_fault_is_permanent_and_logged_once_per_window(self, failure, caplog):
@@ -1150,3 +1149,53 @@ class TestNoFlightIsLeftOrphaned:
         with patch.object(auth.http_client, "get", idp.get):
             assert _load(*cache) is not None
         assert idp.calls == 2 and not auth._jwks_flights
+
+
+def test_suppressed_refresh_attempts_never_renew_the_window(cache):
+    """The window starts only when a refresh fetch runs: a probe every 4s still sees a real fetch within 5s."""
+    idp = FakeIdP()
+    with patch.object(auth.http_client, "get", idp.get):
+        _load(*cache)
+        _load(*cache, force_refresh=True)
+        history = auth._jwks_history[("test", "k")]
+        started = history["refresh_start"]
+        calls = idp.calls
+        for _ in range(10):  # a probe hammering inside the window
+            _load(*cache, force_refresh=True)
+        assert idp.calls == calls and history["refresh_start"] == started, "a suppressed attempt must not move the window"
+        history["refresh_start"] = started - int((auth._JWKS_REFRESH_COOLDOWN_SECONDS - 1) * 1e9)  # 4s on: still inside
+        _load(*cache, force_refresh=True)
+        assert idp.calls == calls
+        history["refresh_start"] = started - int((auth._JWKS_REFRESH_COOLDOWN_SECONDS + 0.1) * 1e9)  # past 5s: a real fetch
+        _load(*cache, force_refresh=True)
+        assert idp.calls > calls and history["refresh_start"] > started - int(1e9)
+
+
+class TestProxyFaults:
+    @staticmethod
+    def _fetch(failure):
+        def get(url, **kw):
+            raise failure
+
+        with patch.object(auth.http_client, "get", get):
+            return auth._fetch_jwks("https://idp.example.com/jwks", label="provider p1", direct=True, verify=None, auth_token=None)
+
+    @pytest.mark.parametrize("failure", [requests.exceptions.ProxyError("Cannot connect to proxy"), requests.exceptions.ProxyError("Connection refused")])
+    def test_a_proxy_that_is_down_is_transient(self, failure):
+        with pytest.raises(auth.JwksFetchFailed):
+            self._fetch(failure)
+
+    def test_proxy_authentication_is_permanent(self):
+        with pytest.raises(auth.JwksFetchPermanent):
+            self._fetch(requests.exceptions.ProxyError("Tunnel connection failed: 407 Proxy Authentication Required"))
+
+    def test_an_invalid_proxy_url_is_permanent(self):
+        with pytest.raises(auth.JwksFetchPermanent):
+            self._fetch(requests.exceptions.InvalidProxyURL("Please check proxy URL"))
+
+
+def test_releasing_a_flight_twice_or_against_a_resolved_future_is_harmless():
+    flight = auth._JwksFlight()
+    auth._release_flight(flight)
+    auth._release_flight(flight)
+    assert flight.done.is_set() and flight.future.done()
