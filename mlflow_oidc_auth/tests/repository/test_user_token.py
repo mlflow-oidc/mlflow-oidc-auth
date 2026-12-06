@@ -483,8 +483,10 @@ class TestEveryFailurePathCostsTheSame:
             kinds[name] = sorted(user_token._hash_kind(c.args[0]) for c in verify.call_args_list)
         # No scrypt dummy is ever hashed (the legacy cost is equalised by waiting), and a mismatch
         # against a real row is that one real verification and nothing on top of it.
-        assert kinds.pop("mismatch_legacy") == ["legacy"]
-        assert kinds.pop("mismatch_cheap") == ["cheap"]
+        mismatch_legacy = kinds.pop("mismatch_legacy")
+        mismatch_cheap = kinds.pop("mismatch_cheap")
+        assert mismatch_legacy == ["legacy"]
+        assert mismatch_cheap == ["cheap"]
         assert all(k == ["cheap"] for k in kinds.values()), kinds  # the cheap dummy stands in where there is no row
         assert user_token.legacy_padding_seconds() > 0
         for ok in ((ALICE, good), (BOB, LEGACY_SECRET)):

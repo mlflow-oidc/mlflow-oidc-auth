@@ -1045,9 +1045,12 @@ class TestProvisioningMarkerIsPerUsername:
         assert not mw._is_provisioning(a) and not mw._PROVISIONING, "cleaned up in finally"
 
     def test_the_marker_is_removed_when_provisioning_raises(self):
-        with pytest.raises(RuntimeError):
+        def provision_and_fail():
             with mw._provisioning("x@example.com"):
                 raise RuntimeError("boom")
+
+        with pytest.raises(RuntimeError):
+            provision_and_fail()
         assert not mw._PROVISIONING
 
 

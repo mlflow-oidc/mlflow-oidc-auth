@@ -712,12 +712,6 @@ class TestAFailedRefreshIsNotAnOutage:
         provider.jwks_uri = None
         provider.discovery_url = URL
 
-        class Decoder:
-            def decode(self, token, jwks, claims_options=None):
-                if token == "tampered":
-                    raise BadSignatureError("bad")
-                return {"sub": "ok"}
-
         class Payload(dict):
             def validate(self):
                 pass
@@ -875,8 +869,6 @@ class TestRotationByUnknownKidAndColdCache:
 
     @pytest.mark.asyncio
     async def test_a_pool_leader_that_meets_another_flight_awaits_it_and_retries_once(self):
-        import asyncio
-
         lead = auth._JwksFlight()
         lead.key = ("t", "k")
         auth._jwks_flights[lead.key] = lead
