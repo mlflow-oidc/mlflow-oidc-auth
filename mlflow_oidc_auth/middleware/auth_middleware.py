@@ -551,7 +551,7 @@ def _log_traceback(message: str, error: BaseException) -> None:
 
     chain = list(_error_chain(error))
     if len(chain) == 1 and not isinstance(error, sa_exc.SQLAlchemyError):
-        logger.debug(message, exc_info=True)  # a wrapper or a database error carries the statement parameters in its text
+        logger.debug(message, exc_info=True)  # only a lone, non-database exception: a wrapper or a database error carries the statement parameters in its text
 
 
 def _is_store_fault(error: BaseException) -> bool:
@@ -1132,6 +1132,9 @@ def _external_binding_denial(username: str, provider, subject: str, is_admin: bo
         if subjects:
             return "" if subject in subjects else refusal
         if set(identities) == {("default", username)}:
+            if is_admin:
+                # An administrator account is bound when created, by an administrator: the placeholder is not that.
+                return "an external administrator service account has no subject bound"
             # Only the identity migration's placeholder: the account is bound to the subject equal to its own
             # name on provider ``default``, and to nothing else. Never adopted for another subject or provider.
             return "" if provider.id == "default" and subject == username else refusal
@@ -1999,7 +2002,17 @@ class AuthMiddleware(BaseHTTPMiddleware):
                         # exactly the sessions that cannot be revoked.
                         return False, None, "No session authentication"
 
-                    resolved = store.resolve_auth_session(session_id)
+                    try:
+                        # Off the event loop, on the pool that holds the other auth-path lookups (same statements).
+                        resolved = await _AUTH_DB_POOL.run(store.resolve_auth_session, session_id, timeout=PROVISION_WAIT_SECONDS)
+                    except AuthUnavailable as e:
+                        _log_refusal("session_store", "Session lookup refused, the auth pool is unavailable: %s" % type(e).__name__)
+                        return False, None, _UNAVAILABLE_MESSAGE  # not judged: the session is kept
+                    except Exception as e:
+                        if _is_store_unavailable(e):
+                            _log_refusal("session_store", "Session lookup refused, the user store is unavailable: %s" % type(e).__name__)
+                            return False, None, _UNAVAILABLE_MESSAGE  # the session is kept: nothing says it is invalid
+                        raise
                     if resolved is None:
                         # Unknown, revoked or expired — indistinguishable on purpose.
                         session.clear()

@@ -2,6 +2,7 @@
 
 import os
 import sys
+import threading
 
 import dotenv
 import pytest
@@ -162,6 +163,13 @@ def _reset_auth_process_state():
     _mw._denial_audit_seen.clear()
     _mw._NOT_PROVISIONABLE.clear()
     _mw._PROVISIONING.clear()
+    _mw._plugin_alive = 0
+    _mw._plugin_inflight.clear()
+    _mw._provisioning_lock = threading.Lock()
+    _auth._jwks_validation_origin.set(None)  # the default: no test inherits another's origin
+    from mlflow_oidc_auth.repository import user_token as _user_token
+
+    _user_token._unmeasurable_warned.clear()
     _mw._bad_credentials_state.update(known=_mw._new_bad_credentials_state(), unknown=_mw._new_bad_credentials_state())
 
 

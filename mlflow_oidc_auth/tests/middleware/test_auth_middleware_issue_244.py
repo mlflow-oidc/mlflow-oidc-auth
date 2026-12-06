@@ -2780,21 +2780,19 @@ class TestAPlaceholderOnlyBindingIsBound:
             result = mw._external_binding_denial("svc@x", provider, subject, is_admin, slow=slow)
         return result, repo, audit
 
-    @pytest.mark.parametrize("is_admin", [False, True])
     @pytest.mark.parametrize("slow", [False, True])
-    def test_default_with_subject_equal_to_username_is_accepted_without_a_write_or_audit(self, is_admin, slow):
+    def test_default_with_subject_equal_to_username_is_accepted_without_a_write_or_audit(self, slow):
         for _ in range(3):  # across cache expiry: never a link or a duplicate audit
-            result, repo, audit = self._run("default", "svc@x", is_admin, slow)
+            result, repo, audit = self._run("default", "svc@x", False, slow)
             assert result == ""
             repo.link.assert_not_called()
             repo.unlink.assert_not_called()
             audit.assert_not_called()
 
-    @pytest.mark.parametrize("is_admin", [False, True])
     @pytest.mark.parametrize("slow", [False, True])
     @pytest.mark.parametrize("provider_id,subject", [("default", "someone-else"), ("other", "svc@x"), ("other", "other-subject")])
-    def test_another_subject_or_provider_is_refused_and_nothing_is_written(self, provider_id, subject, is_admin, slow):
-        result, repo, audit = self._run(provider_id, subject, is_admin, slow)
+    def test_another_subject_or_provider_is_refused_and_nothing_is_written(self, provider_id, subject, slow):
+        result, repo, audit = self._run(provider_id, subject, False, slow)
         assert "bound to another subject" in result
         repo.link.assert_not_called()
         repo.unlink.assert_not_called()
@@ -2891,3 +2889,58 @@ class TestLifespanStopsTheLegacyRefresher:
                 refresher.assert_not_called()
         pools.assert_called_once()
         refresher.assert_called_once()
+
+
+@pytest.mark.parametrize("slow", [False, True])
+@pytest.mark.parametrize("provider_id,subject", [("default", "svc@x"), ("default", "someone-else"), ("other", "svc@x")])
+def test_a_placeholder_only_external_administrator_is_refused_whatever_the_token(provider_id, subject, slow):
+    result, repo, audit = TestAPlaceholderOnlyBindingIsBound._run(provider_id, subject, True, slow)
+    assert result == "an external administrator service account has no subject bound"
+    repo.link.assert_not_called()
+    repo.unlink.assert_not_called()
+    audit.assert_not_called()
+
+
+class TestASessionLookupOffTheLoopKeepsTheSessionOnAnOutage:
+    @staticmethod
+    def _request(session):
+        request = MagicMock()
+        request.session = session
+        request.state = MagicMock()
+        return request
+
+    @pytest.mark.asyncio
+    async def test_a_store_outage_is_a_503_and_the_cookie_is_kept(self, middleware):
+        from sqlalchemy import exc as sa_exc
+
+        session = {"session_id": "sid-1"}
+        with patch.object(
+            mw, "store", MagicMock(resolve_auth_session=MagicMock(side_effect=sa_exc.OperationalError("SELECT", {}, Exception("connection refused"))))
+        ):
+            result = await middleware._authenticate_session(self._request(session))
+        assert result == (False, None, mw._UNAVAILABLE_MESSAGE)
+        assert session == {"session_id": "sid-1"}
+
+    @pytest.mark.asyncio
+    async def test_a_saturated_pool_is_a_503_and_the_cookie_is_kept(self, middleware):
+        session = {"session_id": "sid-1"}
+        with patch.object(mw._AUTH_DB_POOL, "run", side_effect=auth_module.AuthUnavailable("full")):
+            result = await middleware._authenticate_session(self._request(session))
+        assert result == (False, None, mw._UNAVAILABLE_MESSAGE)
+        assert session == {"session_id": "sid-1"}
+
+    @pytest.mark.asyncio
+    async def test_the_lookup_runs_off_the_event_loop(self, middleware):
+        import threading as _threading
+
+        seen = []
+
+        def resolve(session_id):
+            seen.append(_threading.current_thread())
+            return None
+
+        session = {"session_id": "sid-1"}
+        with patch.object(mw, "store", MagicMock(resolve_auth_session=resolve)):
+            result = await middleware._authenticate_session(self._request(session))
+        assert result == (False, None, "Session not recognised") and session == {}
+        assert seen and seen[0] is not _threading.main_thread()

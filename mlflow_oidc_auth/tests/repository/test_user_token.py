@@ -719,7 +719,31 @@ def test_noting_a_write_without_a_measured_cost_falls_back_to_the_default_and_as
     user_token._legacy_state.update(exists=False, cost=0.0, rescan_soon=False)
     user_token.note_legacy_hash_written()
     assert user_token._legacy_state["rescan_soon"] is True
-    assert user_token.legacy_padding_seconds() == user_token.default_method_cost() > 0
+    # Nothing was measured by the note itself: padding fails safe with a constant, then with the default cost once known.
+    assert user_token.legacy_padding_seconds() == user_token._UNMEASURED_PADDING_SECONDS
+    measured = user_token.default_method_cost()
+    assert user_token.legacy_padding_seconds() == measured > 0
+
+
+def test_inserting_a_token_runs_no_hash_inside_the_transaction_beyond_its_own(store):
+    from unittest.mock import patch
+
+    from mlflow_oidc_auth.repository import user_token
+
+    with (
+        patch.object(user_token, "default_method_cost", side_effect=AssertionError("measured inside _insert")),
+        patch.object(user_token, "_measure_hash_cost", side_effect=AssertionError("measured inside _insert")),
+        patch.object(user_token, "_hash_kind", return_value=user_token._LEGACY),
+    ):
+        user_token.note_legacy_hash_written()
+        store.create_user("insert-user@example.com", "I")
+        store.create_user_token(
+            "insert-user@example.com",
+            "t",
+            __import__("datetime").datetime.now(__import__("datetime").timezone.utc) + __import__("datetime").timedelta(days=1),
+            created_by="insert-user@example.com",
+        )
+    assert user_token._legacy_state["exists"] is True and user_token._legacy_state["rescan_soon"] is True
 
 
 def test_a_failed_first_scan_retries_soon_and_pads_conservatively_meanwhile(tmp_path):

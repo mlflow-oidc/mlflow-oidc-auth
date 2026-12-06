@@ -364,8 +364,8 @@ def legacy_padding_seconds() -> float:
     not zero.
 
     Returns:
-        The measured cost while legacy secrets exist; before the first scan the default-method cost, or a
-        conservative constant while that is not yet measured; else 0.0.
+        The measured cost while legacy secrets exist (the default-method cost, or a conservative constant, until
+        it is measured); before the first scan the same; else 0.0.
     """
     _restart_refresher_if_forked()
     with _legacy_lock:
@@ -373,20 +373,22 @@ def legacy_padding_seconds() -> float:
         if exists is None:
             # Never 0 before the first scan: the measured default cost, or a constant until it is measured.
             return float(_default_cost["seconds"] or _UNMEASURED_PADDING_SECONDS)
-        return float(_legacy_state.get("cost") or 0.0) if exists else 0.0
+        if not exists:
+            return 0.0
+        # A legacy row was just noted and not yet measured: fail safe with the default-method cost, never 0.
+        return float(_legacy_state.get("cost") or _default_cost["seconds"] or _UNMEASURED_PADDING_SECONDS)
 
 
 def note_legacy_hash_written() -> None:
     """Record that a legacy-style row may now exist, and ask for a rescan within the retry interval.
 
     Padding uses the last measured cost, or the default-method cost when none was measured, until the
-    rescan says otherwise.
+    rescan says otherwise. Records the flag only; it never measures.
     """
-    cost = default_method_cost() if not _legacy_state.get("cost") else None
+    # Only the flag: nothing is hashed here, because the caller is inside a transaction. The padding cost is measured
+    # in the background, outside any transaction, by the rescan this asks for; until then the padding fails safe.
     with _legacy_lock:
         _legacy_state.update(exists=True, rescan_soon=True)
-        if cost is not None:
-            _legacy_state["cost"] = cost
 
 
 _cheap_cost: dict = {"seconds": None}
