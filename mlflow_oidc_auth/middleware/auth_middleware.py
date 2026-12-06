@@ -8,6 +8,7 @@ Authorization (what the user can do) is handled by RBACMiddleware.
 
 import base64
 import hashlib
+import logging
 import os
 import threading
 import time
@@ -75,24 +76,58 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 # ContextVars the request needs (``_WORKLOAD_BEARER``, ``_BEARER_IDENTITY``): those are set on the
 # loop from what the lookups return. The statement count is unchanged: the same calls, elsewhere.
 _AUTH_DB_POOL = BoundedPool(workers=8, name="mlflow-oidc-auth-db")
+# Striped, so memory is bounded however many usernames appear: first-request provisioning of one account is serialized.
+_PROVISION_LOCKS = [threading.Lock() for _ in range(64)]
+
+
+_CONNECTION_FAULT_MARKERS = (
+    "connection",
+    "could not connect",
+    "timeout",
+    "timed out",
+    "server closed",
+    "too many clients",
+    "terminating connection",
+    "lost connection",
+    "can't connect",
+    "database is locked",
+)
 
 
 def _is_store_unavailable(error: BaseException) -> bool:
-    """Whether ``error`` is the database being unreachable or too slow, as opposed to a fault of the credential.
+    """Whether ``error`` is the database being unreachable or too slow, as opposed to a fault of the credential or the schema.
+
+    Only connection-level failures count: an invalidated connection, a pool or built-in timeout, an
+    ``InterfaceError``, and an ``OperationalError`` whose DBAPI error class or message names a
+    connection or a timeout. A missing table, an unopenable SQLite file or a data error are not
+    "try again shortly": they are real faults that stay a 401 and are logged at ERROR.
 
     Parameters:
         error: What the verification raised.
 
     Returns:
-        True for a connection-level or timeout failure (``OperationalError``, ``InterfaceError``, an
-        invalidated connection, a pool or built-in timeout); False for anything else, e.g. a
-        ``DataError`` from a NUL byte or a ``ValueError`` from a malformed stored hash.
+        True for a connection-level or timeout failure; False for anything else.
     """
     from sqlalchemy import exc as sa_exc
 
-    if isinstance(error, (sa_exc.OperationalError, sa_exc.InterfaceError, sa_exc.TimeoutError, TimeoutError)):
+    if isinstance(error, (sa_exc.InterfaceError, sa_exc.TimeoutError, TimeoutError)):
         return True
-    return isinstance(error, sa_exc.DBAPIError) and bool(error.connection_invalidated)
+    if isinstance(error, sa_exc.DBAPIError):
+        if error.connection_invalidated:
+            return True
+        if isinstance(error, sa_exc.OperationalError):
+            original = getattr(error, "orig", None)
+            name = type(original).__name__.lower() if original is not None else ""
+            text = str(original if original is not None else error).lower()
+            return "connection" in name or "timeout" in name or any(marker in text for marker in _CONNECTION_FAULT_MARKERS)
+    return False
+
+
+def _is_store_fault(error: BaseException) -> bool:
+    """Whether ``error`` is a database fault (a missing table, an unopenable file), not a fault of the credential."""
+    from sqlalchemy import exc as sa_exc
+
+    return isinstance(error, sa_exc.DatabaseError) and not isinstance(error, sa_exc.DataError)
 
 
 def _authenticate_basic_auth_sync(username: str, password: str) -> Union[TokenCheck, bool]:
@@ -700,9 +735,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return False, None, _UNAVAILABLE_MESSAGE
         except Exception as e:
             if not _is_store_unavailable(e):
-                # Anything else (a NUL byte in the secret, a malformed stored hash) is what it always
-                # was: the credential does not authenticate.
-                logger.warning("Basic auth error: %s: %s", type(e).__name__, e)
+                # Anything else (a NUL byte in the secret, a malformed stored hash, a missing table)
+                # is what it always was: the credential does not authenticate. A store fault that is
+                # not a connection problem is an operator's to fix, so it is logged at ERROR.
+                level = logging.ERROR if _is_store_fault(e) else logging.WARNING
+                logger.log(level, "Basic auth error: %s: %s", type(e).__name__, e)
                 logger.debug("Basic auth error traceback", exc_info=True)
                 return False, None, "Invalid basic auth format"
             # The store could not answer (database down, lock timeout...): the credential was not
@@ -786,6 +823,31 @@ class AuthMiddleware(BaseHTTPMiddleware):
             )
         else:
             logger.debug("Basic auth credentials rejected for %r (%s)", claimed, reason)
+
+    def _provision_and_bind(self, provider, payload, username: str, token: str, creating: bool) -> bool:
+        """Provision the account on first bearer use and check the identity is bound to it, as one unit.
+
+        Serialized per username (striped locks, so memory is bounded): of several first requests for
+        one account, the first provisions and links, and the others wait for that and then find the
+        account bound to the identity, rather than racing it (a loser failing to create, or checking
+        the binding before the leader wrote it). A different identity claiming the same name still
+        finds the binding owned by someone else and is refused.
+
+        Parameters:
+            provider: The provider that validated the token.
+            payload: The validated claims.
+            username: The username the token acts as.
+            token: The raw bearer token (for group detection).
+            creating: Whether the identity would create the account (:func:`_bearer_identity`).
+
+        Returns:
+            False when the token must be refused as "cannot be used here".
+        """
+        if not creating and not config.OIDC_PROVISION_ON_BEARER_AUTH:
+            return True
+        with _PROVISION_LOCKS[hash(username) % len(_PROVISION_LOCKS)]:
+            self._maybe_provision_bearer_user(username, token, payload)
+            return not creating or _bound_to_identity(provider, payload, username)
 
     def _maybe_provision_bearer_user(self, username: str, token: str, payload) -> None:
         """Issue #262 (Layer 2): create a permission-DB record on first bearer authentication.
@@ -1083,8 +1145,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             if username is None:
                 return False, None, "This account cannot be used here"
 
-            await _AUTH_DB_POOL.run(self._maybe_provision_bearer_user, username, token, payload)
-            if creating and not await _AUTH_DB_POOL.run(_bound_to_identity, provider, payload, username):
+            if not await _AUTH_DB_POOL.run(self._provision_and_bind, provider, payload, username, token, creating):
                 return False, None, "This account cannot be used here"
             subject = payload.get("sub")
             _BEARER_IDENTITY.set((provider, subject.strip() if isinstance(subject, str) else ""))
@@ -1402,6 +1463,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
             else:
                 try:
                     is_admin, is_active, denial_reason, account = await _AUTH_DB_POOL.run(self._get_user_auth_facts, username)
+                    refusal = None
+                    if is_active:
+                        method = _auth_method(request, workload_bearer=workload_bearer)
+                        # May list, link, unlink and audit (external bindings): blocking database work.
+                        refusal = await _AUTH_DB_POOL.run(_service_account_denial, username, account[0], account[1], method, bearer_identity, is_admin)
                 except AuthUnavailable as e:
                     _log_refusal("auth_db", "Authentication lookup refused, queue full: %s" % type(e).__name__)
                     return JSONResponse(
@@ -1410,8 +1476,6 @@ class AuthMiddleware(BaseHTTPMiddleware):
                         headers={"Retry-After": str(_UNAVAILABLE_RETRY_AFTER_SECONDS)},
                     )
                 if is_active:
-                    method = _auth_method(request, workload_bearer=workload_bearer)
-                    refusal = _service_account_denial(username, account[0], account[1], method, bearer_identity, is_admin)
                     if refusal:
                         logger.info("Authentication denied for service account %s on %s: %s", username, path, refusal)
                         if _should_audit_denial(username, DENIAL_SERVICE_ACCOUNT_SOURCE):

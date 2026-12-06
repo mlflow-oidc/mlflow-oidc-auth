@@ -734,3 +734,42 @@ def test_reserved_provider_ids_are_refused(provider_id):
 
     assert result.providers == []
     assert any("is reserved" in error for error in result.errors)
+
+
+class TestConcurrentFirstRequestsProvisionOnce:
+    """Provisioning and the identity link are one unit, serialized per username (#244)."""
+
+    CLAIMS = {"sub": "partner-new-sub", "email": "first@partner.example", "groups": ["mlflow-users"]}
+
+    def _parallel(self, claims_list):
+        async def run():
+            middleware = AuthMiddleware(app=MagicMock())
+            with (
+                patch.object(auth_middleware, "validate_token", side_effect=claims_list),
+                patch.object(AuthMiddleware, "_provider_for", return_value=PARTNER),
+            ):
+                return await asyncio.gather(*[middleware._authenticate_bearer_token("Bearer token") for _ in claims_list])
+
+        return asyncio.run(run())
+
+    def test_five_parallel_first_requests_all_succeed_with_one_user_and_one_link(self, store, providers, monkeypatch):
+        from mlflow_oidc_auth.db.models import SqlUser
+        from mlflow_oidc_auth.db.models.identity import SqlUserIdentity
+
+        _enable_provisioning(monkeypatch)
+        results = self._parallel([dict(self.CLAIMS) for _ in range(5)])
+        assert [(ok, name) for ok, name, _ in results] == [(True, "first@partner.example")] * 5
+        with store.engine.begin() as conn:
+            users = conn.execute(SqlUser.__table__.select().where(SqlUser.__table__.c.username == "first@partner.example")).fetchall()
+            links = conn.execute(SqlUserIdentity.__table__.select().where(SqlUserIdentity.__table__.c.subject == "partner-new-sub")).fetchall()
+        assert len(users) == 1 and len(links) == 1
+
+    def test_a_conflicting_identity_on_the_same_name_is_still_refused(self, store, providers, monkeypatch):
+        _enable_provisioning(monkeypatch)
+        first = self._parallel([dict(self.CLAIMS)])
+        assert first[0][0] is True
+        other = dict(self.CLAIMS, sub="partner-someone-else")
+        assert [ok for ok, _, _ in self._parallel([other, other])] == [False, False]
+
+    def test_the_lock_table_is_bounded(self):
+        assert len(auth_middleware._PROVISION_LOCKS) == 64

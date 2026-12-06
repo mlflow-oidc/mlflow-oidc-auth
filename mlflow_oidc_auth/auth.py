@@ -187,7 +187,9 @@ def _get_oidc_jwks(force_refresh: bool = False) -> dict:
 
     Results are cached for ``OIDC_JWKS_CACHE_TTL_SECONDS`` (default 300s) to
     avoid hitting the OIDC provider on every token validation. ``force_refresh`` is used on
-    ``BadSignatureError`` or an unknown ``kid`` to handle key rotation (at most one refresh fetch per key per window; inside it the cached keys are used, and an unknown ``kid`` is then answered 503); see :func:`_load_jwks` for what it guarantees.
+    ``BadSignatureError`` or an unknown ``kid`` to handle key rotation. At most one refresh fetch
+    per key per window; inside it the cached keys are used, and an unknown ``kid`` is then answered
+    503. See :func:`_load_jwks` for what it guarantees.
 
     Parameters:
         force_refresh: If True, return keys from a fetch that began after this call, unless a
@@ -526,17 +528,22 @@ def _fetch_jwks(
         # Redirects are not followed on either fetch: this decides which signatures are valid,
         # so a 302 must be a visible configuration error rather than a silent change of source.
         return _get_json(jwks_uri, timeout=timeout, verify=verify, **extra)
+    except (requests.exceptions.SSLError, requests.exceptions.ProxyError) as e:
+        # A certificate that does not verify or a proxy that does not work is configuration, not weather:
+        # retrying does not fix it. (Both are ConnectionErrors, hence checked first.)
+        _log_permanent_fetch_fault(label, e)
+        raise JwksFetchPermanent(f"JWKS source for {label} is misconfigured: {type(e).__name__}") from e
     except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, TimeoutError, JwksFetchFailed) as e:
         # The IdP could not be reached or answered with a server fault: transient and retryable.
-        logger.error("Failed to fetch JWKS for %s: %s", label, e)
+        _log_transient_fetch_fault(label, e)
         raise
     except JwksFetchPermanent as e:
         _log_permanent_fetch_fault(label, e)
         raise
     except requests.exceptions.HTTPError as e:
         status = getattr(getattr(e, "response", None), "status_code", None)
-        if status is None or (isinstance(status, int) and (status >= 500 or status == 429)):
-            logger.error("Failed to fetch JWKS for %s: %s", label, e)
+        if status is None or (isinstance(status, int) and (status >= 500 or status in _TRANSIENT_STATUSES)):
+            _log_transient_fetch_fault(label, e)
             raise JwksFetchFailed(f"JWKS source answered {status or 'with an error'}") from e
         _log_permanent_fetch_fault(label, e)
         raise JwksFetchPermanent(f"JWKS source for {label} is misconfigured: HTTPError") from e
@@ -566,7 +573,7 @@ def _get_json(url: str, **kwargs: Any) -> Any:
     """
     response = http_client.get(url, allow_redirects=False, **kwargs)
     status = getattr(response, "status_code", 200)
-    if isinstance(status, int) and (status >= 500 or status == 429):
+    if isinstance(status, int) and (status >= 500 or status in _TRANSIENT_STATUSES):
         raise JwksFetchFailed(f"JWKS source answered {status}")
     if isinstance(status, int) and status >= 400:
         raise JwksFetchPermanent(f"JWKS source answered {status}")
@@ -576,8 +583,24 @@ def _get_json(url: str, **kwargs: Any) -> Any:
         raise JwksFetchPermanent("JWKS source returned a body that is not JSON") from e
 
 
+# Not 5xx but still "try again": too many requests, request timeout, too early.
+_TRANSIENT_STATUSES = frozenset({408, 425, 429})
 _fetch_fault_log: dict = {}
 _fetch_fault_log_lock = threading.Lock()
+
+
+def _log_transient_fetch_fault(label: str, error: BaseException) -> None:
+    """Log a transient fetch failure: ERROR once a minute per source, DEBUG after (an outage must not flood the log)."""
+    now = time.monotonic()
+    with _fetch_fault_log_lock:
+        last = _fetch_fault_log.get(("transient", label))
+        loud = last is None or now - last >= 60.0
+        if loud:
+            _fetch_fault_log[("transient", label)] = now
+    if loud:
+        logger.error("Failed to fetch JWKS for %s: %s", label, error)
+    else:
+        logger.debug("Failed to fetch JWKS for %s: %s", label, error)
 
 
 def _log_permanent_fetch_fault(label: str, error: BaseException) -> None:

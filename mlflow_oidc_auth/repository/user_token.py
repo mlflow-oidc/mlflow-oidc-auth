@@ -165,6 +165,7 @@ def _measure_hash_cost(token_hash: str) -> float:
 
 
 _default_cost: dict = {"seconds": None}
+_UNMEASURED_PADDING_SECONDS = 0.1  # a conservative stand-in until the default method's cost has been measured
 
 
 def default_method_cost() -> float:
@@ -249,10 +250,12 @@ def _start_refresher(repo: "UserTokenRepository") -> None:
             current = owner()
             if current is None or stop.is_set():
                 return
-            wait = LEGACY_FLAG_TTL_SECONDS if current.refresh_legacy_state() else LEGACY_RETRY_SECONDS
-            del current
+            # Cleared before the scan: a write noted while it runs sets the flag again and is rescanned,
+            # instead of being erased by the scan that did not see it.
             with _legacy_lock:
                 _legacy_state["rescan_soon"] = False
+            wait = LEGACY_FLAG_TTL_SECONDS if current.refresh_legacy_state() else LEGACY_RETRY_SECONDS
+            del current
             while wait > 0:  # in slices, so a noted write is picked up within one retry interval
                 slice_seconds = min(wait, LEGACY_RETRY_SECONDS)
                 if stop.wait(slice_seconds):
@@ -291,12 +294,14 @@ def legacy_padding_seconds() -> float:
     not zero.
 
     Returns:
-        The measured cost while legacy secrets exist; the default-method cost before the first scan; else 0.0.
+        The measured cost while legacy secrets exist; before the first scan the default-method cost, or a
+        conservative constant while that is not yet measured; else 0.0.
     """
     with _legacy_lock:
         exists = _legacy_state.get("exists")
         if exists is None:
-            return float(_default_cost["seconds"] or 0.0)
+            # Never 0 before the first scan: the measured default cost, or a constant until it is measured.
+            return float(_default_cost["seconds"] or _UNMEASURED_PADDING_SECONDS)
         return float(_legacy_state.get("cost") or 0.0) if exists else 0.0
 
 

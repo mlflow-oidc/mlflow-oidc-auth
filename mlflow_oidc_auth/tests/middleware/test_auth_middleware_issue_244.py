@@ -569,7 +569,7 @@ class TestStoreErrorIsUnavailableNotACredentialFailure:
         mw._refusal_log.clear()
         mw._denial_audit_seen.clear()
         store = MagicMock()
-        store.check_user_token.side_effect = OperationalError("select", {}, Exception("db down"))
+        store.check_user_token.side_effect = OperationalError("select", {}, Exception("could not connect to server: Connection refused"))
         with patch.object(mw, "store", store), patch.object(mw, "emit_audit_event") as emit:
             result = await middleware._authenticate_basic_auth(_basic("a@example.com", "x"), "203.0.113.9")
         assert result == (False, None, mw._UNAVAILABLE_MESSAGE)
@@ -597,14 +597,44 @@ class TestStoreErrorIsUnavailableNotACredentialFailure:
         assert result == (False, None, "Invalid basic auth format")
         emit.assert_not_called()
 
-    def test_only_infrastructure_errors_count_as_unavailable(self):
-        from sqlalchemy.exc import DataError, InterfaceError, OperationalError
+    def test_only_connection_level_failures_count_as_unavailable(self):
+        from sqlalchemy.exc import DataError, InterfaceError, OperationalError, ProgrammingError
         from sqlalchemy.exc import TimeoutError as PoolTimeout
 
-        for e in (OperationalError("s", {}, Exception()), InterfaceError("s", {}, Exception()), PoolTimeout("pool"), TimeoutError()):
+        class ConnectionRefused(Exception):
+            pass
+
+        invalidated = OperationalError("s", {}, Exception("x"), connection_invalidated=True)
+        for e in (
+            OperationalError("s", {}, Exception("could not connect to server")),
+            OperationalError("s", {}, Exception("connection timed out")),
+            OperationalError("s", {}, ConnectionRefused("refused")),
+            invalidated,
+            InterfaceError("s", {}, Exception()),
+            PoolTimeout("pool"),
+            TimeoutError(),
+        ):
             assert mw._is_store_unavailable(e), e
-        for e in (DataError("s", {}, Exception()), ValueError("x"), RuntimeError("x")):
+        for e in (
+            OperationalError("s", {}, Exception("no such table: user_tokens")),
+            OperationalError("s", {}, Exception("unable to open database file")),
+            ProgrammingError("s", {}, Exception("relation does not exist")),
+            DataError("s", {}, Exception()),
+            ValueError("x"),
+            RuntimeError("x"),
+        ):
             assert not mw._is_store_unavailable(e), e
+
+    @pytest.mark.asyncio
+    async def test_a_missing_table_stays_a_401_and_is_logged_at_error(self, middleware, caplog):
+        from sqlalchemy.exc import OperationalError
+
+        store = MagicMock()
+        store.check_user_token.side_effect = OperationalError("select", {}, Exception("no such table: user_tokens"))
+        with patch.object(mw, "store", store), patch.object(mw, "emit_audit_event"), caplog.at_level(logging.WARNING):
+            result = await middleware._authenticate_basic_auth(_basic("a@example.com", "x"))
+        assert result == (False, None, "Invalid basic auth format")
+        assert [r.levelno for r in caplog.records if "Basic auth error" in r.getMessage()] == [logging.ERROR]
 
 
 class TestBearerDatabaseWorkRunsOffTheLoop:
@@ -709,3 +739,47 @@ class TestBearerDatabaseWorkRunsOffTheLoop:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                 response = await client.get("/api/2.0/mlflow/experiments/search", headers={"Authorization": "Bearer tok"})
         assert response.status_code == 503 and response.headers["Retry-After"]
+
+
+class TestServiceAccountChecksRunOffTheLoop:
+    @pytest.mark.asyncio
+    async def test_a_blocking_service_account_denial_does_not_stall_the_loop(self):
+        import httpx
+        from fastapi import FastAPI
+
+        started, gate = threading.Event(), threading.Event()
+        threads = []
+
+        def blocking_denial(*args, **kwargs):
+            threads.append(threading.current_thread())
+            started.set()
+            assert gate.wait(10)  # list, link, unlink and audit: blocking database work
+            return ""
+
+        app = FastAPI()
+        app.add_middleware(AuthMiddleware)
+
+        @app.get("/health")
+        async def health():
+            return {"ok": True}
+
+        @app.get("/api/2.0/mlflow/experiments/search")
+        async def search():
+            return {}
+
+        async def fake_validate(token, validator=None):
+            return {"email": "user@example.com"}
+
+        with (
+            patch.object(mw, "validate_token_async", fake_validate),
+            patch.object(AuthMiddleware, "_provider_for", return_value=None),
+            patch.object(AuthMiddleware, "_get_user_auth_facts", lambda self, u: (False, True, "", (True, "oidc"))),
+            patch.object(mw, "_service_account_denial", blocking_denial),
+        ):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                protected = asyncio.create_task(client.get("/api/2.0/mlflow/experiments/search", headers={"Authorization": "Bearer tok"}))
+                assert await asyncio.get_running_loop().run_in_executor(None, started.wait, 10)
+                assert (await asyncio.wait_for(client.get("/health"), timeout=10)).status_code == 200 and not protected.done()
+                gate.set()
+                assert (await protected).status_code == 200
+        assert threads[0].name.startswith("mlflow-oidc-auth-db")

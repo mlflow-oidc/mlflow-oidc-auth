@@ -950,7 +950,7 @@ class TestOnlyTheFetchPathIsRetryable:
             response.json.return_value = body if body is not None else {"keys": []}
         return response
 
-    @pytest.mark.parametrize("status", [500, 502, 503, 429])
+    @pytest.mark.parametrize("status", [500, 502, 503, 429, 408, 425])
     def test_server_faults_and_rate_limits_are_transient(self, status):
         with pytest.raises(auth.JwksFetchFailed):
             self._fetch(lambda url, **kw: self._response(status))
@@ -982,6 +982,36 @@ class TestOnlyTheFetchPathIsRetryable:
     def test_other_4xx_is_permanent(self, status):
         with pytest.raises(auth.JwksFetchPermanent):
             self._fetch(lambda url, **kw: self._response(status))
+
+    @pytest.mark.parametrize("failure", [requests.exceptions.SSLError("bad cert"), requests.exceptions.ProxyError("proxy refused")])
+    def test_a_certificate_or_proxy_fault_is_permanent_and_logged_once_per_window(self, failure, caplog):
+        import logging
+
+        auth._fetch_fault_log.clear()
+
+        def get(url, **kw):
+            raise failure
+
+        with caplog.at_level(logging.DEBUG, logger=auth.logger.name):
+            for _ in range(3):
+                with pytest.raises(auth.JwksFetchPermanent):
+                    self._fetch(get)
+        levels = [r.levelno for r in caplog.records if "provider p1" in r.getMessage()]
+        assert levels == [logging.ERROR, logging.DEBUG, logging.DEBUG]
+
+    def test_a_transient_failure_is_logged_at_error_once_per_window_too(self, caplog):
+        import logging
+
+        auth._fetch_fault_log.clear()
+
+        def get(url, **kw):
+            raise requests.exceptions.ConnectionError("refused")
+
+        with caplog.at_level(logging.DEBUG, logger=auth.logger.name):
+            for _ in range(3):
+                with pytest.raises(requests.exceptions.ConnectionError):
+                    self._fetch(get)
+        assert [r.levelno for r in caplog.records if "Failed to fetch JWKS" in r.getMessage()] == [logging.ERROR, logging.DEBUG, logging.DEBUG]
 
     def test_an_html_or_bad_json_body_is_permanent(self):
         with pytest.raises(auth.JwksFetchPermanent):

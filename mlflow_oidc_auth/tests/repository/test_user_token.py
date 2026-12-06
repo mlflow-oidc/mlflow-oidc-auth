@@ -777,3 +777,51 @@ def test_a_replaced_repository_cannot_overwrite_the_newer_state_even_mid_scan(tm
     assert old.user_token_repo.refresh_legacy_state() is True
     assert user_token._legacy_state["exists"] is False
     user_token.stop_legacy_refresher()
+
+
+def test_before_the_default_cost_is_measured_padding_is_a_constant_never_zero():
+    from mlflow_oidc_auth.repository import user_token
+
+    user_token._legacy_state.update(exists=None, cost=0.0)
+    previous = user_token._default_cost["seconds"]
+    user_token._default_cost["seconds"] = None
+    try:
+        assert user_token.legacy_padding_seconds() == user_token._UNMEASURED_PADDING_SECONDS > 0
+    finally:
+        user_token._default_cost["seconds"] = previous
+
+
+def test_a_write_noted_while_a_scan_runs_is_rescanned_not_erased(tmp_path):
+    import threading
+    from unittest.mock import patch
+
+    from mlflow_oidc_auth.repository import user_token
+    from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
+
+    user_token.stop_legacy_refresher(join=True)
+    in_scan, proceed, second_scan = threading.Event(), threading.Event(), threading.Event()
+    scans = []
+
+    def slow_scan(self):
+        scans.append(1)
+        if len(scans) == 1:
+            in_scan.set()
+            assert proceed.wait(10)
+        else:
+            second_scan.set()
+        return True
+
+    fresh = SqlAlchemyStore()
+    RealEvent = user_token.threading.Event
+
+    class FastSlices(RealEvent):
+        def wait(self, timeout=None):
+            return super().wait(0.01 if timeout == user_token.LEGACY_RETRY_SECONDS else timeout)
+
+    with patch.object(user_token.UserTokenRepository, "refresh_legacy_state", slow_scan), patch.object(user_token.threading, "Event", FastSlices):
+        fresh.init_db(f"sqlite:///{tmp_path / 'race.db'}")
+        assert in_scan.wait(10)
+        user_token.note_legacy_hash_written()  # lands mid-scan
+        proceed.set()
+        assert second_scan.wait(10), "the noted write was erased instead of being rescanned"
+    user_token.stop_legacy_refresher(join=True)
