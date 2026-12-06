@@ -67,9 +67,9 @@ from mlflow_oidc_auth.utils.batch_permissions import (
     filter_manageable_gateway_endpoints,
     filter_manageable_gateway_model_definitions,
     filter_manageable_gateway_secrets,
-    gate_header_less,
+    resolve_named_rows,
 )
-from mlflow_oidc_auth.utils.grant_context import GATEWAY_ENDPOINT, GATEWAY_MODEL_DEFINITION, GATEWAY_SECRET, load_grant_context, resolve
+from mlflow_oidc_auth.utils.grant_context import GATEWAY_ENDPOINT, GATEWAY_MODEL_DEFINITION, GATEWAY_SECRET
 
 from ._permission_routes import ADMIN, CALLER, SCORER_KEYS, USER, Failure, Route, add_route, exact_routes, pattern_fields, regex_names, regex_routes
 from ._prefix import USER_PERMISSIONS_ROUTER_PREFIX
@@ -556,15 +556,10 @@ def _gateway_routes(
         if other_user:
             # Drop what the caller cannot manage first, so only the survivors resolve the target user.
             resources = manageable(a.current_username, resources)
+        # One bulk context resolves every row; a row that fails is left out, not a 500. A header-less
+        # request's fallback rows are held to the served workspace and skip the fallback counters.
         results: list[NamedPermissionSummary] = []
-        # One bulk context resolves every row. A header-less request's fallback rows are held to the served
-        # workspace and do not count toward the fallback counters, as in every other list.
-        ctx = load_grant_context(a.username, bulk=True)
-        for resource in resources:
-            resource_name = name_of(resource)
-            if not resource_name:
-                continue
-            perm_result = gate_header_less(ctx, resolve(ctx, resource_type, resource_name, record_fallback=not ctx.names_no_workspace))
+        for _, resource_name, perm_result in resolve_named_rows(a.username, resource_type, resources, name_of):
             if a.is_admin or other_user or perm_result.permission.name != NO_PERMISSIONS.name:
                 results.append(NamedPermissionSummary(name=resource_name, permission=perm_result.permission.name, kind=perm_result.kind))
         return results

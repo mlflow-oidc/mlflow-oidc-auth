@@ -693,6 +693,9 @@ class GrantContext:
     def served_workspace(self) -> str:
         """The workspace a header-less request is served from: its grant workspace, the one source.
 
+        The Flask hook (``hooks.after_request``) derives it separately, with ``resolve_entity_workspace_name``;
+        the parity test ``test_the_served_workspace_is_the_one_mlflows_search_runs_in`` is the drift guard.
+
         MLflow's own search of such a request runs in ``resolve_entity_workspace_name(None)``;
         ``grant_workspace`` (``current_grant_workspace()``) is the same name, since both read MLflow's
         normalized request workspace, then ``MLFLOW_WORKSPACE``, then ``default`` (a parity test pins
@@ -929,13 +932,28 @@ def workspace_fallback(
     return PermissionResult(NO_PERMISSIONS, "workspace-deny")
 
 
+def experiment_in_request_workspace(experiment_id: str) -> bool:
+    """Whether MLflow finds ``experiment_id`` in the request's workspace. Any failure is a no.
+
+    The one public entry to ``utils.permissions``'s check, which cannot be imported at module level
+    (``permissions`` imports this module).
+
+    Parameters:
+        experiment_id: The experiment to look for.
+
+    Returns:
+        True when MLflow finds it.
+    """
+    from mlflow_oidc_auth.utils import permissions
+
+    return permissions._experiment_in_request_workspace(experiment_id)
+
+
 def _in_request_workspace(resource_id: str, resource_workspace: str | None, request_workspace: str) -> bool:
     """Whether an experiment is in the request workspace: from its entity when known, else MLflow."""
     if resource_workspace is not None:
         return resource_workspace == request_workspace
-    from mlflow_oidc_auth.utils import permissions
-
-    return permissions._experiment_in_request_workspace(resource_id)
+    return experiment_in_request_workspace(resource_id)
 
 
 def resolve(

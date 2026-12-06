@@ -25,7 +25,7 @@ from. Instead, the lists of such a request (experiments, models, prompts and the
   workspace); its follow-up action succeeds when sent with that workspace's header.
 """
 
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.models import PermissionResult
@@ -38,6 +38,7 @@ from mlflow_oidc_auth.utils.grant_context import (
     PROMPT,
     REGISTERED_MODEL,
     GrantContext,
+    experiment_in_request_workspace,
     grants_read,
     is_not_found,
     load_grant_context,
@@ -128,9 +129,7 @@ def resolve_experiment_permission_from_context(
     if experiment_workspace is not None or not ctx.names_no_workspace:
         return gate_header_less(ctx, result)
     # No entity to say where the experiment lives: ask MLflow (once per id), as the workspace fallback always did.
-    from mlflow_oidc_auth.utils.permissions import _experiment_in_request_workspace
-
-    return gate_header_less(ctx, result, lambda: ctx.experiment_in_served_workspace(experiment_id, _experiment_in_request_workspace))
+    return gate_header_less(ctx, result, lambda: ctx.experiment_in_served_workspace(experiment_id, experiment_in_request_workspace))
 
 
 def resolve_model_permission_from_context(ctx: GrantContext, model_name: str) -> PermissionResult:
@@ -264,20 +263,27 @@ def filter_manageable_prompts(username: str, prompts: List) -> List:
     return [prompt for prompt in prompts if permissions[prompt.name].permission.can_manage]
 
 
-def _filter_manageable_by_name(username: str, resource_type: str, items: List, name_of: Callable[[Any], str]) -> List:
-    """The items of a gateway listing ``username`` can manage, resolved against one bulk context.
+def resolve_named_rows(username: str, resource_type: str, items: List, name_of: Callable[[Any], str]) -> List[Tuple[Any, str, PermissionResult]]:
+    """The listed items of a name-keyed resource with ``username``'s gated permission, one bulk context.
 
     The workspace fallback applies in the workspace the request names, as the single-resource
     gateway checks (``can_manage_gateway_*``) decide it: a header-less request gets the global
-    default. Every batch and filter in this module judges in that same workspace. An item without
-    a name, or one whose resolution fails, is not manageable (a warning names the exception type).
+    default, held to the served workspace (``gate_header_less``). An item without a name is skipped.
+    A row whose resolution fails is skipped too (fail closed: it is neither manageable nor listed),
+    and one log per request counts the failed rows by exception type, never by name (for a gateway
+    secret the name is the secret's name): at debug when all of them are not-found, else a warning.
 
-    The header-less served-workspace gate and cap apply to these lists too. That is deliberate: with a
-    raised ``DEFAULT_MLFLOW_PERMISSION`` and no ``READ`` on the served workspace the single check may
-    allow what the list omits, but the list is never wider than before.
+    Parameters:
+        username: The user whose permission is resolved.
+        resource_type: A ``grant_context`` resource type.
+        items: The listed resources.
+        name_of: The name of one item ("" to skip it).
+
+    Returns:
+        ``(item, name, result)`` for each row that resolved.
     """
     ctx = load_grant_context(username, bulk=True)
-    manageable = []
+    rows = []
     failures: set = set()
     failed_rows = 0
     all_not_found = True
@@ -286,18 +292,34 @@ def _filter_manageable_by_name(username: str, resource_type: str, items: List, n
         if not name:
             continue
         try:
-            if gate_header_less(ctx, resolve(ctx, resource_type, name, record_fallback=not ctx.names_no_workspace)).permission.can_manage:
-                manageable.append(item)
+            rows.append((item, name, gate_header_less(ctx, resolve(ctx, resource_type, name, record_fallback=not ctx.names_no_workspace))))
         except Exception as error:
-            # Fail closed per row: an error means the row is not manageable. Logged once per request,
-            # by exception type only: for a gateway secret the name is the secret's name.
             failed_rows += 1
             failures.add(type(error).__name__)
             all_not_found = all_not_found and is_not_found(error)
     if failed_rows:
         level = logger.debug if all_not_found else logger.warning
         level("Gateway permission check failed for %d item(s) (%s); treating them as not manageable", failed_rows, ", ".join(sorted(failures)))
-    return manageable
+    return rows
+
+
+def _filter_manageable_by_name(username: str, resource_type: str, items: List, name_of: Callable[[Any], str]) -> List:
+    """The items of a gateway listing ``username`` can manage (see :func:`resolve_named_rows`).
+
+    The header-less served-workspace gate and cap apply to these lists too. That is deliberate: with a
+    raised ``DEFAULT_MLFLOW_PERMISSION`` and no ``READ`` on the served workspace the single check may
+    allow what the list omits, but the list is never wider than before.
+
+    Parameters:
+        username: The user to check permissions for.
+        resource_type: A ``grant_context`` resource type.
+        items: The listed resources.
+        name_of: The name of one item.
+
+    Returns:
+        The items the user can manage.
+    """
+    return [item for item, _, result in resolve_named_rows(username, resource_type, items, name_of) if result.permission.can_manage]
 
 
 def filter_manageable_gateway_endpoints(username: str, endpoints: List) -> List:
