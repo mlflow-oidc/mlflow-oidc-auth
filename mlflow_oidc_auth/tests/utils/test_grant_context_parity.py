@@ -28,6 +28,10 @@ from mlflow.protos.databricks_pb2 import RESOURCE_DOES_NOT_EXIST, ErrorCode
 from mlflow_oidc_auth.bridge.user import clear_auth_context, set_auth_context
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.entities.auth_context import AuthContext
+
+# Imported at collection, never inside a test: the hooks bind the store singleton when first imported, and
+# a first import under the ``world`` fixture would keep that test's store for every later test.
+from mlflow_oidc_auth.hooks import after_request
 from mlflow_oidc_auth.models import PermissionResult
 from mlflow_oidc_auth.permissions import NO_PERMISSIONS, compare_permissions, get_permission, in_regex_grant_order
 from mlflow_oidc_auth.utils import grant_context
@@ -1016,8 +1020,6 @@ def test_a_list_does_not_count_default_permission_fallbacks(world, monkeypatch):
 @pytest.mark.parametrize("served", ["default", "ws-x"])
 def test_the_list_gate_and_the_search_gate_use_the_same_served_workspace(world, served, workspace_permission):
     """``served_scope_denied`` answers as MLflow-search's ``_search_scope_denied`` does, whatever MLflow serves."""
-    from mlflow_oidc_auth.hooks import after_request
-
     store, _ = world
     store.create_user("alice", "Alice")
     if workspace_permission:
