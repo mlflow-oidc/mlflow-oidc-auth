@@ -84,7 +84,7 @@ which the request is denied. The FastAPI bearer dependency uses the same helper,
 share the request task's context variables (`_BEARER_IDENTITY`, `_WORKLOAD_BEARER`), which a
 worker thread cannot write back, and the statement budget above is unchanged.
 
-A rejected basic-auth credential adds no statements: the reason (`TokenCheck`) comes from the
+Every failed access-token credential costs the same time whichever way it fails: one verification of each hash cost class (the cheap pbkdf2 of current tokens and werkzeug's default scrypt that carried-over legacy secrets keep), the real one where a row exists and a dummy for the other, so an unknown account, an unknown prefix and a wrong secret cannot be told apart by latency. The limit: a row hashed with other parameters than those two still costs what it costs. This makes a failed credential about as expensive as a legacy verification, on the single-thread basic-auth executor. A rejected basic-auth credential adds no statements: the reason (`TokenCheck`) comes from the
 lookup that already runs, and is only logged and audited (`auth.denied_bad_credentials`).
 
 ## Baseline

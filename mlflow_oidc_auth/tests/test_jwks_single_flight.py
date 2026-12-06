@@ -199,8 +199,8 @@ def test_a_failed_refresh_does_not_start_the_refresh_cooldown(cache):
         with pytest.raises(requests.exceptions.ConnectionError):
             _load(*cache, force_refresh=True)
         assert "refresh_start" not in auth._jwks_history[("test", "k")]
+        assert "failure" not in auth._jwks_history[("test", "k")], "a failed refresh must not start the key-wide backoff"
         idp.fail = False
-        auth._jwks_history[("test", "k")].pop("failure")
         idp.calls = 0
         _load(*cache, force_refresh=True)
         assert idp.calls == 2, "the next refresh must not be suppressed by the one that failed"
@@ -708,6 +708,105 @@ async def test_an_uncopyable_fetch_error_still_gives_waiters_a_503_path():
     flight = auth._JwksFlight()
     flight.error = Uncopyable("boom")
     flight.done.set()
+
+    def validator(token):
+        return auth._await_jwks_flight(flight)
+
+    with pytest.raises(auth.JwksUnavailable):
+        await auth.validate_token_async("t", validator)
+
+
+class TestAFailedRefreshIsNotAnOutage:
+    def _validator(self, cache, idp):
+        from joserfc.errors import BadSignatureError
+
+        provider = MagicMock(id="p1", jwks_inline=None, jwks_uri=URL, in_cluster=False, discovery_url=None, ca_bundle_path=None)
+        provider.jwks_uri = None
+        provider.discovery_url = URL
+
+        class Decoder:
+            def decode(self, token, jwks, claims_options=None):
+                if token == "forged":
+                    raise BadSignatureError("bad")
+                return {"sub": "ok"}
+
+        class Payload(dict):
+            def validate(self):
+                pass
+
+        patches = [
+            patch.object(auth, "_resolve_provider", return_value=provider),
+            patch.object(auth, "_claims_options_for", return_value=None),
+            patch.object(
+                auth,
+                "_jwt_for",
+                return_value=type(
+                    "D",
+                    (),
+                    {"decode": lambda self, t, j, claims_options=None: (_ for _ in ()).throw(BadSignatureError("bad")) if t == "forged" else Payload(sub="ok")},
+                )(),
+            ),
+            patch.object(auth.http_client, "get", idp.get),
+        ]
+        return provider, patches
+
+    @pytest.mark.asyncio
+    async def test_a_forged_token_during_an_idp_blip_is_401_and_a_cached_key_token_is_still_200(self):
+        from joserfc.errors import BadSignatureError
+
+        idp = FakeIdP()
+        provider, patches = self._validator(None, idp)
+        key = (provider.id, provider.discovery_url)
+        auth._provider_jwks_cache[key] = JWKS
+        try:
+            for p in patches:
+                p.start()
+            idp.fail = True  # the IdP is down from here on
+            with pytest.raises(BadSignatureError):  # not JwksUnavailable: the token failed the keys held
+                await auth.validate_token_async("forged")
+            assert "failure" not in auth._jwks_history.get(("provider", key), {})
+            assert (await auth.validate_token_async("valid"))["sub"] == "ok"  # no 503 for a cached-key token
+        finally:
+            for p in patches:
+                p.stop()
+            auth._provider_jwks_cache.pop(key, None)
+
+
+class TestPoolLeadersNeverBlockOnAnotherFlight:
+    def test_a_leader_thread_meeting_a_foreign_flight_hands_it_back_instead_of_waiting(self, cache):
+        stuck = auth._JwksFlight()
+        stuck.started = 0
+        auth._jwks_flights[("test", "k")] = stuck  # never completes
+        mine = auth._JwksFlight()  # this thread leads some other flight
+        marker = auth._jwks_lead.set(mine)
+        try:
+            with pytest.raises(auth.JwksNeedsFetch) as caught:
+                _load(*cache, force_refresh=True)
+        finally:
+            auth._jwks_lead.reset(marker)
+        assert caught.value.flight is stuck
+
+    @pytest.mark.asyncio
+    async def test_the_async_layer_reports_it_unavailable_rather_than_hanging(self):
+        stuck = auth._JwksFlight()
+        lead = auth._JwksFlight()
+
+        def validator(token):
+            raise auth.JwksNeedsFetch("pool pass", flight=stuck) if not auth._jwks_offline.get() else auth.JwksNeedsFetch("miss", lead=lead)
+
+        with pytest.raises(auth.JwksUnavailable):
+            await auth.validate_token_async("t", validator)
+
+
+@pytest.mark.asyncio
+async def test_waiters_on_an_abandoned_flight_get_a_retryable_failure_not_a_runtime_error():
+    flight = auth._JwksFlight()
+    flight.key = ("test", "k")
+    auth._jwks_flights[flight.key] = flight
+    auth._abandon_flight(flight)
+
+    with pytest.raises(auth.JwksFetchFailed):
+        auth._await_jwks_flight(flight)
 
     def validator(token):
         return auth._await_jwks_flight(flight)

@@ -90,7 +90,10 @@ def _identity_from_middleware(request: Optional[Request]) -> Optional[str]:
     return username if isinstance(username, str) and username else None
 
 
-async def get_username_from_basic_auth(credentials: Optional[HTTPBasicCredentials] = Depends(basic_security), request: Request = None) -> Optional[str]:  # type: ignore[assignment]
+async def get_username_from_basic_auth(
+    credentials: Optional[HTTPBasicCredentials] = Depends(basic_security),
+    request: Request = None,  # type: ignore[assignment]
+) -> Optional[str]:
     """
     Extract and verify the username from basic authentication.
 
@@ -132,8 +135,9 @@ async def get_username_from_basic_auth(credentials: Optional[HTTPBasicCredential
     return None
 
 
-async def get_username_from_bearer_token(  # type: ignore[assignment]
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_security), request: Request = None
+async def get_username_from_bearer_token(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_security),
+    request: Request = None,  # type: ignore[assignment]
 ) -> Optional[str]:
     """
     Extract and validate username from bearer token.
@@ -186,17 +190,25 @@ async def get_username_from_bearer_token(  # type: ignore[assignment]
     return None
 
 
+async def _no_identity() -> Optional[str]:
+    """A dependency that yields None, so a parameter is injected by FastAPI rather than read from the query string."""
+    return None
+
+
 async def get_authenticated_username(
     request: Request,
-    basic_username: Optional[str] = Depends(get_username_from_basic_auth),
-    bearer_username: Optional[str] = Depends(get_username_from_bearer_token),
+    basic_username: Optional[str] = Depends(_no_identity),
+    bearer_username: Optional[str] = Depends(_no_identity),
+    basic_credentials: Optional[HTTPBasicCredentials] = Depends(basic_security),
+    bearer_credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_security),
 ) -> str:
     """
     Get authenticated username using multiple authentication methods.
 
-    This function tries to authenticate the user in the following order:
-    1. Session-based authentication
-    2. Basic authentication (username/password)
+    This function tries to authenticate the user in the following order, and stops at the first
+    that yields one, so a later (and costlier, or fallible) method is not even attempted:
+    1. The identity ``AuthMiddleware`` established, or the server-side session
+    2. Basic authentication (an access token, verified here when the middleware did not)
     3. Bearer token authentication (JWT/OIDC)
 
     Parameters:
@@ -204,9 +216,13 @@ async def get_authenticated_username(
     request : Request
         The FastAPI request object.
     basic_username : Optional[str]
-        Username from basic auth (injected by dependency).
+        A username already verified by the caller (not read from the request).
     bearer_username : Optional[str]
-        Username from bearer token (injected by dependency).
+        A username already verified by the caller (not read from the request).
+    basic_credentials : Optional[HTTPBasicCredentials]
+        The parsed basic credentials, verified only if nothing earlier authenticated.
+    bearer_credentials : Optional[HTTPAuthorizationCredentials]
+        The parsed bearer token, validated only if nothing earlier authenticated.
 
     Returns:
     --------
@@ -216,18 +232,22 @@ async def get_authenticated_username(
     Raises:
     -------
     HTTPException
-        If no valid authentication is provided.
+        401 if no valid authentication is provided; 503 with ``Retry-After`` if nothing else
+        authenticated and a bearer token could not be judged because the IdP's keys are unavailable.
     """
-    # Try session authentication first
     username = await get_username_from_session(request)
 
-    # If session auth failed, try basic auth
-    if not username and basic_username:
+    if not username:
         username = basic_username
+    if not username and isinstance(basic_credentials, HTTPBasicCredentials):
+        username = await get_username_from_basic_auth(basic_credentials, request)
 
-    # If basic auth failed, try bearer token
-    if not username and bearer_username:
+    if not username:
         username = bearer_username
+    if not username and isinstance(bearer_credentials, HTTPAuthorizationCredentials):
+        # Reached only without a session or a verified basic credential, so an IdP that cannot be
+        # reached does not turn a request that is already authenticated into a 503.
+        username = await get_username_from_bearer_token(bearer_credentials, request)
 
     # If all authentication methods failed
     if not username:

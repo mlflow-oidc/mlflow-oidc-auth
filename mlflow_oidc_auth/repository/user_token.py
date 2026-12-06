@@ -117,16 +117,39 @@ def parse_prefix(plaintext: str) -> Optional[str]:
     return parts[1]
 
 
-# A hash to verify against when there is no real one, so that a credential that matches nothing
-# costs the same pbkdf2 as one that matches a token and fails. Without it an unknown account or an
-# unknown prefix returned measurably sooner than a wrong secret, which tells a caller which of
-# the two it guessed. Computed once, with the method new tokens use.
-_DUMMY_HASH = generate_password_hash("not-a-token", method=TOKEN_HASH_METHOD)
+# Hashes to verify against when a failure has not already paid for them, so that every failed
+# credential costs the same whichever branch it took. Two schemes are in use: the cheap pbkdf2 that
+# new tokens use, and werkzeug's default (scrypt) that carried-over legacy secrets keep, which is
+# orders of magnitude slower. A failure therefore always costs one of each: a real row of one kind
+# is verified for real and the other kind is spent on a dummy; no row at all spends both. Without
+# this an unknown account returned measurably sooner than a wrong secret, and a wrong secret on a
+# cheap row sooner than on a legacy one, which tells a caller which of those it guessed.
+#
+# Remaining limit: rows hashed with other parameters than these two (an operator-supplied method
+# at the time, or a different scrypt cost) still cost what they cost.
+_DUMMY_CHEAP_HASH = generate_password_hash("not-a-token", method=TOKEN_HASH_METHOD)
+_DUMMY_LEGACY_HASH = generate_password_hash("not-a-token")  # werkzeug's default, as legacy rows were written
+_CHEAP, _LEGACY = "cheap", "legacy"
 
 
-def _spend_a_verification(plaintext: object) -> None:
-    """Run one hash verification whose result is discarded, to equalise the cost of a failure."""
-    check_password_hash(_DUMMY_HASH, plaintext if isinstance(plaintext, str) else "")
+def _hash_kind(token_hash: str) -> str:
+    """Which cost class a stored hash belongs to: the cheap pbkdf2 of new tokens, or anything else (legacy)."""
+    return _CHEAP if isinstance(token_hash, str) and token_hash.startswith("pbkdf2:") else _LEGACY
+
+
+def _spend_a_verification(plaintext: object, already_spent: Optional[str] = None) -> None:
+    """Run the dummy verifications a failure has not yet paid for, results discarded.
+
+    Parameters:
+        plaintext: The presented secret (anything that is not a string is verified as empty).
+        already_spent: ``"cheap"`` or ``"legacy"`` when a real verification of that cost class just
+            ran; None when none did.
+    """
+    secret = plaintext if isinstance(plaintext, str) else ""
+    if already_spent != _CHEAP:
+        check_password_hash(_DUMMY_CHEAP_HASH, secret)
+    if already_spent != _LEGACY:
+        check_password_hash(_DUMMY_LEGACY_HASH, secret)
 
 
 class TokenCheck(str, Enum):
@@ -414,6 +437,7 @@ class UserTokenRepository:
                 _spend_a_verification(plaintext)
                 return TokenCheck.UNKNOWN
             if not check_password_hash(row.token_hash, plaintext):
+                _spend_a_verification(plaintext, _hash_kind(row.token_hash))
                 return TokenCheck.MISMATCH
             if row.expires_at <= now:
                 return TokenCheck.EXPIRED

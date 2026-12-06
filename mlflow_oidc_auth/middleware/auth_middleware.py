@@ -175,7 +175,11 @@ _denial_audit_lock = threading.Lock()
 # username is attacker-chosen, so sharing ``_denial_audit_seen`` would let someone rotating names
 # evict the entries that suppress repeats of real denials (revoked sessions, deactivated users),
 # and an unbounded stream of distinct names would otherwise flood the audit log.
-BAD_CREDENTIALS_AUDIT_BUDGET = 30  # events per window across all names, per class of claimed account
+BAD_CREDENTIALS_AUDIT_BUDGET = 30  # events per window across made-up (redacted) names
+# Real accounts get a much larger budget of their own: each is one event per (account, reason) per
+# window, so failing once on 30 accounts leaves room to see an attempt on the next one. Reaching
+# it takes hundreds of distinct real accounts failing within a minute, and says so (a marker).
+BAD_CREDENTIALS_KNOWN_AUDIT_BUDGET = 300
 BAD_CREDENTIALS_SUPPRESSED_EVENT = "auth.denied_bad_credentials_suppressed"
 _BAD_CREDENTIALS_SEEN_MAX = 1024
 _bad_credentials_lock = threading.Lock()
@@ -228,19 +232,27 @@ def _should_audit_bad_credentials(claimed: str, reason: str, known_account: bool
         # reads under 60 (a recently booted host) look as if the first window had not yet closed.
         if window["start"] is None or now - window["start"] >= DENIAL_AUDIT_WINDOW_SECONDS:
             if window["suppressed"]:
-                notices.append({"state": "window_closed", "accounts": accounts, "suppressed": window["suppressed"], "budget": BAD_CREDENTIALS_AUDIT_BUDGET})
+                notices.append(
+                    {
+                        "state": "window_closed",
+                        "accounts": accounts,
+                        "suppressed": window["suppressed"],
+                        "budget": BAD_CREDENTIALS_KNOWN_AUDIT_BUDGET if known_account else BAD_CREDENTIALS_AUDIT_BUDGET,
+                    }
+                )
             window.update(start=now, count=0, suppressed=0, marked=False)
         entry = seen.get(key)
         if entry is not None and now - entry[0] < DENIAL_AUDIT_WINDOW_SECONDS:
             entry[1] += 1
             return False, notices, 0
-        if window["count"] >= BAD_CREDENTIALS_AUDIT_BUDGET:
+        budget = BAD_CREDENTIALS_KNOWN_AUDIT_BUDGET if known_account else BAD_CREDENTIALS_AUDIT_BUDGET
+        if window["count"] >= budget:
             window["suppressed"] += 1
             if entry is not None:
                 entry[1] += 1
             if not window["marked"]:
                 window["marked"] = True
-                notices.append({"state": "budget_exceeded", "accounts": accounts, "budget": BAD_CREDENTIALS_AUDIT_BUDGET})
+                notices.append({"state": "budget_exceeded", "accounts": accounts, "budget": budget})
             return False, notices, 0
         window["count"] += 1
         repeats = entry[1] if entry is not None else 0
@@ -652,7 +664,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         for notice in notices:
             logger.warning(
                 "Failed basic-auth credentials exceeded the audit budget (%s per %ss); further events are suppressed (%s)",
-                BAD_CREDENTIALS_AUDIT_BUDGET,
+                notice["budget"],
                 DENIAL_AUDIT_WINDOW_SECONDS,
                 notice["state"],
             )

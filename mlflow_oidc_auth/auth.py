@@ -282,7 +282,11 @@ def _load_jwks(
                 # fetch that began after this caller asked (a burst of refreshes shares one), or
                 # if a refresh was started so recently that another would be a free amplifier.
                 if cached is not None and (
-                    history.get("start", 0) > asked_at or asked_at - history.get("refresh_start", -(10**18)) < _JWKS_REFRESH_COOLDOWN_SECONDS * 1e9
+                    history.get("start", 0) > asked_at
+                    or asked_at - history.get("refresh_start", -(10**18)) < _JWKS_REFRESH_COOLDOWN_SECONDS * 1e9
+                    # An IdP that is failing: do not add a refresh to it. The caller is answered
+                    # against the keys already held, so its token is simply judged by them.
+                    or _failed_recently(history, asked_at)
                 ):
                     return cached
             elif cached is not None:
@@ -294,7 +298,7 @@ def _load_jwks(
                 leader = True  # registered for this very call on the event loop
             elif leader:
                 failure = history.get("failure")
-                if failure is not None and asked_at - failure[0] < min(_JWKS_FAILURE_BACKOFF_SECONDS, float(config.OIDC_HTTP_TIMEOUT_SECONDS)) * 1e9:
+                if _failed_recently(history, asked_at):
                     recent_failure = failure[1]
                 else:
                     flight = _JwksFlight(refresh=force_refresh)
@@ -306,7 +310,9 @@ def _load_jwks(
             raise _copy_error(recent_failure) from recent_failure
         if leader:
             break
-        if offline:
+        if offline or _jwks_lead.get() is not None:
+            # On the event loop, or on a pool thread that is itself a leader: never block here. The
+            # async layer waits for this flight without holding a thread.
             raise JwksNeedsFetch("JWKS fetch in progress", flight=flight)
         if force_refresh and flight.started <= asked_at:
             # This flight began before the caller asked for fresh keys, so its result may be the
@@ -340,12 +346,20 @@ def _load_jwks(
                 # the next, or an IdP blip during a rotation would lock the new keys out.
                 if flight.refresh:
                     record["refresh_start"] = flight.started
-            else:
+            elif not flight.refresh:
+                # Backoff is for fetches that fill an empty cache. A failed *refresh* (started by a
+                # bad-signature token, which anyone can send) must not make valid tokens fail fast.
                 record["failure"] = (time.monotonic_ns(), _copy_error(flight.error))
             if _jwks_flights.get(flight_key) is flight:
                 del _jwks_flights[flight_key]
         flight.done.set()
         flight.future.set_result(None)
+
+
+def _failed_recently(history: dict, asked_at: int) -> bool:
+    """Whether a cache-miss fetch for this key failed within the backoff window (see ``_JWKS_FAILURE_BACKOFF_SECONDS``)."""
+    failure = history.get("failure")
+    return failure is not None and asked_at - failure[0] < min(_JWKS_FAILURE_BACKOFF_SECONDS, float(config.OIDC_HTTP_TIMEOUT_SECONDS)) * 1e9
 
 
 def _abandon_flight(flight: _JwksFlight) -> None:
@@ -421,7 +435,7 @@ def _await_jwks_flight(flight: _JwksFlight, ignore_error: bool = False, deadline
     Raises:
         TimeoutError: The wait passed ``deadline`` (by default ``2 * OIDC_HTTP_TIMEOUT_SECONDS + 5`` seconds).
         BaseException: A copy, of the same type, of the error the fetch failed with.
-        RuntimeError: The fetch ended with neither keys nor an error.
+        JwksFetchFailed: The fetch ended with neither keys nor an error (it was abandoned).
     """
     limit = max(0.0, deadline - time.monotonic()) if deadline is not None else _jwks_wait_limit()
     if not flight.done.wait(limit):
@@ -433,7 +447,7 @@ def _await_jwks_flight(flight: _JwksFlight, ignore_error: bool = False, deadline
             return None
         raise _copy_error(flight.error) from flight.error
     if flight.result is None:
-        raise RuntimeError("JWKS fetch finished without a key set")
+        raise JwksFetchFailed("JWKS fetch ended without a key set")
     return flight.result
 
 
@@ -956,6 +970,11 @@ def validate_token(token: str):
             jwks = _get_provider_jwks(provider, force_refresh=True)
         except JwksNeedsFetch:
             raise
+        except (requests.exceptions.RequestException, TimeoutError):
+            # The refresh could not be had (an IdP blip). The token was judged by the keys held and
+            # failed them: it is invalid, not "unavailable" — a forged token must not read as a 503.
+            logger.error("Token validation failed with bad signature for provider %s: %s", provider.id, str(e))
+            raise e
         except Exception:
             logger.error("Token validation failed with bad signature for provider %s: %s", provider.id, str(e))
             raise
@@ -1079,4 +1098,8 @@ async def _validate_token_async(token: str, validator: Callable[[str], Any]) -> 
         _abandon_flight(lead)
         raise AuthUnavailable("could not start the identity provider key fetch") from e
     work.add_done_callback(release)
-    return await asyncio.wrap_future(work)
+    try:
+        return await asyncio.wrap_future(work)
+    except JwksNeedsFetch as e:
+        # The leader met another flight it must not block on; this request is not judged.
+        raise JwksUnavailable("identity provider keys not available yet") from e

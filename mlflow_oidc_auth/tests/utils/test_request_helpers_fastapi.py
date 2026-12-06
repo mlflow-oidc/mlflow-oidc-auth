@@ -517,3 +517,71 @@ class TestBasicAuthDependencyNeverTrustsATypedUsername:
             validate.assert_not_called()
 
         asyncio.run(run())
+
+
+class TestSessionWinsOverBearer:
+    def test_a_valid_session_is_used_and_the_bearer_is_not_validated(self):
+        from fastapi import Depends, FastAPI
+        from fastapi.testclient import TestClient
+
+        from mlflow_oidc_auth.auth import JwksUnavailable
+        from mlflow_oidc_auth.utils.request_helpers_fastapi import get_authenticated_username
+
+        app = FastAPI()
+
+        @app.get("/unprotected/who")
+        async def who(username: str = Depends(get_authenticated_username)):
+            return {"username": username}
+
+        calls = []
+
+        async def unavailable(token, validator=None):
+            calls.append(token)
+            raise JwksUnavailable("idp down")
+
+        with (
+            patch("mlflow_oidc_auth.utils.request_helpers_fastapi.get_username_from_session", return_value="session-user@example.com"),
+            patch("mlflow_oidc_auth.utils.request_helpers_fastapi.validate_token_async", unavailable),
+        ):
+            response = TestClient(app).get("/unprotected/who", headers={"Authorization": "Bearer tok"})
+        assert response.status_code == 200 and response.json() == {"username": "session-user@example.com"}
+        assert calls == [], "a request that is already authenticated must not wait on the IdP"
+
+    def test_without_a_session_an_unavailable_idp_is_a_503(self):
+        from fastapi import Depends, FastAPI
+        from fastapi.testclient import TestClient
+
+        from mlflow_oidc_auth.auth import JwksUnavailable
+        from mlflow_oidc_auth.utils.request_helpers_fastapi import get_authenticated_username
+
+        app = FastAPI()
+
+        @app.get("/unprotected/who")
+        async def who(username: str = Depends(get_authenticated_username)):
+            return {"username": username}
+
+        async def unavailable(token, validator=None):
+            raise JwksUnavailable("idp down")
+
+        with (
+            patch("mlflow_oidc_auth.utils.request_helpers_fastapi.get_username_from_session", return_value=None),
+            patch("mlflow_oidc_auth.utils.request_helpers_fastapi.validate_token_async", unavailable),
+        ):
+            response = TestClient(app).get("/unprotected/who", headers={"Authorization": "Bearer tok"})
+        assert response.status_code == 503 and "Retry-After" in response.headers
+
+    def test_the_identity_parameters_cannot_be_set_from_the_query_string(self):
+        from fastapi import Depends, FastAPI
+        from fastapi.testclient import TestClient
+
+        from mlflow_oidc_auth.utils.request_helpers_fastapi import get_authenticated_username
+
+        app = FastAPI()
+
+        @app.get("/unprotected/who")
+        async def who(username: str = Depends(get_authenticated_username)):
+            return {"username": username}
+
+        with patch("mlflow_oidc_auth.utils.request_helpers_fastapi.get_username_from_session", return_value=None):
+            response = TestClient(app).get("/unprotected/who?basic_username=admin@corp&bearer_username=admin@corp")
+        assert response.status_code == 401

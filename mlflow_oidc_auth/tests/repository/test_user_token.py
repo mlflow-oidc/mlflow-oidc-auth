@@ -129,7 +129,9 @@ class TestAuthenticate:
             assert store.authenticate_user(ALICE, "not-any-token") is False
             assert store.authenticate_user(ALICE, LEGACY_SECRET) is True
 
-        assert spy.call_count == 4
+        # 1 per success; 2 per failure (the real verification plus the dummy that equalises the cost
+        # class). Neither depends on how many tokens the user holds.
+        assert spy.call_count == 1 + 2 + 2 + 1
 
     def test_a_carried_over_secret_authenticates(self, store):
         set_known_token(store, ALICE, LEGACY_SECRET)
@@ -413,10 +415,10 @@ class TestCheckReasons:
         assert repo.authenticate(ALICE, wrong) is False
 
 
-class TestEveryFailurePathCostsOneHashVerification:
-    """An unknown account and an unknown prefix must not return measurably sooner than a wrong secret."""
+class TestEveryFailurePathCostsTheSame:
+    """An unknown account, an unknown prefix and a wrong secret must not differ measurably, on either hash scheme."""
 
-    def test_each_branch_verifies_exactly_once(self, store):
+    def test_each_failure_verifies_one_hash_of_each_cost_class(self, store):
         from unittest.mock import patch
 
         from mlflow_oidc_auth.repository import user_token
@@ -424,17 +426,33 @@ class TestEveryFailurePathCostsOneHashVerification:
         _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
         record, expired = store.create_user_token(ALICE, "old", _in(30), created_by=ALICE)
         _expire(store, record.id)
+        set_known_token(store, BOB, LEGACY_SECRET)  # a carried-over secret, hashed with the legacy default
         wrong = good[:-1] + ("a" if good[-1] != "a" else "b")
-        cases = {
-            "ok": (ALICE, good),
-            "mismatch": (ALICE, wrong),
-            "expired": (ALICE, expired),
+        failures = {
+            "mismatch_cheap": (ALICE, wrong),
+            "mismatch_legacy": (BOB, "not-the-secret"),
             "unknown_user": ("nobody@example.com", good),
             "unknown_token": (ALICE, "mlf_00000000_" + "x" * 43),
             "malformed": (ALICE, ""),
         }
         real = user_token.check_password_hash
-        for name, (user, secret) in cases.items():
+        kinds = {}
+        for name, (user, secret) in failures.items():
             with patch.object(user_token, "check_password_hash", side_effect=real) as verify:
-                store.user_token_repo.check(user, secret)
-            assert verify.call_count == 1, name
+                assert not store.user_token_repo.check(user, secret)
+            kinds[name] = sorted(user_token._hash_kind(c.args[0]) for c in verify.call_args_list)
+        assert all(k == ["cheap", "legacy"] for k in kinds.values()), kinds
+        for ok in ((ALICE, good), (BOB, LEGACY_SECRET)):
+            with patch.object(user_token, "check_password_hash", side_effect=real) as verify:
+                assert store.user_token_repo.check(*ok)
+            assert verify.call_count == 1
+
+    def test_the_dummy_for_legacy_secrets_is_werkzeugs_default_scheme(self):
+        from werkzeug.security import generate_password_hash
+
+        from mlflow_oidc_auth.repository import user_token
+
+        default_method = generate_password_hash("x").split("$")[0]
+        assert user_token._DUMMY_LEGACY_HASH.split("$")[0] == default_method
+        assert user_token._DUMMY_CHEAP_HASH.startswith("pbkdf2:sha256:1000$")
+        assert user_token._hash_kind(user_token._DUMMY_LEGACY_HASH) == "legacy"

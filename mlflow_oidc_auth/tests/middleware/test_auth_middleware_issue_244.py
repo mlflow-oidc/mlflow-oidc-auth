@@ -170,7 +170,7 @@ class TestFailedBasicAuthCredentials:
     @pytest.mark.asyncio
     async def test_rotating_usernames_hit_a_global_cap_and_never_touch_the_other_denial_cache(self, middleware):
         store = MagicMock()
-        store.check_user_token.return_value = TokenCheck.UNKNOWN
+        store.check_user_token.return_value = TokenCheck.UNKNOWN_USER
         mw._denial_audit_seen[("victim", "inactive")] = True
         with patch.object(mw, "store", store), patch.object(mw, "emit_audit_event") as emit:
             for i in range(mw.BAD_CREDENTIALS_AUDIT_BUDGET + 50):
@@ -193,17 +193,17 @@ class TestFailedBasicAuthCredentials:
     @pytest.mark.asyncio
     async def test_exhausting_the_budget_leaves_a_visible_marker_once_and_a_summary_later(self, middleware, caplog):
         store = MagicMock()
-        store.check_user_token.return_value = TokenCheck.UNKNOWN
+        store.check_user_token.return_value = TokenCheck.UNKNOWN_USER
         with caplog.at_level(logging.WARNING, logger="uvicorn"), patch.object(mw, "store", store), patch.object(mw, "emit_audit_event") as emit:
             for i in range(mw.BAD_CREDENTIALS_AUDIT_BUDGET + 20):
                 await middleware._authenticate_basic_auth(_basic(f"user{i}@example.com", "x"))
             markers = [c for c in emit.call_args_list if c.args[0] == mw.BAD_CREDENTIALS_SUPPRESSED_EVENT]
             assert len(markers) == 1 and markers[0].kwargs["detail"]["state"] == "budget_exceeded"
             assert "exceeded the audit budget" in caplog.text
-            mw._bad_credentials_state["known"]["start"] -= mw.DENIAL_AUDIT_WINDOW_SECONDS + 1  # the window closes
+            mw._bad_credentials_state["unknown"]["start"] -= mw.DENIAL_AUDIT_WINDOW_SECONDS + 1  # the window closes
             await middleware._authenticate_basic_auth(_basic("late@example.com", "x"))
         closed = [c.kwargs["detail"] for c in emit.call_args_list if c.args[0] == mw.BAD_CREDENTIALS_SUPPRESSED_EVENT][1:]
-        assert closed == [{"state": "window_closed", "accounts": "known", "suppressed": 20, "budget": mw.BAD_CREDENTIALS_AUDIT_BUDGET}]
+        assert closed == [{"state": "window_closed", "accounts": "unknown", "suppressed": 20, "budget": mw.BAD_CREDENTIALS_AUDIT_BUDGET}]
 
     @pytest.mark.asyncio
     async def test_a_store_returning_a_plain_bool_is_reported_as_invalid(self, middleware):
@@ -381,3 +381,14 @@ class TestSeparateBudgetsForRealAndMadeUpAccounts:
         details = [c.kwargs.get("detail", {}) for c in emit.call_args_list]
         assert {"reason": "hash_mismatch", "method": "basic", "claimed_username": "alice@example.com"}.items() <= details[-1].items()
         assert sum(1 for d in details if d.get("state") == "budget_exceeded" and d["accounts"] == "unknown") == 1
+
+    @pytest.mark.asyncio
+    async def test_failing_once_on_thirty_accounts_does_not_silence_the_next_account(self, middleware):
+        store = MagicMock()
+        store.check_user_token.return_value = TokenCheck.MISMATCH
+        accounts = [f"account{i}@example.com" for i in range(mw.BAD_CREDENTIALS_AUDIT_BUDGET + 1)]
+        with patch.object(mw, "store", store), patch.object(mw, "emit_audit_event") as emit:
+            for account in accounts:
+                await middleware._authenticate_basic_auth(_basic(account, "x"))
+        recorded = [c.kwargs["detail"]["claimed_username"] for c in emit.call_args_list]
+        assert recorded == accounts, "every real account's first failure is recorded"

@@ -123,7 +123,7 @@ Audit events are rate-limited, separately from the other `auth.denied_*` events
 (`auth.denied_unknown_user`, `auth.denied_inactive`, `auth.denied_lookup_error`,
 `auth.denied_service_account_source`) so that rotating usernames cannot push those out: at most
 one event per (claimed username, reason) per 60 seconds (the next event for that key carries `detail.repeats`, the number of failures suppressed since the previous one, so the volume of a guessing run against one account stays visible), and at most 30 events per 60 seconds in
-total across all names. Failures for real accounts and for made-up names have separate budgets and
+total across all names. Failures for real accounts (300 events per window) and for made-up names (30) have separate budgets and
 separate memory (`detail.accounts` on a suppression marker says which), so a flood of invented
 usernames cannot hide a guessing run against a real account. The INFO log line is written only when an event is emitted; suppressed
 repeats are logged at DEBUG.
@@ -150,7 +150,7 @@ provider's signing keys could not be had, for one of these reasons:
   progress;
 - the bounded pool that performs fetches is full.
 
-Tokens whose keys are already cached are unaffected. Check that the IdP's discovery and JWKS URLs
+Tokens whose keys are already cached are unaffected, and a token with a bad signature during an IdP outage is a plain 401: it was judged by the keys held and failed them, and a failed refresh does not put the key set into the fail-fast backoff. Check that the IdP's discovery and JWKS URLs
 are reachable from the server and `OIDC_HTTP_TIMEOUT_SECONDS`. The FastAPI endpoints answer the
 same 503 with `Retry-After`; their body is FastAPI's `{"detail": ...}` rather than MLflow's error
 shape.
