@@ -821,3 +821,59 @@ class TestConcurrentFirstServiceAccountRequests:
         assert len(groups_when_authorized) == 5 and all(groups_when_authorized), groups_when_authorized
         with store.engine.begin() as conn:
             assert len(conn.execute(SqlUser.__table__.select().where(SqlUser.__table__.c.username == username)).fetchall()) == 1
+
+
+class TestSteadyStateBearerRequestsSkipProvisioning:
+    """Existing accounts are checked lock-free on the shared pool: no provisioning pool, no stripe lock."""
+
+    @staticmethod
+    def _forbid_provisioning():
+        class Forbidden:
+            def locked(self):
+                return False
+
+            def __enter__(self):
+                raise AssertionError("a steady-state request took a provisioning stripe lock")
+
+            def __exit__(self, *exc):
+                return False
+
+        async def refuse(*args, **kwargs):
+            raise AssertionError("a steady-state request used the provisioning pool")
+
+        return (
+            patch.object(auth_middleware, "_PROVISION_LOCKS", [Forbidden() for _ in range(64)]),
+            patch.object(auth_middleware._PROVISION_POOL, "run", refuse),
+        )
+
+    def test_fifty_concurrent_requests_for_existing_service_accounts(self, store, providers):
+        cluster = _provider("cluster", type="k8s", audience="mlflow-api", issuer="https://kubernetes.default.svc", namespace_allowlist=("team-a",))
+        providers(DEFAULT, cluster)
+        username = "trainer.team-a@serviceaccount.cluster.local"
+        store.create_user(username=username, display_name="x", is_admin=False, is_service_account=True)
+        locks, pool = self._forbid_provisioning()
+
+        async def run():
+            middleware = AuthMiddleware(app=MagicMock())
+            with (
+                patch.object(auth_middleware, "validate_token", return_value={"sub": "system:serviceaccount:team-a:trainer"}),
+                patch.object(AuthMiddleware, "_provider_for", return_value=cluster),
+                locks,
+                pool,
+            ):
+                return await asyncio.gather(*[middleware._authenticate_bearer_token("Bearer token") for _ in range(50)])
+
+        assert [(ok, name) for ok, name, _ in asyncio.run(run())] == [(True, username)] * 50
+
+    def test_a_row_whose_stripe_is_held_waits_for_the_holder(self, store, providers):
+        """A visible row is not proof of finished provisioning: a held stripe sends the request to the slow path."""
+        middleware = AuthMiddleware(app=MagicMock())
+        held = MagicMock()
+        held.locked.return_value = True
+        with (
+            patch.object(auth_middleware, "_PROVISION_LOCKS", [held] * 64),
+            patch("mlflow_oidc_auth.middleware.auth_middleware.store", MagicMock(has_user=MagicMock(return_value=True))),
+            patch.object(config, "OIDC_PROVISION_ON_BEARER_AUTH", True),
+        ):
+            with pytest.raises(auth_middleware._NeedsProvisioning):
+                middleware._provision_and_bind(MagicMock(), {}, "someone@example.com", "t", True, False)

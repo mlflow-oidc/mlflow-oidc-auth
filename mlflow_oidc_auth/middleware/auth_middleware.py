@@ -78,8 +78,19 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 _AUTH_DB_POOL = BoundedPool(workers=8, name="mlflow-oidc-auth-db")
 # First-request provisioning waits on per-username locks (and writes), so it gets its own small pool:
 # a burst of first logins for one account must not occupy the threads that read every other
-# user's auth facts. Service-account authentication runs here too (it is provisioning end to end).
+# user's auth facts. Only the accounts that do not exist yet come here: every request first looks the account up on
+# ``_AUTH_DB_POOL``, without a lock, so steady-state traffic never queues behind provisioning.
 _PROVISION_POOL = BoundedPool(workers=2, name="mlflow-oidc-auth-provision")
+
+
+class _NeedsProvisioning(Exception):
+    """Raised by the lock-free check of the bearer path when the account has to be created first (see ``_PROVISION_POOL``)."""
+
+    def __init__(self, account=None) -> None:
+        super().__init__("account needs provisioning")
+        self.account = account
+
+
 # Striped, so memory is bounded however many usernames appear: first-request provisioning of one account is serialized.
 _PROVISION_LOCKS = [threading.Lock() for _ in range(64)]
 
@@ -892,7 +903,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         else:
             logger.debug("Basic auth credentials rejected for %r (%s)", claimed, reason)
 
-    def _provision_and_bind(self, provider, payload, username: str, token: str, creating: bool) -> bool:
+    def _provision_and_bind(self, provider, payload, username: str, token: str, creating: bool, provision: bool = True) -> bool:
         """Provision the account on first bearer use and check the identity is bound to it, as one unit.
 
         Serialized per username (striped locks, so memory is bounded): of several first requests for
@@ -907,12 +918,32 @@ class AuthMiddleware(BaseHTTPMiddleware):
             username: The username the token acts as.
             token: The raw bearer token (for group detection).
             creating: Whether the identity would create the account (:func:`_bearer_identity`).
+            provision: False for the lock-free first look every request makes (the checks the
+                request always made: ``has_user`` and the binding); it raises
+                :class:`_NeedsProvisioning` instead of provisioning, and the caller repeats the call
+                with True on the provisioning pool, where the check is made again under the lock.
 
         Returns:
             False when the token must be refused as "cannot be used here".
+
+        Raises:
+            _NeedsProvisioning: ``provision`` is False and the account does not exist yet.
         """
         if not creating and not config.OIDC_PROVISION_ON_BEARER_AUTH:
             return True
+        if not provision:
+            if config.OIDC_PROVISION_ON_BEARER_AUTH:
+                try:
+                    exists = store.has_user(username)
+                except Exception as e:  # as in _maybe_provision_bearer_user: skip provisioning, still check the binding
+                    logger.warning("Provisioning skipped; has_user check failed for %s: %s", username, type(e).__name__)
+                    exists = True
+                # A row that exists while its stripe is held may still be mid-provisioning (user
+                # created, groups not yet attached): wait for the holder rather than proceed. Reading
+                # ``locked()`` takes nothing, and the holder takes the lock before it writes the row.
+                if not exists or _PROVISION_LOCKS[hash(username) % len(_PROVISION_LOCKS)].locked():
+                    raise _NeedsProvisioning()
+            return not creating or _bound_to_identity(provider, payload, username)
         with _PROVISION_LOCKS[hash(username) % len(_PROVISION_LOCKS)]:
             self._maybe_provision_bearer_user(username, token, payload)
             return not creating or _bound_to_identity(provider, payload, username)
@@ -1069,7 +1100,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             logger.debug("Could not identify the provider for a bearer token: %s", type(e).__name__)
             return None
 
-    def _authenticate_service_account(self, token: str, payload, provider) -> Tuple[bool, Optional[str], str]:
+    def _authenticate_service_account(self, token: str, payload, provider, provision: bool = True) -> Tuple[bool, Optional[str], str]:
         """Authenticate a Kubernetes service account (#314).
 
         The namespace allowlist is checked **here, on every request**, not only when the user
@@ -1078,6 +1109,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
         its user row, its group and its permissions, while kubelet went on renewing its token. It
         is a tuple membership test against configuration already in memory, so enforcing it per
         request costs no query and no round trip.
+
+        With ``provision`` False the account is only looked up (``has_user``, as on every request
+        before); if it is missing, :class:`_NeedsProvisioning` carries it to the caller, which
+        provisions it under the stripe lock on the provisioning pool.
         """
         from mlflow_oidc_auth.kubernetes import ServiceAccountError, namespace_is_allowed, parse_service_account
 
@@ -1105,7 +1140,16 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 )
             return False, None, "Service account namespace is not allowed"
 
-        self._provision_service_account_once(account, provider)
+        if provision:
+            self._provision_service_account_once(account, provider)
+        else:
+            try:
+                exists = store.has_user(account.username)
+            except Exception as e:  # as in _provision_service_account: skip provisioning
+                logger.warning("Provisioning skipped; has_user check failed for %s: %s", account.username, type(e).__name__)
+                exists = True
+            if not exists or _PROVISION_LOCKS[hash(account.username) % len(_PROVISION_LOCKS)].locked():  # see _provision_and_bind
+                raise _NeedsProvisioning(account)
         logger.debug("Service account %s authenticated via bearer token", account.username)
         return True, account.username, ""
 
@@ -1216,7 +1260,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 # other provider's tokens are named.
                 _WORKLOAD_BEARER.set(True)
                 _BEARER_IDENTITY.set((_KUBERNETES_BEARER, provider))
-                return await _PROVISION_POOL.run(self._authenticate_service_account, token, payload, provider)
+                try:
+                    return await _AUTH_DB_POOL.run(self._authenticate_service_account, token, payload, provider, False)
+                except _NeedsProvisioning as needed:
+                    await _PROVISION_POOL.run(self._provision_service_account_once, needed.account, provider)
+                    logger.debug("Service account %s authenticated via bearer token", needed.account.username)
+                    return True, needed.account.username, ""
 
             # Extract username from configured fields. extract_username guarantees a
             # non-empty, normalized username whenever it returns no error.
@@ -1228,7 +1277,13 @@ class AuthMiddleware(BaseHTTPMiddleware):
             if username is None:
                 return False, None, "This account cannot be used here"
 
-            if not await _PROVISION_POOL.run(self._provision_and_bind, provider, payload, username, token, creating):
+            # The lock-free look first, on the pool every request uses; only an account that does not
+            # exist yet goes on to the provisioning pool and the stripe lock (where it is checked again).
+            try:
+                bound = await _AUTH_DB_POOL.run(self._provision_and_bind, provider, payload, username, token, creating, False)
+            except _NeedsProvisioning:
+                bound = await _PROVISION_POOL.run(self._provision_and_bind, provider, payload, username, token, creating)
+            if not bound:
                 return False, None, "This account cannot be used here"
             subject = payload.get("sub")
             _BEARER_IDENTITY.set((provider, subject.strip() if isinstance(subject, str) else ""))
