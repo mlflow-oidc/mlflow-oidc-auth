@@ -115,7 +115,7 @@ short-lived token and send it as a bearer token. For such a token to authenticat
      `repo:org/app:ref:refs/heads/main` for a GitHub Actions workflow — or leave it out and the
      first token from that provider binds its subject. That applies only to an account with no
      identity at all: an account holding only the identity migration's placeholder is bound to
-     subject == username on the `default` provider and to nothing else, so any other binding needs
+     subject == username on the `default` provider and to nothing else (also for an account whose `service_account_source` is another provider), so any other binding needs
      an administrator (remove the placeholder, or bind the subject explicitly). An administrator
      service account must always be given its subject: no first token binds one. Only that provider's tokens, for that
      subject, reach the account, and no access token can be issued for it: its lifecycle lives in

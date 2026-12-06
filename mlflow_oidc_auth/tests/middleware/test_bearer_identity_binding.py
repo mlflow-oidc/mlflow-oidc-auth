@@ -947,7 +947,7 @@ class TestPlaceholderIsABindingToItsOwnSubject:
             patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
             patch.object(auth_middleware, "emit_audit_event"),
         ):
-            assert "another subject" in _external_binding_denial(username, provider, "real-subject", False)
+            assert "migrated identity" in _external_binding_denial(username, provider, "real-subject", False)
         assert rows == [("default", username)]  # nothing was written
 
 
@@ -984,8 +984,8 @@ class TestDefaultProviderBinding:
 
     def test_default_with_another_subject_is_refused_and_nothing_is_written(self):
         rows = [("default", "svc@x")]
-        assert "another subject" in self._run(rows, "default", "real-sub")
-        assert "another subject" in self._run(rows, "default", "someone-else")
+        assert "migrated identity" in self._run(rows, "default", "real-sub")
+        assert "migrated identity" in self._run(rows, "default", "someone-else")
         assert rows == [("default", "svc@x")]
 
     def test_no_binding_at_all_after_link_is_a_refusal_not_a_stop_iteration(self):

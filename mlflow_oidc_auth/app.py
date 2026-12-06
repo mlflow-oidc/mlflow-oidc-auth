@@ -109,6 +109,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         logger.warning("The database pool size could not be checked", exc_info=True)
 
+    try:
+        # Idempotent: a second lifespan in one process (the first stopped the scan thread) revives the refresher.
+        from mlflow_oidc_auth.store import store as _auth_store
+
+        _auth_store.user_token_repo.warm_legacy_flag()
+    except Exception:
+        logger.warning("The legacy-secret scan could not start", exc_info=True)
+
     # MLflow 3.18 recurring issue detection: re-check stored schedules against their writers.
     try:
         from mlflow_oidc_auth.issue_detection_guard import start_guard

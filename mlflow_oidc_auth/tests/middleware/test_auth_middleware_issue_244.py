@@ -1151,12 +1151,33 @@ class TestAuthDbWorkersFollowTheDatabasePool:
     @pytest.mark.parametrize("size,overflow,expected", [(0, 0, 5), (20, 20, 8), (1, 1, 1), (3, 5, 1), (5, 10, 5), (10, 8, 8), (2, 2, 1)])
     def test_workers_are_the_pool_capacity_less_ten_capped_at_eight(self, size, overflow, expected):
         # 0 means SQLAlchemy's defaults (5 and 10) for that setting; 5 threads of other pools and 5 connections for the rest are held back.
-        with patch.object(mw.config, "DB_POOL_SIZE", size), patch.object(mw.config, "DB_POOL_MAX_OVERFLOW", overflow):
+        with (
+            patch.object(mw.config, "OIDC_USERS_DB_URI", "postgresql://u@h/db"),
+            patch.object(mw.config, "DB_POOL_SIZE", size),
+            patch.object(mw.config, "DB_POOL_MAX_OVERFLOW", overflow),
+        ):
             assert mw._auth_db_workers() == expected
+
+    @pytest.mark.parametrize("size,overflow", [(0, 0), (1, 1), (20, 20)])
+    def test_sqlite_ignores_the_pool_settings_has_eight_workers_and_never_warns(self, size, overflow, caplog):
+        with (
+            patch.object(mw.config, "OIDC_USERS_DB_URI", "sqlite:///auth.db"),
+            patch.object(mw.config, "DB_POOL_SIZE", size),
+            patch.object(mw.config, "DB_POOL_MAX_OVERFLOW", overflow),
+            caplog.at_level(logging.WARNING),
+        ):
+            assert mw._auth_db_workers() == 8
+            mw.warn_if_the_database_pool_is_small()
+        assert "database pool" not in caplog.text
 
     @pytest.mark.parametrize("size,overflow,warns", [(0, 0, False), (5, 10, False), (5, 8, False), (5, 7, True), (10, 10, False), (3, 3, True)])
     def test_a_small_pool_is_warned_about_at_startup(self, size, overflow, warns, caplog):
-        with patch.object(mw.config, "DB_POOL_SIZE", size), patch.object(mw.config, "DB_POOL_MAX_OVERFLOW", overflow), caplog.at_level(logging.WARNING):
+        with (
+            patch.object(mw.config, "OIDC_USERS_DB_URI", "postgresql://u@h/db"),
+            patch.object(mw.config, "DB_POOL_SIZE", size),
+            patch.object(mw.config, "DB_POOL_MAX_OVERFLOW", overflow),
+            caplog.at_level(logging.WARNING),
+        ):
             mw.warn_if_the_database_pool_is_small()
         assert bool([r for r in caplog.records if "database pool" in r.getMessage() and "DB_POOL_SIZE" in r.getMessage()]) is warns
 
@@ -1552,7 +1573,12 @@ class TestPoolWarningNamesTheRealSettings:
 
         source = inspect.getsource(config_module)
         assert '"OIDC_DB_POOL_SIZE"' in source and '"OIDC_DB_POOL_MAX_OVERFLOW"' in source
-        with patch.object(mw.config, "DB_POOL_SIZE", 3), patch.object(mw.config, "DB_POOL_MAX_OVERFLOW", 3), caplog.at_level(logging.WARNING):
+        with (
+            patch.object(mw.config, "OIDC_USERS_DB_URI", "postgresql://u@h/db"),
+            patch.object(mw.config, "DB_POOL_SIZE", 3),
+            patch.object(mw.config, "DB_POOL_MAX_OVERFLOW", 3),
+            caplog.at_level(logging.WARNING),
+        ):
             mw.warn_if_the_database_pool_is_small()
         assert "OIDC_DB_POOL_SIZE" in caplog.text and "OIDC_DB_POOL_MAX_OVERFLOW" in caplog.text
         assert " DB_POOL_SIZE" not in caplog.text
@@ -1612,7 +1638,7 @@ class TestAWorkersTimeoutErrorIsNotTheWaitsExpiry:
         shared = asyncio.get_running_loop().create_future()
         shared.set_exception(TimeoutError("the call's own"))
         shared.exception()
-        mw._plugin_inflight[("p", "u", "s")] = shared
+        mw._plugin_inflight[("p", "u", "s", __import__("hashlib").sha256(b"tok").hexdigest())] = shared
 
         async def expire(fut, timeout):
             raise asyncio.TimeoutError
@@ -2524,7 +2550,7 @@ class TestGroupPluginIsCalledOnceAndOnlyWhenNeeded:
             return ["g"]
 
         async def validate(token, validator=None):
-            return {"email": "newbie@example.com", "sub": "s1"}  # one user, twenty tokens
+            return {"email": "newbie@example.com", "sub": "s1"}  # one user, one token, twenty parallel requests
 
         mw._NOT_PROVISIONABLE.clear()
         middleware = AuthMiddleware(MagicMock())
@@ -2545,7 +2571,7 @@ class TestGroupPluginIsCalledOnceAndOnlyWhenNeeded:
                 patch("mlflow_oidc_auth.provisioning_policy.groups_to_apply", return_value=["g"]),
             ):
                 stack.enter_context(p)
-            results = await asyncio.gather(*[middleware._authenticate_bearer_token(f"Bearer t{i}") for i in range(20)])
+            results = await asyncio.gather(*[middleware._authenticate_bearer_token("Bearer t0") for _ in range(20)])
         assert len(calls) == 1, calls
         assert all(r == (True, "newbie@example.com", "") for r in results), results
         assert created == ["newbie@example.com"]
@@ -2793,7 +2819,11 @@ class TestAPlaceholderOnlyBindingIsBound:
     @pytest.mark.parametrize("provider_id,subject", [("default", "someone-else"), ("other", "svc@x"), ("other", "other-subject")])
     def test_another_subject_or_provider_is_refused_and_nothing_is_written(self, provider_id, subject, slow):
         result, repo, audit = self._run(provider_id, subject, False, slow)
-        assert "bound to another subject" in result
+        assert result == (
+            "this service account has only a migrated identity; an administrator must bind its subject"
+            if (provider_id, subject) != ("default", "svc@x")
+            else ""
+        )
         repo.link.assert_not_called()
         repo.unlink.assert_not_called()
         audit.assert_not_called()
@@ -2944,3 +2974,63 @@ class TestASessionLookupOffTheLoopKeepsTheSessionOnAnOutage:
             result = await middleware._authenticate_session(self._request(session))
         assert result == (False, None, "Session not recognised") and session == {}
         assert seen and seen[0] is not _threading.main_thread()
+
+
+class TestPluginDedupeIsPerToken:
+    @pytest.mark.asyncio
+    async def test_the_same_token_shares_a_call_and_different_tokens_do_not(self):
+        provider = MagicMock(id="p", audience="a", issuer="i", type="oidc", provisioning="jit")
+        calls = []
+        gate = asyncio.Event()
+
+        async def run(token, payload):
+            calls.append(token)
+            await gate.wait()
+            return [token]
+
+        with (
+            patch.object(mw.config, "OIDC_PROVISION_ON_BEARER_AUTH", True),
+            patch.object(mw.config, "OIDC_GROUP_DETECTION_PLUGIN", "x"),
+            patch.object(mw, "_run_group_plugin", run),
+        ):
+            same = [asyncio.create_task(mw._detect_groups(provider, "tok-a", {}, "u", False, "s")) for _ in range(3)]
+            other = asyncio.create_task(mw._detect_groups(provider, "tok-b", {}, "u", False, "s"))
+            await asyncio.sleep(0.05)
+            gate.set()
+            results = await asyncio.gather(*same, other)
+        assert sorted(calls) == ["tok-a", "tok-b"]
+        assert results == [["tok-a"]] * 3 + [["tok-b"]]
+        assert not any("tok-" in str(k) for k in mw._plugin_inflight)
+
+
+class TestTheSecondLifespanRevivesTheRefresher:
+    @pytest.mark.asyncio
+    async def test_the_scan_thread_is_alive_in_the_second_run(self):
+        from mlflow_oidc_auth import app as app_module
+        from mlflow_oidc_auth.repository import user_token
+
+        class FakeRepo:
+            def refresh_legacy_state(self):
+                return True
+
+        fake = FakeRepo()
+        repo = MagicMock()
+        repo.warm_legacy_flag.side_effect = lambda: user_token._start_refresher(fake)
+        alive = []
+        previous = user_token._refresher_autostart
+        user_token._refresher_autostart = True
+        try:
+            with (
+                patch.object(app_module, "ensure_all_clients_registered", return_value={}),
+                patch("mlflow_oidc_auth.issue_detection_guard.start_guard", return_value=False),
+                patch("mlflow_oidc_auth.middleware.auth_middleware.shutdown_auth_pools"),
+                patch("mlflow_oidc_auth.store.store", MagicMock(user_token_repo=repo)),
+            ):
+                for _ in range(2):
+                    async with app_module.lifespan(MagicMock()):
+                        thread = user_token._refresher["thread"]
+                        alive.append(thread is not None and thread.is_alive())
+        finally:
+            user_token.stop_legacy_refresher(join=True)
+            user_token._refresher_autostart = previous
+        assert alive == [True, True]

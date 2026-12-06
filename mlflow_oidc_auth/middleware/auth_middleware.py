@@ -94,17 +94,31 @@ def _db_pool_capacity() -> int:
     return size + overflow
 
 
+def _database_is_sqlite() -> bool:
+    """Whether the plugin's database is SQLite, whose connections are cheap and whose pool settings are ignored.
+
+    Returns:
+        True when ``OIDC_USERS_DB_URI`` names a SQLite database.
+    """
+    return str(getattr(config, "OIDC_USERS_DB_URI", "") or "").startswith("sqlite")
+
+
+_SQLITE_AUTH_DB_WORKERS = 8  # SQLite opens connections on demand and ignores the pool size settings
+
+
 def _auth_db_workers() -> int:
     """Threads for the auth-facts pool: at most 8, and never more than the database pool can spare.
 
     Each worker holds a connection while it queries. The 2 provisioning threads, the 2 basic-auth lookup threads and
     the verification thread need theirs (5), and 5 more stay free for the rest of the process, so the workers get the
     pool's capacity (``size + max_overflow``) less those 10, and at least 1. A thread without a connection waits for
-    ``pool_timeout`` and then fails as a 503. SQLite uses the same arithmetic; its connections are cheap.
+    ``pool_timeout`` and then fails as a 503. SQLite ignores the pool settings and opens connections cheaply, so it always gets 8.
 
     Returns:
-        The worker count, between 1 and 8 (5 with the default pool of 15).
+        The worker count, between 1 and 8 (5 with the default pool of 15); always 8 on SQLite, which ignores the pool settings.
     """
+    if _database_is_sqlite():
+        return _SQLITE_AUTH_DB_WORKERS
     return max(1, min(8, _db_pool_capacity() - _AUTH_POOL_RESERVED_FOR_OTHER_THREADS - _AUTH_POOL_RESERVED_FOR_THE_REST))
 
 
@@ -114,6 +128,8 @@ def warn_if_the_database_pool_is_small() -> None:
     Returns:
         None. The warning recommends raising ``OIDC_DB_POOL_SIZE`` or ``OIDC_DB_POOL_MAX_OVERFLOW``.
     """
+    if _database_is_sqlite():
+        return
     capacity = _db_pool_capacity()
     if capacity < _AUTH_POOL_COMFORTABLE_CAPACITY:
         logger.warning(
@@ -293,7 +309,7 @@ async def _detect_groups(provider, token: str, payload, username: str, exists: b
     The plugin is not called when no decision could use its answer: the account already exists (it is being
     provisioned by another request), the provider's token is not scoped by both audience and issuer, the
     provider is a Kubernetes one, or its provisioning is not ``jit``; those decisions do not read groups.
-    Concurrent first requests for one ``(provider, username)`` share one call (and its outcome).
+    Concurrent first requests carrying the same token for one ``(provider, username)`` share one call (and its outcome).
 
     Parameters:
         provider: The provider that validated the token.
@@ -301,8 +317,8 @@ async def _detect_groups(provider, token: str, payload, username: str, exists: b
         payload: The validated claims.
         username: The account being provisioned.
         exists: The lock-free pass already found the row.
-        subject: The token's stripped ``sub``. Calls are shared per ``(provider, username, subject)``: two
-            identities that derive one username never share an outcome.
+        subject: The token's stripped ``sub``. Calls are shared per ``(provider, username, subject, token digest)``: two
+            identities that derive one username, or two different tokens, never share an outcome.
 
     Returns:
         The normalized group names; :data:`_UNSET` when no plugin is configured (the claims decide);
@@ -322,7 +338,9 @@ async def _detect_groups(provider, token: str, payload, username: str, exists: b
         or getattr(provider, "provisioning", None) != "jit"
     ):
         return _SKIPPED
-    key = (provider.id, username, subject)
+    # The digest keeps two different tokens of one identity from sharing groups (a plugin may read the token); it is
+    # held in memory for the life of the call, and neither it nor the token is logged.
+    key = (provider.id, username, subject, hashlib.sha256(token.encode("utf-8", "replace")).hexdigest())
     shared = _plugin_inflight.get(key)
     if shared is not None:
         try:
@@ -1137,7 +1155,11 @@ def _external_binding_denial(username: str, provider, subject: str, is_admin: bo
                 return "an external administrator service account has no subject bound"
             # Only the identity migration's placeholder: the account is bound to the subject equal to its own
             # name on provider ``default``, and to nothing else. Never adopted for another subject or provider.
-            return "" if provider.id == "default" and subject == username else refusal
+            return (
+                ""
+                if provider.id == "default" and subject == username
+                else "this service account has only a migrated identity; an administrator must bind its subject"
+            )
         return None
 
     decided = decide(list(store.user_identity_repo.list_identities_for_username(username)))

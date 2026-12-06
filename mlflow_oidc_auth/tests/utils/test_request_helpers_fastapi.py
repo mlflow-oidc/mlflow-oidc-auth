@@ -427,5 +427,29 @@ class TestUnprotectedPrefixesAreNotAnAuthenticationPath:
         assert response.status_code == 401
 
 
+class TestSessionFallbackRunsOffTheLoop:
+    def test_the_lookup_goes_through_the_auth_pool_and_a_failure_is_no_session(self):
+        from mlflow_oidc_auth.middleware import auth_middleware
+
+        request = MagicMock(spec=Request)
+        request.state = MagicMock(username=None)
+        request.session = {"session_id": "sid"}
+        calls = []
+
+        async def run(fn, *args, timeout=None):
+            calls.append((fn, args, timeout))
+            return SimpleNamespace(username="alice", is_active=True)
+
+        with patch.object(auth_middleware._AUTH_DB_POOL, "run", run), patch("mlflow_oidc_auth.store.store") as store:
+            assert asyncio.run(get_username_from_session(request)) == "alice"
+        assert calls and calls[0][0] is store.resolve_auth_session and calls[0][2] is not None
+
+        async def broken(fn, *args, timeout=None):
+            raise RuntimeError("database down")
+
+        with patch.object(auth_middleware._AUTH_DB_POOL, "run", broken):
+            assert asyncio.run(get_username_from_session(request)) is None
+
+
 if __name__ == "__main__":
     unittest.main()
