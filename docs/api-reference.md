@@ -606,6 +606,79 @@ lexicographic). When the budget runs out `truncated` is `true` and `next_after` 
 confirmation pass has its own budget, only for the confirmed candidates, so it does not use up the next page's. The response also carries
 `checked_experiments` (ids decided in this call) and `dry_run`; a sweep is audited as `trash.permissions_sweep`.
 
+### Scheduled cleanup: `mlflow-oidc-auth trash` (use this instead of `mlflow gc`)
+
+Stock `mlflow gc` knows nothing about this plugin: it hard-deletes the experiments but leaves their
+grant rows behind, and on a store that reuses ids (SQLite) an old grant can later attach to a new
+experiment. The routes above are admin-only, so a job that calls them needs a long-lived admin token
+(see [Programmatic access](programmatic-access#when-an-admin-issued-token-for-a-service-account-is-acceptable)).
+The `mlflow-oidc-auth` command runs the same code **in the process**, with no HTTP call and no token:
+
+```bash
+mlflow-oidc-auth trash cleanup [--older-than 30d] [--run-ids a,b] [--experiment-ids 1,2] \
+                               [--workspace NAME | --all-workspaces]
+mlflow-oidc-auth trash sweep-permissions [--apply] [--max-pages 50]
+```
+
+- `trash cleanup` is `POST /oidc/trash/cleanup`: same parameters, same rules, same response body.
+  With workspaces enabled (`MLFLOW_ENABLE_WORKSPACES`) it requires `--workspace` or `--all-workspaces`
+  and runs once per workspace inside that workspace's context; the document then holds each body
+  under `{"workspaces": {name: body}}`. With workspaces off the workspace flags are refused.
+- `trash sweep-permissions` is `POST /oidc/trash/permissions/sweep`: a dry run unless `--apply`. It
+  follows `next_after` page by page until the sweep is complete or `--max-pages` is reached. Every
+  refusal of the route stays: `--apply` is refused with a read replica configured and, with
+  workspaces enabled, when the workspace store is not MLflow's built-in one.
+- **Configuration is the server's.** The config providers are applied as `mlflow-oidc-server` does;
+  the tracking store comes from `MLFLOW_BACKEND_STORE_URI` (or `--backend-store-uri`) and the artifact
+  destination behind `mlflow-artifacts:` URIs from `MLFLOW_ARTIFACTS_DESTINATION` (or
+  `--artifacts-destination`), so a run's artifacts are found where the server would find them. The
+  command refuses to run when no backend store is configured or it is not a database or file store.
+- **Trust boundary.** There is no listener, no new route and no authentication: the command acts with
+  the database credentials of the process running it. Whoever can exec in the pod already holds the
+  tracking and auth database credentials, which is full access, so it grants nothing new. Run it with
+  the same image, ConfigMap and Secret as the tracking server and nowhere else.
+- **Audit.** The events of the routes (`trash.cleanup`, `trash.permissions_cleanup`,
+  `trash.permissions_sweep`) are emitted with the fixed actor `system:cli` and `"source": "cli"` in
+  `detail` (plus `workspace` when iterating), on standard error with the logs.
+- **Output and exit codes.** Standard output is one JSON document. Exit `0`: everything requested was
+  done. Exit `1`: something failed or was refused: a non-empty `failed_runs`, `failed_experiments` or
+  `failed_permission_cleanups`, a 4xx/5xx answer such as an unknown experiment or a refused sweep, or
+  a sweep stopped by `--max-pages` before it finished. Exit `2`: usage or configuration error (bad
+  flag, backend store missing or not a database/file store, workspace flags without workspaces or
+  none with workspaces). Credentials in URIs are never printed.
+
+Kubernetes CronJob (same image as the tracking server, with its ConfigMap and Secret):
+
+```yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: mlflow-trash-cleanup
+spec:
+  schedule: "17 3 * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: cleanup
+              image: <the tracking server image>
+              envFrom:
+                - configMapRef: { name: mlflow-oidc-auth }   # the server's
+                - secretRef: { name: mlflow-oidc-auth }      # the server's
+              command: ["/bin/sh", "-c"]
+              args:
+                - >-
+                  mlflow-oidc-auth trash cleanup --older-than 30d --all-workspaces &&
+                  mlflow-oidc-auth trash sweep-permissions --apply
+```
+
+Drop `--all-workspaces` when workspaces are not enabled. Do not run `mlflow gc` in the same job.
+
+
 ---
 
 ## Webhook Management

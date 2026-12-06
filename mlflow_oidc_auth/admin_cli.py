@@ -1,0 +1,284 @@
+"""Operator commands that run in-process, with the tracking server's configuration: ``mlflow-oidc-auth``.
+
+``mlflow-oidc-auth trash cleanup`` empties MLflow's trash the way ``POST /oidc/trash/cleanup`` does, and
+``mlflow-oidc-auth trash sweep-permissions`` runs the orphaned-permission sweep the way
+``POST /oidc/trash/permissions/sweep`` does. Both call the same functions as the routes
+(:mod:`mlflow_oidc_auth.trash_cleanup`), so stock ``mlflow gc`` - which leaves this plugin's permission rows
+behind - and admin tokens minted for a garbage-collection job are both unnecessary.
+
+**Trust boundary.** There is no network listener, no HTTP route and no authentication here: the command
+acts with the database credentials of the process that runs it. Whoever can run it inside the pod already
+holds those credentials (tracking DB, auth DB, artifact store), which is full access, so it grants nothing
+new. Every action is audited under the fixed actor :data:`CLI_ACTOR` with ``"source": "cli"``.
+
+**Configuration** is the server's: the config providers are applied first (as ``mlflow-oidc-server`` does),
+then the backend store comes from ``--backend-store-uri`` or ``MLFLOW_BACKEND_STORE_URI`` and the artifact
+destination from ``--artifacts-destination`` or ``MLFLOW_ARTIFACTS_DESTINATION``. They are exported under the
+internal ``_MLFLOW_SERVER_*`` names ``mlflow server`` gives its workers, so MLflow's own store lookup and
+``mlflow-artifacts:`` resolution behave as inside the server.
+
+Exit codes: 0 everything requested was done; 1 something failed or was refused (failed entities, failed
+permission cleanups, a refused sweep, a sweep stopped by ``--max-pages``); 2 usage or configuration error.
+Standard output is one JSON document; logs and audit events go to standard error.
+"""
+
+import contextlib
+import json
+import os
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
+
+import click
+
+from mlflow_oidc_auth.audit import emit_audit_event
+from mlflow_oidc_auth.config_providers.mlflow_env import configure_mlflow_environment, redact_uri_passwords
+from mlflow_oidc_auth.logger import get_logger
+from mlflow_oidc_auth.store import store
+from mlflow_oidc_auth.trash_cleanup import (
+    TrashPorts,
+    TrashResult,
+    cleanup_trash,
+    parse_time_delta,
+    resolve_run_artifact_repository,
+    search_deleted_run_ids,
+    sweep_permissions,
+)
+from mlflow_oidc_auth.utils.data_fetching import fetch_all_experiments
+
+logger = get_logger()
+
+#: The actor of every audit event this module emits: fixed, and not a username a person can hold.
+CLI_ACTOR = "system:cli"
+
+EXIT_OK = 0
+EXIT_FAILED = 1
+EXIT_USAGE = 2
+
+#: Backends that are not a database or a file store, so cannot hard-delete anything.
+_REMOTE_SCHEMES = {"http", "https", "databricks", "databricks-uc", "uc"}
+_FAILURE_LISTS = ("failed_runs", "failed_experiments", "failed_permission_cleanups")
+
+
+class ConfigurationError(click.ClickException):
+    """A usage or configuration problem; exits with 2."""
+
+    exit_code = EXIT_USAGE
+
+
+def _prepare_environment(backend_store_uri: Optional[str], artifacts_destination: Optional[str]) -> bool:
+    """Configure MLflow the way ``mlflow server`` configures its workers.
+
+    Parameters:
+        backend_store_uri: ``--backend-store-uri``; falls back to ``MLFLOW_BACKEND_STORE_URI``.
+        artifacts_destination: ``--artifacts-destination``; falls back to ``MLFLOW_ARTIFACTS_DESTINATION``.
+
+    Returns:
+        Whether workspaces are enabled.
+
+    Raises:
+        ConfigurationError: The backend store is missing, remote, or cannot hard-delete.
+    """
+    configure_mlflow_environment()
+    from mlflow.server.constants import ARTIFACT_ROOT_ENV_VAR, ARTIFACTS_DESTINATION_ENV_VAR, BACKEND_STORE_URI_ENV_VAR
+
+    backend = backend_store_uri or os.environ.get("MLFLOW_BACKEND_STORE_URI")
+    if not backend:
+        raise ConfigurationError("The backend store is not configured: set MLFLOW_BACKEND_STORE_URI or pass --backend-store-uri.")
+    if urlparse(backend).scheme in _REMOTE_SCHEMES:
+        raise ConfigurationError("The backend store is not a database or a file store, so it cannot permanently delete anything.")
+
+    os.environ[BACKEND_STORE_URI_ENV_VAR] = backend
+    destination = artifacts_destination or os.environ.get("MLFLOW_ARTIFACTS_DESTINATION")
+    if destination:
+        os.environ[ARTIFACTS_DESTINATION_ENV_VAR] = destination
+    if artifact_root := os.environ.get("MLFLOW_DEFAULT_ARTIFACT_ROOT"):
+        os.environ[ARTIFACT_ROOT_ENV_VAR] = artifact_root
+
+    from mlflow_oidc_auth.config import config
+
+    if config.MLFLOW_ENABLE_WORKSPACES:
+        # MLflow reads the switch from the environment only; the plugin may have it from a provider.
+        os.environ["MLFLOW_ENABLE_WORKSPACES"] = "true"
+
+    try:
+        from mlflow.tracking import _get_store, set_tracking_uri
+
+        set_tracking_uri(backend)
+        backend_store = _get_store()
+    except Exception as e:
+        raise ConfigurationError(f"The backend store could not be opened: {redact_uri_passwords(str(e))}")
+    if not hasattr(backend_store, "_hard_delete_run"):
+        raise ConfigurationError("The backend store does not support permanent deletion of runs.")
+    return bool(config.MLFLOW_ENABLE_WORKSPACES)
+
+
+def _list_workspaces() -> List[str]:
+    """Every workspace MLflow lists."""
+    from mlflow.server.workspace_helpers import _get_workspace_store
+
+    try:
+        names = sorted(w.name for w in _get_workspace_store().list_workspaces())
+    except Exception as e:
+        raise ConfigurationError(f"The workspaces could not be listed: {redact_uri_passwords(str(e))}")
+    if not names:
+        raise ConfigurationError("No workspaces found. Ensure the workspace provider is configured correctly.")
+    return names
+
+
+def _in_workspace(workspace: Optional[str]):
+    if workspace is None:
+        return contextlib.nullcontext()
+    from mlflow.utils.workspace_context import ServerWorkspaceContext
+
+    return ServerWorkspaceContext(workspace)
+
+
+def _ports(workspace: Optional[str] = None) -> TrashPorts:
+    from mlflow.tracking import _get_store
+
+    def emit(event: str, actor: str, **kwargs: Any) -> None:
+        detail = dict(kwargs.pop("detail", None) or {})
+        detail["source"] = "cli"
+        if workspace is not None:
+            detail["workspace"] = workspace
+        emit_audit_event(event, actor, detail=detail, **kwargs)
+
+    return TrashPorts(
+        get_backend_store=_get_store,
+        auth_store=store,
+        resolve_artifact_repository=resolve_run_artifact_repository,
+        search_deleted_run_ids=lambda backend_store, experiment_ids: search_deleted_run_ids(backend_store, experiment_ids, fetch_all_experiments),
+        emit=emit,
+    )
+
+
+def _print(document: Dict[str, Any]) -> None:
+    """The one JSON document on stdout, with any URI credential masked as a last resort."""
+    click.echo(redact_uri_passwords(json.dumps(document, indent=2, default=str)))
+
+
+def _failed(result: TrashResult) -> bool:
+    return result.status_code != 200 or any(result.body.get(key) for key in _FAILURE_LISTS)
+
+
+_backend_options = [
+    click.option("--backend-store-uri", default=None, help="Tracking store URI. Default: MLFLOW_BACKEND_STORE_URI."),
+    click.option("--artifacts-destination", default=None, help="Artifact destination behind mlflow-artifacts: URIs. Default: MLFLOW_ARTIFACTS_DESTINATION."),
+]
+
+
+def _with_backend_options(func):
+    for option in reversed(_backend_options):
+        func = option(func)
+    return func
+
+
+@click.group()
+def main() -> None:
+    """Operator commands for MLflow Access Control, run in-process with the server's configuration."""
+
+
+@main.group()
+def trash() -> None:
+    """Empty MLflow's trash and clean up the permission rows it leaves behind. Use instead of `mlflow gc`."""
+
+
+@trash.command("cleanup")
+@click.option("--older-than", default=None, help="Only entities in the trash for longer than this, e.g. 30d, 1d2h3m4s.")
+@click.option("--run-ids", default=None, help="Comma-separated run ids to delete permanently (they must be in the trash).")
+@click.option("--experiment-ids", default=None, help="Comma-separated experiment ids to delete permanently with their runs.")
+@click.option("--workspace", default=None, help="The workspace to clean (workspaces enabled only).")
+@click.option("--all-workspaces", is_flag=True, default=False, help="Clean every workspace (workspaces enabled only).")
+@_with_backend_options
+def cleanup(
+    older_than: Optional[str],
+    run_ids: Optional[str],
+    experiment_ids: Optional[str],
+    workspace: Optional[str],
+    all_workspaces: bool,
+    backend_store_uri: Optional[str],
+    artifacts_destination: Optional[str],
+) -> None:
+    """Permanently delete trashed runs and experiments, then their permission rows (POST /oidc/trash/cleanup)."""
+    if workspace and all_workspaces:
+        raise click.UsageError("Cannot use --workspace and --all-workspaces together.")
+    if older_than is not None:
+        try:
+            parse_time_delta(older_than)
+        except Exception:
+            raise click.UsageError(f"Could not parse a time from '{older_than}'. Examples: 8h, 2d8h5m20s, 30d.")
+    workspaces_enabled = _prepare_environment(backend_store_uri, artifacts_destination)
+    if (workspace or all_workspaces) and not workspaces_enabled:
+        raise ConfigurationError("--workspace and --all-workspaces need MLFLOW_ENABLE_WORKSPACES; workspaces are not enabled.")
+    if workspaces_enabled and not (workspace or all_workspaces):
+        raise ConfigurationError("Workspaces are enabled: pass --workspace NAME or --all-workspaces.")
+
+    def run(name: Optional[str]) -> TrashResult:
+        try:
+            with _in_workspace(name):
+                return cleanup_trash(CLI_ACTOR, older_than=older_than, run_ids=run_ids, experiment_ids=experiment_ids, ports=_ports(name))
+        except Exception:
+            logger.exception("Cleanup failed in workspace %s", name)
+            return TrashResult(500, {"error": "Cleanup operation failed"})
+
+    if not workspaces_enabled:
+        result = run(None)
+        _print(result.body)
+        raise SystemExit(EXIT_FAILED if _failed(result) else EXIT_OK)
+
+    names = _list_workspaces() if all_workspaces else [str(workspace)]
+    results = {name: run(name) for name in names}
+    _print({"workspaces": {name: result.body for name, result in results.items()}})
+    raise SystemExit(EXIT_FAILED if any(_failed(r) for r in results.values()) else EXIT_OK)
+
+
+@trash.command("sweep-permissions")
+@click.option("--apply", "apply_", is_flag=True, default=False, help="Delete the orphaned rows. Without it nothing is deleted (dry run).")
+@click.option("--max-pages", type=click.IntRange(min=1), default=50, show_default=True, help="Most sweep pages (1000 lookups each) to run.")
+@_with_backend_options
+def sweep_permissions_command(apply_: bool, max_pages: int, backend_store_uri: Optional[str], artifacts_destination: Optional[str]) -> None:
+    """Remove permission rows of experiments that no longer exist (POST /oidc/trash/permissions/sweep)."""
+    _prepare_environment(backend_store_uri, artifacts_destination)
+    ports = _ports()
+    pages: List[TrashResult] = []
+    after: Optional[str] = None
+    while True:
+        result = sweep_permissions(CLI_ACTOR, dry_run=not apply_, after=after, ports=ports)
+        if result.status_code != 200:
+            # A refusal or a failure: say so, with what earlier pages already did.
+            _print({"error": result.body.get("error"), "dry_run": not apply_, "pages": len(pages), "removed_rows": sum(p.body["removed_rows"] for p in pages)})
+            raise SystemExit(EXIT_FAILED)
+        pages.append(result)
+        after = result.body.get("next_after")
+        if not result.body.get("truncated") or not after or len(pages) >= max_pages:
+            break
+
+    last = pages[-1].body
+    missing: List[str] = [e for p in pages for e in p.body["missing_experiments"]]
+    unresolved: List[str] = [e for p in pages for e in p.body["unresolved_experiments"]]
+    stopped_early = bool(last.get("truncated"))
+    _print(
+        {
+            "dry_run": not apply_,
+            "pages": len(pages),
+            "checked_experiments": sum(p.body["checked_experiments"] for p in pages),
+            "missing_experiments": missing,
+            "unresolved_experiments": unresolved,
+            "truncated": stopped_early,
+            "next_after": last.get("next_after") if stopped_early else None,
+            "removed_rows": sum(p.body["removed_rows"] for p in pages),
+            "replica_reads": last.get("replica_reads"),
+        }
+    )
+    if stopped_early:
+        logger.warning("The sweep stopped at --max-pages=%d; run again with a higher limit to finish", max_pages)
+    raise SystemExit(EXIT_FAILED if stopped_early else EXIT_OK)
+
+
+def run() -> None:
+    """Entry point wrapper for setuptools console_scripts."""
+    main()
+
+
+if __name__ == "__main__":
+    run()

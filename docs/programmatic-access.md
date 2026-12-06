@@ -219,6 +219,11 @@ account's page, or `POST /api/2.0/mlflow/users/{username}/tokens`). Use it only 
 can send nothing but a username and password — a third-party tool with a basic-auth field and no
 way to obtain a bearer token — and neither option above is available to it.
 
+A scheduled job that only needs to empty the trash does not need a token at all: run
+`mlflow-oidc-auth trash cleanup` and `mlflow-oidc-auth trash sweep-permissions --apply` in the
+tracking server's image and configuration, in-process, instead of calling the admin routes or
+running `mlflow gc` (see [Scheduled cleanup](api-reference#scheduled-cleanup-mlflow-oidc-auth-trash-use-this-instead-of-mlflow-gc)).
+
 Accept the caveats that come with it:
 
 - **It is a long-lived secret you have to store** in the tool's configuration or a secret manager,

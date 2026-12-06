@@ -116,6 +116,7 @@ repository = "https://github.com/mlflow-oidc/mlflow-oidc-auth"
 
 [project.scripts]
 mlflow-oidc-server = "mlflow_oidc_auth.cli:run"
+mlflow-oidc-auth = "mlflow_oidc_auth.admin_cli:run"
 
 [project.entry-points."mlflow.app"]
 oidc-auth = "mlflow_oidc_auth.app:app"
