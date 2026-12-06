@@ -104,7 +104,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr("mlflow.server.handlers._tracking_store", None)
     monkeypatch.setattr("mlflow.tracking._tracking_service.utils._tracking_uri", None)
     monkeypatch.setattr(config, "MLFLOW_ENABLE_WORKSPACES", False)
-    monkeypatch.setattr(admin_cli, "_cache_warned", False)
+    monkeypatch.setitem(admin_cli._CACHE_WARNING_STATE, "logged", False)
     monkeypatch.setattr(admin_cli, "configure_mlflow_environment", lambda *a, **k: {})
 
     auth = SqlAlchemyStore()

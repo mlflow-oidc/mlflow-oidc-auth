@@ -170,17 +170,17 @@ def _invoked_by() -> Optional[str]:
         return None
 
 
-_cache_warned = False
+# Whether the cache warning was logged in this process (logged at most once).
+_CACHE_WARNING_STATE = {"logged": False}
 
 
 def _warn_if_cache_not_shared(removed_rows: int) -> None:
     """Warn, once, that rows were removed where the tracking server's permission cache cannot be flushed."""
-    global _cache_warned
     from mlflow_oidc_auth.config import config
 
-    if not removed_rows or _cache_warned or getattr(config, "CACHE_BACKEND", "local") == "redis":
+    if not removed_rows or _CACHE_WARNING_STATE["logged"] or getattr(config, "CACHE_BACKEND", "local") == "redis":
         return
-    _cache_warned = True
+    _CACHE_WARNING_STATE["logged"] = True
     # Fixed text only: no configuration value is logged.
     logger.warning(
         "Removed %d permission row(s), but CACHE_BACKEND is not redis: the permission cache is not shared with the tracking server, "
