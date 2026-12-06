@@ -203,6 +203,7 @@ def _reset_legacy_state(user_token):
     user_token._default_cost["seconds"] = None
     user_token._cheap_cost["seconds"] = None
     user_token._unmeasurable_warned.clear()
+    user_token._scan_failure_log["last"] = None
 
 
 @pytest.fixture(autouse=True)

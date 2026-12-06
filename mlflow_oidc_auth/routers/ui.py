@@ -7,7 +7,7 @@ This router handles serving the OIDC management UI and static assets.
 import os.path
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
 from mlflow_oidc_auth.config import config
@@ -59,10 +59,28 @@ def _get_ui_directory() -> tuple[Path, Path]:
     return ui_dir_path, index_file
 
 
+async def _authenticated_for_bootstrap(request: Request) -> bool:
+    """Whether the caller is authenticated, for the SPA's bootstrap, which must render even while the store is down.
+
+    Parameters:
+        request: The request.
+
+    Returns:
+        :func:`is_authenticated`'s answer, or False when it could not be judged (a retryable 503): the SPA then
+        shows its login page, and its API calls meet the 503 themselves.
+    """
+    try:
+        return await is_authenticated(request)
+    except HTTPException as e:
+        if e.status_code == 503:
+            return False
+        raise
+
+
 @ui_router.get("/config.json", response_model=UiRuntimeConfig)
 async def serve_spa_config(
     base_path: str = Depends(get_base_path),
-    authenticated: bool = Depends(is_authenticated),
+    authenticated: bool = Depends(_authenticated_for_bootstrap),
 ):
     return JSONResponse(
         content={

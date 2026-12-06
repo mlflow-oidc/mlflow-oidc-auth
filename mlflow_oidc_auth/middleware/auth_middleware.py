@@ -2044,7 +2044,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
                     try:
                         # Off the event loop, on the pool that holds the other auth-path lookups (same statements).
-                        resolved = await _AUTH_DB_POOL.run(store.resolve_auth_session, session_id, timeout=PROVISION_WAIT_SECONDS)
+                        resolved = await _AUTH_DB_POOL.run(lambda sid: store.resolve_auth_session(sid), session_id, timeout=PROVISION_WAIT_SECONDS)
                     except AuthUnavailable as e:
                         _log_refusal(
                             "session_store", "Session lookup refused, the auth pool is unavailable: %s" % type(e).__name__, error_type=type(e).__name__

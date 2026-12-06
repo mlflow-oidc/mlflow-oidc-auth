@@ -988,41 +988,29 @@ class TestRevokedOrReplacedBetweenLookupAndVerify:
             conn.execute(SqlUserToken.__table__.update().where(SqlUserToken.__table__.c.id == record.id).values(token_hash="pbkdf2:sha256:1000$x$y"))
         assert store.user_token_repo.verify(candidate, good) is user_token_module.TokenCheck.UNKNOWN
 
-    def test_a_revocation_during_a_long_queue_wait_is_caught_even_with_a_fresh_last_used(self, store):
-        import dataclasses
-        import time as _time
-
-        record, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
-        assert store.user_token_repo.verify(store.user_token_repo.lookup(ALICE, good), good) is user_token_module.TokenCheck.OK  # last_used_at is fresh now
-        candidate = store.user_token_repo.lookup(ALICE, good)
-        assert candidate.last_used_at is not None
-        store.delete_user_token(ALICE, record.id)
-        # Quick: the budgeted fast path records nothing and cannot see the revocation (the documented bound).
-        assert store.user_token_repo.verify(candidate, good) is user_token_module.TokenCheck.OK
-        # After a 2s wait between lookup and verify the row is re-checked and the revoked token is refused.
-        waited = dataclasses.replace(candidate, looked_up_at=_time.monotonic() - 2.0)
-        assert store.user_token_repo.verify(waited, good) is user_token_module.TokenCheck.UNKNOWN
-
-    def test_the_recheck_after_a_long_wait_is_a_read_not_an_update(self, store):
-        import dataclasses
+    def test_a_long_wait_with_a_fresh_last_used_costs_no_extra_statement(self, store):
         import time as _time
 
         from sqlalchemy import event
 
-        _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
+        record, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
         assert store.user_token_repo.verify(store.user_token_repo.lookup(ALICE, good), good) is user_token_module.TokenCheck.OK  # last_used_at fresh
-        candidate = dataclasses.replace(store.user_token_repo.lookup(ALICE, good), looked_up_at=_time.monotonic() - 2.0)
+        candidate = store.user_token_repo.lookup(ALICE, good)
+        _time.sleep(0.01)
         statements = []
 
-        def record(conn, cursor, statement, *a):
-            statements.append(statement.lstrip().split(None, 1)[0].upper())
+        def count(conn, cursor, statement, *a):
+            statements.append(statement)
 
-        event.listen(store.engine, "before_cursor_execute", record)
+        event.listen(store.engine, "before_cursor_execute", count)
         try:
             assert store.user_token_repo.verify(candidate, good) is user_token_module.TokenCheck.OK
+            store.delete_user_token(ALICE, record.id)  # revoked while it waited: the documented bound
+            statements.clear()
+            assert store.user_token_repo.verify(candidate, good) is user_token_module.TokenCheck.OK
         finally:
-            event.remove(store.engine, "before_cursor_execute", record)
-        assert "SELECT" in statements and "UPDATE" not in statements, statements
+            event.remove(store.engine, "before_cursor_execute", count)
+        assert statements == []
 
     def test_a_live_token_still_verifies(self, store):
         _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)

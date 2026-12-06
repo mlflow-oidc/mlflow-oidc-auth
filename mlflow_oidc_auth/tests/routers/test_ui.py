@@ -443,7 +443,7 @@ class TestUIRouterIntegration:
             return True
 
         app = authenticated_client._client.app
-        app.dependency_overrides[ui_module.is_authenticated] = _always_true
+        app.dependency_overrides[ui_module._authenticated_for_bootstrap] = _always_true
 
         try:
             response = authenticated_client.get("/oidc/ui/config.json")
@@ -452,7 +452,7 @@ class TestUIRouterIntegration:
             config_data = response.json()
             assert config_data["authenticated"] is True
         finally:
-            app.dependency_overrides.pop(ui_module.is_authenticated, None)
+            app.dependency_overrides.pop(ui_module._authenticated_for_bootstrap, None)
 
     def test_ui_endpoints_handle_path_traversal_attempts(self, client):
         """Test that UI endpoints handle path traversal attempts safely."""

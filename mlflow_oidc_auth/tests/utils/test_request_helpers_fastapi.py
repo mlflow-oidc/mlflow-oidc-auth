@@ -442,7 +442,9 @@ class TestSessionFallbackRunsOffTheLoop:
 
         with patch.object(auth_middleware._AUTH_DB_POOL, "run", run), patch("mlflow_oidc_auth.store.store") as store:
             assert asyncio.run(get_username_from_session(request)) == "alice"
-        assert calls and calls[0][0] is store.resolve_auth_session and calls[0][2] is not None
+        assert calls and calls[0][2] is not None
+        calls[0][0](*calls[0][1])  # the worker resolves the attribute itself
+        store.resolve_auth_session.assert_called_once_with("sid")
 
         async def broken(fn, *args, timeout=None):
             raise RuntimeError("database down")

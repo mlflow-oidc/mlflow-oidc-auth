@@ -53,7 +53,8 @@ async def get_username_from_session(request: Request) -> Optional[str]:
         # Off the event loop, on the pool of the other auth-path lookups; a failure is not a session (fail closed).
         from mlflow_oidc_auth.middleware.auth_middleware import _AUTH_DB_POOL, PROVISION_WAIT_SECONDS
 
-        resolved = await _AUTH_DB_POOL.run(store.resolve_auth_session, session.get("session_id", ""), timeout=PROVISION_WAIT_SECONDS)
+        # The attribute is resolved in the worker: on a lazy store, reading it here would initialise the store on the loop.
+        resolved = await _AUTH_DB_POOL.run(lambda sid: store.resolve_auth_session(sid), session.get("session_id", ""), timeout=PROVISION_WAIT_SECONDS)
         # ``resolve`` reports the account's active flag rather than filtering on it, so the
         # middleware can tell "no session" from "deactivated user" and audit the latter. This
         # helper has no such need and must not treat a deactivated user as authenticated —

@@ -589,8 +589,7 @@ def _fetch_jwks(
                 auth_token = auth_token()
         except OSError as e:
             # The cluster's CA bundle or credential could not be read (missing, unreadable): this server's
-            # own configuration, which a retry does not fix.
-            _log_permanent_fetch_fault(label, e)
+            # own configuration, which a retry does not fix. Logged once, by the permanent-fault handler below.
             raise JwksFetchPermanent(f"JWKS source for {label} is misconfigured: {type(e).__name__}") from e
         if verify is None:
             verify = config.OIDC_VERIFY_SSL
@@ -1523,7 +1522,11 @@ def _validate_token(token: str):
         return payload
     except JwksNeedsFetch:
         raise
-    except (JwksFetchPermanent, requests.exceptions.RequestException, JwksFetchFailed, TimeoutError):
+    except TimeoutError as e:
+        # A waiter that gave up on a fetch already in flight (the leader's own faults are logged by the fetch, but this wait is not).
+        _log_transient_fetch_fault(f"provider {getattr(provider, 'id', '?')}", e)
+        raise
+    except (JwksFetchPermanent, requests.exceptions.RequestException, JwksFetchFailed):
         raise  # a key-source fault was already logged, once per window, by the fetch itself: not again per request
     except Exception as e:
         logger.error("Unexpected error during token validation: %s", str(e))

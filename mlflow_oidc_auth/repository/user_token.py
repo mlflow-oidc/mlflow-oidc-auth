@@ -23,7 +23,7 @@ import threading
 import weakref
 import time
 from enum import Enum
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable, List, Optional, Tuple, Union
 
@@ -83,9 +83,6 @@ MAX_TOKEN_LIFETIME = timedelta(days=366)
 #: turn every basic-authenticated read into a write; to the minute is all an operator needs to
 #: tell a live token from a forgotten one.
 LAST_USED_RESOLUTION_SECONDS = 60
-# A verification that ends this long after its lookup (a queue wait, a slow hash) re-reads the row even when its
-# ``last_used_at`` is fresh (a read, never a write): the revocation window is then wider than the budgeted statements assume.
-STALE_LOOKUP_SECONDS = 1.0
 
 MAX_NAME_LENGTH = 255
 
@@ -429,7 +426,6 @@ class TokenCandidate:
     token_hash: str
     expires_at: datetime
     last_used_at: Optional[datetime]
-    looked_up_at: float = field(default_factory=time.monotonic)  # ``time.monotonic()`` when the row was read
 
 
 class TokenCheck(str, Enum):
@@ -528,6 +524,28 @@ def _validate_expiry(expires_at: datetime, now: datetime) -> datetime:
     return expires_at
 
 
+_SCAN_FAILURE_LOG_WINDOW_SECONDS = 600.0
+_scan_failure_log: dict = {"last": None}
+
+
+def _log_scan_failure(error: BaseException) -> None:
+    """Log a failed legacy-secret scan: WARNING for the first, then one WARNING per window, DEBUG in between.
+
+    Until a scan succeeds, failed credentials are padded with a conservative cost, so an operator should hear about
+    a scan that keeps failing. Only the exception's class name is logged (its text can carry SQL parameters).
+
+    Parameters:
+        error: What the scan raised.
+    """
+    now = time.monotonic()
+    last = _scan_failure_log["last"]
+    if last is None or now - last >= _SCAN_FAILURE_LOG_WINDOW_SECONDS:
+        _scan_failure_log["last"] = now
+        logger.warning("Could not scan for legacy secrets (padding stays conservative until it succeeds): %s", type(error).__name__)
+    else:
+        logger.debug("Could not scan for legacy secrets: %s", type(error).__name__)
+
+
 class UserTokenRepository:
     """Reads and writes ``user_tokens``."""
 
@@ -545,8 +563,9 @@ class UserTokenRepository:
                 hashes = _read_legacy_hashes(session)
             exists, cost = _measure_legacy_hashes(hashes)  # outside the session: hashing never holds a connection
         except Exception as e:
-            logger.debug("Could not scan for legacy secrets: %s", type(e).__name__)
+            _log_scan_failure(e)
             return False
+        _scan_failure_log["last"] = None  # the next failure is a first one again
         # Lock order: ``_refresher_lock`` then ``_legacy_lock``, held together so a repository that was
         # replaced while it measured cannot write over the newer one's answer.
         with _refresher_lock:
@@ -791,6 +810,11 @@ class UserTokenRepository:
     def verify(self, candidate: "TokenCandidate", plaintext: str) -> TokenCheck:
         """Stage two: verify ``plaintext`` against the candidate's hash (outside any session), then record the use.
 
+        When ``last_used_at`` is stale the write is matched on the id and the hash, so a token revoked or replaced since
+        the lookup is refused. When it is fresh nothing is read or written (the statement budget is a hard limit), so a
+        token revoked while this request waited for verification can authenticate that one request; the wait is bounded by
+        the verifier's 30-second deadline.
+
         Parameters:
             candidate: What :meth:`lookup` found.
             plaintext: The presented secret.
@@ -813,15 +837,5 @@ class UserTokenRepository:
                     .update({SqlUserToken.last_used_at: now}, synchronize_session=False)
                 )
             if not updated:
-                return TokenCheck.UNKNOWN
-        elif time.monotonic() - candidate.looked_up_at > STALE_LOOKUP_SECONDS:
-            # A long wait since the lookup (a queue, a slow hash): the use is not due to be written, but the row
-            # is read again, so a token revoked in the meantime is refused. A read only; writes stay at most
-            # once per LAST_USED_RESOLUTION_SECONDS.
-            with self._Session(read_only=True) as session:
-                still_there = (
-                    session.query(SqlUserToken.id).filter(SqlUserToken.id == candidate.token_id, SqlUserToken.token_hash == candidate.token_hash).first()
-                )
-            if still_there is None:
                 return TokenCheck.UNKNOWN
         return TokenCheck.OK

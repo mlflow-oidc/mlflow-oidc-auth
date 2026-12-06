@@ -3007,6 +3007,7 @@ class TestTheSecondLifespanRevivesTheRefresher:
 
         alive = []
         previous = user_token._refresher_autostart
+        user_token.stop_legacy_refresher()  # none recorded: as in a process whose store has not started one yet
         user_token._refresher_autostart = True
         try:
             with (
@@ -3033,7 +3034,8 @@ class TestTheSecondLifespanRevivesTheRefresher:
                 return True
 
         repo = MagicMock()
-        repo.warm_legacy_flag.side_effect = lambda: user_token._start_refresher(FakeRepo())
+        owners = []  # the scan thread holds its repository weakly
+        repo.warm_legacy_flag.side_effect = lambda: (owners.append(FakeRepo()), user_token._start_refresher(owners[-1]))
         alive = await self._run_lifespans(2, MagicMock(user_token_repo=repo))
         assert alive == [True, True]
         assert repo.warm_legacy_flag.call_count == 2  # the first run's shutdown stopped it, so the second warmed it again
@@ -3101,3 +3103,142 @@ class TestGenericBasicAuthErrorIsRateLimited:
                 assert result[0] is False
         lines = [r for r in caplog.records if r.getMessage().startswith("Basic auth error:")]
         assert [r.levelno for r in lines if r.levelno >= logging.WARNING] and len([r for r in lines if r.levelno >= logging.WARNING]) == 1
+
+
+class TestTheSpaBootstrapRendersDuringAnOutage:
+    @pytest.mark.asyncio
+    async def test_config_json_says_not_authenticated_on_a_503_and_other_users_keep_it(self):
+        from fastapi import HTTPException
+
+        from mlflow_oidc_auth.routers import ui
+        from mlflow_oidc_auth.utils import request_helpers_fastapi as helpers
+
+        def unavailable(*a, **k):
+            raise HTTPException(status_code=503, detail="unavailable")
+
+        with patch.object(ui, "is_authenticated", side_effect=unavailable):
+            assert await ui._authenticated_for_bootstrap(MagicMock()) is False
+        with patch.object(ui, "is_authenticated", side_effect=HTTPException(status_code=500, detail="x")):
+            with pytest.raises(HTTPException):
+                await ui._authenticated_for_bootstrap(MagicMock())
+        # every other user of the helper still gets the 503
+        with patch.object(helpers, "get_authenticated_username", side_effect=HTTPException(status_code=503, detail="u")):
+            with pytest.raises(HTTPException) as caught:
+                await helpers.is_authenticated(MagicMock())
+        assert caught.value.status_code == 503
+
+
+class TestTheStoreAttributeIsResolvedInTheWorker:
+    @pytest.mark.asyncio
+    async def test_a_lazy_store_is_initialised_on_a_pool_thread_not_the_loop(self):
+        import threading as _threading
+
+        from mlflow_oidc_auth.store import _LazyStore
+
+        initialised_on = []
+
+        class Real:
+            def resolve_auth_session(self, sid):
+                return None
+
+        lazy = _LazyStore()
+
+        def init():
+            initialised_on.append(_threading.current_thread())
+            object.__setattr__(lazy, "_instance", Real())
+
+        with patch.object(_LazyStore, "_init", lambda self: init()), patch.object(mw, "store", lazy):
+            session = {"session_id": "sid"}
+            request = MagicMock()
+            request.session = session
+            request.state = MagicMock()
+            assert await mw.AuthMiddleware(MagicMock())._authenticate_session(request) == (False, None, "Session not recognised")
+        assert initialised_on and initialised_on[0] is not _threading.main_thread()
+
+    @pytest.mark.asyncio
+    async def test_the_session_fallback_helper_does_the_same(self):
+        import threading as _threading
+
+        from mlflow_oidc_auth.store import _LazyStore
+        from mlflow_oidc_auth.utils.request_helpers_fastapi import get_username_from_session
+
+        initialised_on = []
+
+        class Real:
+            def resolve_auth_session(self, sid):
+                return None
+
+        lazy = _LazyStore()
+
+        def init():
+            initialised_on.append(_threading.current_thread())
+            object.__setattr__(lazy, "_instance", Real())
+
+        request = MagicMock()
+        request.state = MagicMock(username=None)
+        request.session = {"session_id": "sid"}
+        with patch.object(_LazyStore, "_init", lambda self: init()), patch("mlflow_oidc_auth.store.store", lazy):
+            assert await get_username_from_session(request) is None
+        assert initialised_on and initialised_on[0] is not _threading.main_thread()
+
+    def test_is_initialised_never_creates_the_store(self):
+        from mlflow_oidc_auth.store import _LazyStore
+
+        lazy = _LazyStore()
+        with patch.object(_LazyStore, "_init", side_effect=AssertionError("created")):
+            assert lazy.is_initialised() is False
+        object.__setattr__(lazy, "_instance", object())
+        assert lazy.is_initialised() is True
+
+
+class TestAFailedLegacyScanIsLoggedOncePerWindow:
+    def test_the_first_failure_warns_then_one_per_window_with_the_type_name_only(self, caplog):
+        from mlflow_oidc_auth.repository import user_token
+
+        repo = user_token.UserTokenRepository.__new__(user_token.UserTokenRepository)
+
+        def broken(*a, **k):
+            raise RuntimeError("SELECT ... WHERE token = 'secret-parameter'")
+
+        repo._Session = broken
+        with caplog.at_level(logging.DEBUG):
+            for _ in range(3):
+                assert repo.refresh_legacy_state() is False
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING and "legacy secrets" in r.getMessage()]
+        assert len(warnings) == 1 and "RuntimeError" in warnings[0].getMessage()
+        assert "secret-parameter" not in caplog.text
+        user_token._scan_failure_log["last"] -= user_token._SCAN_FAILURE_LOG_WINDOW_SECONDS + 1
+        with caplog.at_level(logging.DEBUG):
+            repo.refresh_legacy_state()
+        assert len([r for r in caplog.records if r.levelno == logging.WARNING and "legacy secrets" in r.getMessage()]) == 2
+
+
+class TestFetchFaultsAreLoggedFromOnePlace:
+    def test_an_unreadable_ca_bundle_logs_one_error_not_two(self, caplog):
+        auth_module._fetch_fault_log.clear()
+
+        def unreadable():
+            raise FileNotFoundError("/nonexistent/ca.pem")
+
+        with caplog.at_level(logging.DEBUG, logger=auth_module.logger.name):
+            with pytest.raises(auth_module.JwksFetchPermanent):
+                auth_module._fetch_jwks("https://k8s/jwks", label="provider k8s", direct=True, verify=unreadable, auth_token=None)
+        loud = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        quiet = [r for r in caplog.records if r.levelno == logging.DEBUG and "still cannot be used" in r.getMessage()]
+        assert len(loud) == 1 and not quiet
+
+    def test_a_waiters_own_timeout_is_logged_through_the_throttled_logger(self, caplog):
+        auth_module._fetch_fault_log.clear()
+        provider = MagicMock(id="p1")
+        with (
+            patch.object(auth_module, "_resolve_provider", return_value=provider),
+            patch.object(auth_module, "_claims_options_for", return_value={}),
+            patch.object(auth_module, "_jwt_for", return_value=MagicMock()),
+            patch.object(auth_module, "_get_provider_jwks", side_effect=TimeoutError("timed out waiting for a JWKS fetch already in progress")),
+            caplog.at_level(logging.DEBUG, logger=auth_module.logger.name),
+        ):
+            for _ in range(3):
+                with pytest.raises(TimeoutError):
+                    auth_module._validate_token("tok")
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR and "provider p1" in r.getMessage()]
+        assert len(errors) == 1
