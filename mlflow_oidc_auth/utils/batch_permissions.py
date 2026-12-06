@@ -49,21 +49,22 @@ logger = get_logger()
 _SCOPE_DENIED = PermissionResult(NO_PERMISSIONS, "workspace-deny")
 
 
-def _gated(ctx: GrantContext, result: PermissionResult) -> PermissionResult:
+def _gated(ctx: GrantContext, result: PermissionResult, in_served_workspace: Optional[Callable[[], bool]] = None) -> PermissionResult:
     """``result`` of a header-less list, held to what MLflow's search of the served workspace allows.
 
     Only a ``fallback`` result (the global default decided) is touched; an explicit grant of the
-    caller stands, as the single check allows it. With no ``READ`` on the served workspace the
-    resource is hidden. With it, the caller gets the lower of the global default and their
-    permission on that workspace, which is what such a list showed before #480: never wider.
+    caller stands, as the single check allows it. The resource is hidden when the caller cannot
+    read the served workspace (``GrantContext.served_scope_denied``) or, for an experiment whose
+    entity names no workspace, when MLflow does not find it there. Otherwise the caller gets the
+    lower of the global default and their permission on that workspace: never wider than before.
     A list resolves many resources the caller did not name, so its fallbacks do not count toward the
     default-permission fallback counters and warnings (single checks do).
     """
     if result.kind != "fallback" or not ctx.names_no_workspace:
         return result
-    served = ctx.served_workspace_permission()
-    if not grants_read(served):
+    if ctx.served_scope_denied() or (in_served_workspace is not None and not in_served_workspace()):
         return _SCOPE_DENIED
+    served = ctx.served_workspace_permission()
     # NO_PERMISSIONS ranks above every grant numerically but is the lowest: a default that denies stays.
     if result.permission.can_read and served.priority < result.permission.priority:
         return PermissionResult(served, "workspace")
@@ -108,7 +109,13 @@ def resolve_experiment_permission_from_context(
     Returns:
         PermissionResult with the resolved permission.
     """
-    return _gated(ctx, resolve(ctx, EXPERIMENT, experiment_id, name=experiment_name, resource_workspace=experiment_workspace, record_fallback=False))
+    result = resolve(ctx, EXPERIMENT, experiment_id, name=experiment_name, resource_workspace=experiment_workspace, record_fallback=False)
+    if experiment_workspace is not None:
+        return _gated(ctx, result)
+    # No entity to say where the experiment lives: ask MLflow, as the workspace fallback always did.
+    from mlflow_oidc_auth.utils.permissions import _experiment_in_request_workspace
+
+    return _gated(ctx, result, lambda: _experiment_in_request_workspace(experiment_id))
 
 
 def resolve_model_permission_from_context(ctx: GrantContext, model_name: str) -> PermissionResult:

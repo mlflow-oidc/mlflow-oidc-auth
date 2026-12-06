@@ -1062,3 +1062,23 @@ def test_the_list_gate_and_the_search_gate_use_the_same_served_workspace(world, 
         ctx = load_grant_context("alice", bulk=True)
         with patch.object(after_request, "_request_grant_context", return_value=ctx):
             assert ctx.served_scope_denied() == after_request._search_scope_denied("alice") == (workspace_permission != "READ")
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_header_less_list_asks_mlflow_where_an_entity_without_a_workspace_lives(world, found):
+    """An experiment entity naming no workspace is listed only if MLflow finds it in the served workspace (as main)."""
+    from mlflow_oidc_auth.utils.batch_permissions import filter_manageable_experiments
+
+    store, _ = world
+    store.create_user("alice", "Alice")
+    store.create_workspace_permission("default", "alice", "MANAGE")
+    entity = SimpleNamespace(experiment_id="3", name="alpha-3")  # no ``workspace``
+
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", "MANAGE"),
+        patch("mlflow_oidc_auth.utils.permissions._experiment_in_request_workspace", return_value=found) as lookup,
+        as_request("alice", None),
+    ):
+        assert bool(filter_manageable_experiments("alice", [entity])) is found
+    lookup.assert_called_once_with("3")

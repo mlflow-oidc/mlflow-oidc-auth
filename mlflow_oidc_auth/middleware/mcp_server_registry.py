@@ -206,8 +206,8 @@ def can_search_mcp_servers(username: str) -> bool:
     if not config.MLFLOW_ENABLE_WORKSPACES:
         return True
     from mlflow_oidc_auth.bridge.user import get_request_workspace
-    from mlflow_oidc_auth.utils.grant_workspace import current_grant_workspace
     from mlflow_oidc_auth.utils.grant_context import grants_read
+    from mlflow_oidc_auth.utils.grant_workspace import current_grant_workspace
     from mlflow_oidc_auth.utils.workspace_cache import get_workspace_permission_cached
 
     # Deliberately the workspace MLflow serves the request from (the header's, else the provider's

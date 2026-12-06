@@ -989,7 +989,6 @@ def _resolve_in_entity_workspace(ctx: GrantContext, resource_type: str, resource
     caller's permission on that workspace. Experiment and scorer grants are keyed by an id MLflow
     keeps unique across workspaces, so their direct grants are the same rows either way.
     """
-    access = ctx.workspace_permission(workspace)
     if not ctx.can_read_workspace(workspace):
         return PermissionResult(NO_PERMISSIONS, "workspace-deny")
     result = walk_sources(_lookups(ctx, resource_type, resource_id, name, workspace), config.PERMISSION_SOURCE_ORDER, config.DEFAULT_MLFLOW_PERMISSION)
