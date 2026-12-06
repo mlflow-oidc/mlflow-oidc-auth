@@ -27,7 +27,7 @@ from starlette.types import ASGIApp
 from mlflow_oidc_auth import basic_auth_pool
 from mlflow_oidc_auth.bounded_pool import BoundedPool
 from mlflow_oidc_auth.audit import emit_audit_event
-from mlflow_oidc_auth.auth import AuthUnavailable, validate_token, validate_token_async
+from mlflow_oidc_auth.auth import AuthUnavailable, JwksFetchPermanent, validate_token, validate_token_async
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.entities.auth_context import (
     AUTH_CONTEXT_KEY,
@@ -648,16 +648,26 @@ def _external_binding_denial(username: str, provider, subject: str, is_admin: bo
             # An administrator account is bound when created; whoever could mint a token naming
             # it first must not get to choose its subject.
             return "an external administrator service account has no subject bound"
-        # The first token from its provider binds the account to that subject.
-        store.user_identity_repo.link(provider.id, subject, username, allow_additional_provider=True)
-        # Two first tokens can race: the earliest binding wins, and a later one is taken back.
-        first = next(s for p, s in store.user_identity_repo.list_identities_for_username(username) if p == provider.id)
-        if first != subject:
-            store.user_identity_repo.unlink(provider.id, subject, username)
-            return "this service account is bound to another subject of its provider"
-        emit_audit_event(
-            "auth.identity_adopted", actor=username, resource_type="user", resource_id=username, detail={"provider": provider.id, "method": "bearer"}
-        )
+        # The slow path, once per account: serialized per username (the stripe provisioning uses), so
+        # two first tokens with different subjects cannot both bind. The bound steady state above
+        # never gets here and takes no lock.
+        with _PROVISION_LOCKS[hash(username) % len(_PROVISION_LOCKS)]:
+            current = [
+                s for p, s in store.user_identity_repo.list_identities_for_username(username) if p == provider.id and not (p == "default" and s == username)
+            ]
+            if current and subject not in current:
+                return "this service account is bound to another subject of its provider"
+            if not current:
+                # The first token from its provider binds the account to that subject.
+                store.user_identity_repo.link(provider.id, subject, username, allow_additional_provider=True)
+                # Still checked afterwards: another replica is not behind this lock, and the earliest binding wins.
+                first = next(s for p, s in store.user_identity_repo.list_identities_for_username(username) if p == provider.id)
+                if first != subject:
+                    store.user_identity_repo.unlink(provider.id, subject, username)
+                    return "this service account is bound to another subject of its provider"
+                emit_audit_event(
+                    "auth.identity_adopted", actor=username, resource_type="user", resource_id=username, detail={"provider": provider.id, "method": "bearer"}
+                )
     cache.set(key, "1")
     return ""
 
@@ -1294,6 +1304,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
             # the pool that fetches them is full). Retryable, unlike a bad token; still a refusal.
             _log_refusal("bearer", "Bearer validation refused, keys unavailable or pool saturated: %s" % type(e).__name__)
             return False, None, _UNAVAILABLE_MESSAGE
+        except JwksFetchPermanent:
+            # A misconfigured key source: logged by the fetch once per window. Not a line per request.
+            _log_refusal("bearer_source", "Bearer validation refused: the identity provider's key source is misconfigured (see the fetch error)")
+            return False, None, "Invalid token"
         except Exception as e:
             logger.warning("Bearer auth error: %s", _describe_error(e))
             _log_traceback("Bearer auth error traceback", e)

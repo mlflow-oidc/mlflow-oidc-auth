@@ -366,16 +366,21 @@ def _load_jwks(
                 record.pop("failure", None)
                 if flight.refresh:
                     record["refresh_start"] = flight.started
-            elif flight.refresh:
-                # A failed refresh starts the same window as a successful one: at most one refresh
-                # fetch per key per ``_JWKS_REFRESH_COOLDOWN_SECONDS``, whatever its outcome, so a
-                # stream of bad-signature tokens cannot keep an IdP that is down busy. Inside it,
-                # callers are judged against the keys already held.
-                record["refresh_start"] = flight.started
             else:
-                # Backoff is for fetches that fill an empty cache. A failed *refresh* (started by a
-                # bad-signature token, which anyone can send) must not make valid tokens fail fast.
-                record["failure"] = (time.monotonic_ns(), _copy_error(flight.error))
+                if flight.refresh:
+                    # A failed refresh starts the same window as a successful one: at most one refresh
+                    # fetch per key per ``_JWKS_REFRESH_COOLDOWN_SECONDS``, whatever its outcome, so a
+                    # stream of bad-signature tokens cannot keep an IdP that is down busy. Inside it,
+                    # callers are judged against the keys already held.
+                    record["refresh_start"] = flight.started
+                with lock:
+                    empty = cache.get(cache_key) is None
+                if empty:
+                    # Backoff is for a failed fetch that leaves nothing to judge by, whether it was a
+                    # plain miss or a refresh after the TTL lapsed: a burst of bad-signature tokens
+                    # must cost one fetch per window and fail fast otherwise. A failed refresh with
+                    # keys still cached is not recorded: valid tokens keep working against them.
+                    record["failure"] = (time.monotonic_ns(), _copy_error(flight.error))
             if _jwks_flights.get(flight_key) is flight:
                 del _jwks_flights[flight_key]
         _release_flight(flight)
@@ -593,6 +598,25 @@ def _fetch_jwks(
 
 
 _CERT_FAULT_PATTERN = re.compile(r"certificate_verify_failed|certificate verify failed|hostname mismatch|hostname .* (?:doesn't|does not) match", re.IGNORECASE)
+_PERMANENT_SSL_REASONS = frozenset(
+    {
+        "WRONG_VERSION_NUMBER",
+        "UNKNOWN_PROTOCOL",
+        "UNSUPPORTED_PROTOCOL",
+        "NO_PROTOCOLS_AVAILABLE",
+        "NO_SHARED_CIPHER",
+        "NO_CIPHERS_AVAILABLE",
+        "TLSV1_ALERT_PROTOCOL_VERSION",
+        "SSLV3_ALERT_HANDSHAKE_FAILURE",
+        "TLSV1_ALERT_INSUFFICIENT_SECURITY",
+        "HTTPS_PROXY_REQUEST",
+        "HTTP_REQUEST",
+    }
+)
+_SSL_NEGOTIATION_PATTERN = re.compile(
+    r"wrong[_ ]version[_ ]number|unknown[_ ]protocol|unsupported[_ ]protocol|handshake[_ ]failure|no[_ ]shared[_ ]cipher|alert[_ ]protocol[_ ]version",
+    re.IGNORECASE,
+)
 # What a proxy that wants credentials answers a CONNECT with, as urllib3 words it. A port number such as 8407 never matches.
 _PROXY_AUTH_PATTERN = re.compile(r"tunnel connection failed:\s*407\b", re.IGNORECASE)
 
@@ -632,6 +656,13 @@ def _ssl_fault_is_permanent(error: BaseException) -> bool:
 
     for current in _causes(error):
         if isinstance(current, (ssl.SSLCertVerificationError, ssl.CertificateError)) or _CERT_FAULT_PATTERN.search(str(current)):
+            return True
+        # The library's own reason code where there is one (``ssl.SSLError.reason``): a protocol or
+        # cipher the two ends cannot agree on is configuration, not a passing fault.
+        reason = getattr(current, "reason", None) if isinstance(current, ssl.SSLError) else None
+        if isinstance(reason, str) and reason.upper() in _PERMANENT_SSL_REASONS:
+            return True
+        if _SSL_NEGOTIATION_PATTERN.search(str(current)):
             return True
     return False
 
@@ -1234,6 +1265,8 @@ def _validate_token(token: str):
         return payload
     except JwksNeedsFetch:
         raise
+    except JwksFetchPermanent:
+        raise  # already logged, once per window, by the fetch; a per-request ERROR would be a flood
     except (requests.exceptions.RequestException, JwksFetchFailed, TimeoutError) as e:
         # The key source could not be reached: an outage, logged throttled like the fetch itself.
         _log_transient_fetch_fault(f"provider {provider.id}", e)

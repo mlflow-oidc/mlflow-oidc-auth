@@ -237,7 +237,6 @@ def _start_refresher(repo: "UserTokenRepository") -> None:
     Parameters:
         repo: The repository whose store the scan reads.
     """
-    stop_legacy_refresher()
     stop = threading.Event()
     owner = weakref.ref(repo)
 
@@ -266,8 +265,13 @@ def _start_refresher(repo: "UserTokenRepository") -> None:
                         break
 
     thread = threading.Thread(target=loop, name="mlflow-oidc-legacy-token-scan", daemon=True)
+    # The old refresher is stopped and the new owner installed in one critical section: there is no
+    # moment at which a scan that finishes finds no owner (or the old one) and writes the state.
     with _refresher_lock:
+        previous_stop = _refresher["stop"]
         _refresher.update(thread=thread, stop=stop, owner=owner)
+    if previous_stop is not None:
+        previous_stop.set()
     thread.start()
 
 
@@ -442,8 +446,10 @@ class UserTokenRepository:
         # replaced while it measured cannot write over the newer one's answer.
         with _refresher_lock:
             owner = _refresher["owner"]
-            if owner is not None and owner() is not self:
-                return True  # replaced by a newer repository: its answer is the one that counts
+            if owner is None or owner() is not self:
+                # Replaced by a newer repository, or stopped and not yet replaced: no owner is not
+                # ownership, and a stopped scan must not write over what the next one will set.
+                return True
             with _legacy_lock:
                 _legacy_state.update(exists=exists, cost=cost, checked=time.monotonic())
         return True

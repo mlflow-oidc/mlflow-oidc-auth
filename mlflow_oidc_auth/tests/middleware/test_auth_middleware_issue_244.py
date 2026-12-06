@@ -996,3 +996,15 @@ class TestSubmitFailuresReleaseTheSlot:
             with pytest.raises(asyncio.CancelledError):
                 await auth_module.validate_token_async("t", validator)
         assert auth_module._bearer_pending == before and flight.key not in auth_module._jwks_flights and flight.done.is_set()
+
+
+class TestMisconfiguredSourceDoesNotFloodTheLog:
+    @pytest.mark.asyncio
+    async def test_many_bearer_requests_log_one_warning_not_one_each(self, middleware, caplog):
+        async def refuse(token, validator=None):
+            raise auth_module.JwksFetchPermanent("JWKS source for provider p1 is misconfigured: HTTPError")
+
+        with patch.object(mw, "validate_token_async", refuse), caplog.at_level(logging.DEBUG):
+            for _ in range(20):
+                assert await middleware._authenticate_bearer_token("Bearer tok") == (False, None, "Invalid token")
+        assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1

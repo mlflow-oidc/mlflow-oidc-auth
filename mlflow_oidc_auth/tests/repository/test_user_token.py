@@ -650,6 +650,7 @@ def test_a_failed_credential_adds_no_statement_for_the_legacy_flag(tmp_path):
     fresh = SqlAlchemyStore()
     fresh.init_db(f"sqlite:///{tmp_path / 'warm.db'}")
     user_token.stop_legacy_refresher(join=True)  # no background scan runs while the statements are counted
+    user_token._refresher["owner"] = __import__("weakref").ref(fresh.user_token_repo)  # still the owner, for the direct scan below
     assert fresh.user_token_repo.refresh_legacy_state()
     assert user_token._legacy_state["exists"] is False
     statements = []
@@ -827,3 +828,42 @@ def test_a_write_noted_while_a_scan_runs_is_rescanned_not_erased(tmp_path):
         proceed.set()
         assert second_scan.wait(10), "the noted write was erased instead of being rescanned"
     user_token.stop_legacy_refresher(join=True)
+
+
+def test_a_scan_with_no_owner_does_not_write_the_state(tmp_path):
+    """Between a stop and the next owner there is no owner: a scan finishing then writes nothing."""
+    from mlflow_oidc_auth.repository import user_token
+    from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
+
+    store = SqlAlchemyStore()
+    store.init_db(f"sqlite:///{tmp_path / 'o.db'}")
+    user_token.stop_legacy_refresher(join=True)
+    assert user_token._refresher["owner"] is None
+    user_token._legacy_state.update(exists=None, checked=0.0)
+    assert store.user_token_repo.refresh_legacy_state()
+    assert user_token._legacy_state["exists"] is None, "a stopped scan must not write"
+
+
+def test_replacing_the_refresher_installs_the_new_owner_in_the_same_critical_section(tmp_path):
+    from mlflow_oidc_auth.repository import user_token
+    from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
+
+    first = SqlAlchemyStore()
+    first.init_db(f"sqlite:///{tmp_path / 'a.db'}")
+    observed = []
+    real_lock = user_token._refresher_lock
+
+    class Spy:
+        def __enter__(self):
+            real_lock.acquire()
+            observed.append(user_token._refresher["owner"] is not None)  # never None while a replacement is under way
+            return self
+
+        def __exit__(self, *exc):
+            real_lock.release()
+
+    second = SqlAlchemyStore()
+    with patch.object(user_token, "_refresher_lock", Spy()):
+        second.init_db(f"sqlite:///{tmp_path / 'b.db'}")
+    assert observed and all(observed)
+    assert user_token._refresher["owner"]() is second.user_token_repo

@@ -877,3 +877,47 @@ class TestSteadyStateBearerRequestsSkipProvisioning:
         ):
             with pytest.raises(auth_middleware._NeedsProvisioning):
                 middleware._provision_and_bind(MagicMock(), {}, "someone@example.com", "t", True, False)
+
+
+class TestExternalBindingIsSerialized:
+    def test_two_concurrent_first_tokens_with_different_subjects_bind_exactly_one(self):
+        import threading
+
+        from mlflow_oidc_auth.middleware.auth_middleware import _external_binding_denial
+
+        bound = []
+        lock = threading.Lock()
+        entered = threading.Event()
+
+        class Repo:
+            def list_identities_for_username(self, username):
+                with lock:
+                    return [("p1", s) for s in bound]
+
+            def link(self, provider_id, subject, username, allow_additional_provider=False):
+                entered.set()
+                threading.Event().wait(0.1)  # a slow write: without the stripe lock, both pass the empty check first
+                with lock:
+                    bound.append(subject)
+
+            def unlink(self, provider_id, subject, username):
+                with lock:
+                    bound.remove(subject)
+
+        provider = MagicMock(id="p1")
+        results = {}
+        fake_store = MagicMock(user_identity_repo=Repo())
+        cache = MagicMock()
+        cache.get.return_value = None
+        with (
+            patch.object(auth_middleware, "store", fake_store),
+            patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
+            patch.object(auth_middleware, "emit_audit_event"),
+        ):
+            threads = [threading.Thread(target=lambda s=s: results.__setitem__(s, _external_binding_denial("svc@x", provider, s, False))) for s in ("a", "b")]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(10)
+        assert len(bound) == 1
+        assert sorted(bool(v) for v in results.values()) == [False, True], results

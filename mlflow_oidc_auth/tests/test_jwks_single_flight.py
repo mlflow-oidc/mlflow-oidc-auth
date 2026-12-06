@@ -1224,3 +1224,64 @@ class TestCertificateFaultClassification:
     @pytest.mark.parametrize("text", ["EOF occurred in violation of protocol", "connection to idp-hostname.example.com reset"])
     def test_a_reset_that_merely_mentions_a_hostname_is_transient(self, text):
         assert not auth._ssl_fault_is_permanent(requests.exceptions.SSLError(text))
+
+
+class TestPermanentSslNegotiationFaults:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "[SSL: WRONG_VERSION_NUMBER] wrong version number (_ssl.c:1000)",
+            "[SSL: UNKNOWN_PROTOCOL] unknown protocol",
+            "[SSL: SSLV3_ALERT_HANDSHAKE_FAILURE] sslv3 alert handshake failure",
+            "[SSL: UNSUPPORTED_PROTOCOL] unsupported protocol",
+            "[SSL: NO_SHARED_CIPHER] no shared cipher",
+        ],
+    )
+    def test_negotiation_faults_are_permanent_by_text(self, text):
+        assert auth._ssl_fault_is_permanent(requests.exceptions.SSLError(text))
+
+    @pytest.mark.parametrize("reason", ["WRONG_VERSION_NUMBER", "NO_SHARED_CIPHER", "UNSUPPORTED_PROTOCOL"])
+    def test_negotiation_faults_are_permanent_by_reason_code(self, reason):
+        import ssl
+
+        error = ssl.SSLError(1, "opaque")
+        error.reason = reason
+        assert auth._ssl_fault_is_permanent(requests.exceptions.SSLError(error))
+
+    def test_a_dropped_handshake_is_still_transient(self):
+        assert not auth._ssl_fault_is_permanent(requests.exceptions.SSLError("EOF occurred in violation of protocol"))
+
+
+class TestMisconfiguredSourceIsLoggedOnce:
+    def test_many_requests_against_a_bad_source_give_one_error(self, caplog):
+        import logging
+
+        auth._fetch_fault_log.clear()
+        response = MagicMock(status_code=404)
+        response.raise_for_status.side_effect = requests.exceptions.HTTPError(response=response)
+
+        def get(url, **kw):
+            return response
+
+        provider = MagicMock(id="p1")
+        with patch.object(auth.http_client, "get", get), caplog.at_level(logging.DEBUG):
+            for _ in range(10):
+                with pytest.raises(auth.JwksFetchPermanent):
+                    try:
+                        auth._fetch_jwks("https://idp.example.com/jwks", label=f"provider {provider.id}", direct=True, verify=None, auth_token=None)
+                    except auth.JwksFetchPermanent:
+                        # what validate_token does with it: no per-request log of its own
+                        raise
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert len(errors) == 1
+
+
+def test_a_failed_refresh_after_the_ttl_lapsed_backs_off_and_a_burst_costs_one_fetch(cache):
+    """TTL lapse (empty cache) + IdP down + a burst of bad-signature refreshes: one fetch per window, the rest fail fast."""
+    idp = FakeIdP(fail=True)
+    with patch.object(auth.http_client, "get", idp.get):
+        for _ in range(8):
+            with pytest.raises(requests.exceptions.ConnectionError):
+                _load(*cache, force_refresh=True)
+        assert idp.calls == 1
+        assert "failure" in auth._jwks_history[("test", "k")]
