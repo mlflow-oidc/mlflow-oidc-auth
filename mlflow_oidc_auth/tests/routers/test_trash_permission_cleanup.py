@@ -566,3 +566,41 @@ class TestBatchedStoreDelete:
         assert len(deletes) == 2  # 5 pairs in chunks of 3, not one statement per experiment
         assert many.snapshot_experiment_grant_rows(["2"])["experiment_permissions"]["2"]  # not asked for: kept
         assert removed >= 5
+
+
+class TestOlderThanAndArtifactUris:
+    @pytest.mark.asyncio
+    async def test_an_empty_older_than_is_a_400_and_deletes_nothing(self, auth_store):
+        backend = _backend(["1"])
+        with patch.object(_trash, "_get_store", return_value=backend):
+            result = await cleanup(admin_username="admin", run_ids=None, experiment_ids=None, older_than="")
+        assert result.status_code == 400
+        assert json.loads(result.body) == {"error": "Invalid time format"}
+        assert not backend._hard_delete_experiment.called and not backend._hard_delete_run.called
+
+    @pytest.mark.asyncio
+    async def test_a_zero_older_than_is_still_accepted_on_the_api(self, auth_store):
+        backend = _backend([])
+        backend._get_deleted_runs.return_value = []
+        backend.search_experiments.return_value = []
+        with patch.object(_trash, "_get_store", return_value=backend):
+            result = await cleanup(admin_username="admin", run_ids=None, experiment_ids=None, older_than="0d")
+        assert result.status_code == 200
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "uri", ["s3://bucket/exp/../other/run", "file:///data/exp/%2e%2e/other", "mlflow-artifacts:/exp/%252e%252e/other", "/data/exp/..\\other"]
+    )
+    async def test_an_artifact_uri_with_dot_dot_segments_keeps_the_run(self, auth_store, uri):
+        backend = _backend([])
+        run = MagicMock()
+        run.info.lifecycle_stage = "deleted"
+        run.info.artifact_uri = uri
+        backend.get_run.return_value = run
+        with patch.object(_trash, "_get_store", return_value=backend), patch.object(_trash, "get_artifact_repository") as repo:
+            result = await cleanup(admin_username="admin", run_ids="r1", experiment_ids=None, older_than=None)
+        payload = json.loads(result.body)
+        assert payload["failed_runs"] == [{"run_id": "r1", "error": "Failed to delete artifacts"}]
+        assert payload["deleted_runs"] == []
+        repo.assert_not_called()
+        backend._hard_delete_run.assert_not_called()

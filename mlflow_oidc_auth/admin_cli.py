@@ -18,7 +18,7 @@ internal ``_MLFLOW_SERVER_*`` names ``mlflow server`` gives its workers, so MLfl
 ``mlflow-artifacts:`` resolution behave as inside the server.
 
 Exit codes: 0 everything requested was done; 1 something failed or was refused (failed entities, failed
-permission cleanups, a refused sweep, a sweep stopped by ``--max-pages``); 2 usage or configuration error.
+permission cleanups, a refused sweep, a sweep stopped by ``--max-pages`` or an ``--apply`` that left experiments unresolved); 2 usage or configuration error.
 Standard output is one JSON document; logs and audit events go to standard error.
 """
 
@@ -91,8 +91,11 @@ def _prepare_environment(backend_store_uri: Optional[str], artifacts_destination
     destination = artifacts_destination or os.environ.get("MLFLOW_ARTIFACTS_DESTINATION")
     if destination:
         os.environ[ARTIFACTS_DESTINATION_ENV_VAR] = destination
-    if artifact_root := os.environ.get("MLFLOW_DEFAULT_ARTIFACT_ROOT"):
-        os.environ[ARTIFACT_ROOT_ENV_VAR] = artifact_root
+    # The default artifact root only matters for experiments created later, never for deleting. It is still always
+    # exported, so that MLflow never falls back to ``./mlruns`` in the job's working directory, and so that
+    # the two ways MLflow's code reaches the store (the tracking registry and the server handlers) build the same one.
+    artifact_root = os.environ.get("MLFLOW_DEFAULT_ARTIFACT_ROOT") or "mlflow-artifacts:/"
+    os.environ[ARTIFACT_ROOT_ENV_VAR] = artifact_root
 
     from mlflow_oidc_auth.config import config
 
@@ -101,15 +104,38 @@ def _prepare_environment(backend_store_uri: Optional[str], artifacts_destination
         os.environ["MLFLOW_ENABLE_WORKSPACES"] = "true"
 
     try:
+        from mlflow.server.handlers import _get_tracking_store
         from mlflow.tracking import _get_store, set_tracking_uri
 
         set_tracking_uri(backend)
-        backend_store = _get_store()
+        backend_store = _get_store(backend, artifact_root)
+        _get_tracking_store(backend, artifact_root)
     except Exception as e:
         raise ConfigurationError(f"The backend store could not be opened: {redact_uri_passwords(str(e))}")
     if not hasattr(backend_store, "_hard_delete_run"):
         raise ConfigurationError("The backend store does not support permanent deletion of runs.")
+    _open_auth_store()
     return bool(config.MLFLOW_ENABLE_WORKSPACES)
+
+
+def _open_auth_store() -> None:
+    """Open the auth database without migrating it: a scheduled job must not change the schema.
+
+    Raises:
+        ConfigurationError: The auth database cannot be opened or its schema is behind this code (the job's image must
+            match the server's; the server migrates on start).
+    """
+    from mlflow_oidc_auth.db.utils import SchemaBehindError
+    from mlflow_oidc_auth.store import _LazyStore
+
+    if not isinstance(store, _LazyStore):
+        return
+    try:
+        store.init_without_migration()
+    except SchemaBehindError as e:
+        raise ConfigurationError(f"{e} Run the job with the same image as the tracking server, after the server has started and migrated it.")
+    except Exception as e:
+        raise ConfigurationError(f"The auth database could not be opened: {redact_uri_passwords(str(e))}")
 
 
 def _list_workspaces() -> List[str]:
@@ -204,9 +230,14 @@ def cleanup(
         raise click.UsageError("Cannot use --workspace and --all-workspaces together.")
     if older_than is not None:
         try:
-            parse_time_delta(older_than)
+            delta = parse_time_delta(older_than)
         except Exception:
             raise click.UsageError(f"Could not parse a time from '{older_than}'. Examples: 8h, 2d8h5m20s, 30d.")
+        if delta <= 0:
+            # Zero (or empty, as an unset $RETENTION expands) would select the whole trash.
+            raise click.UsageError(
+                f"--older-than '{older_than}' is empty or zero, which would delete the whole trash; give a duration such as 30d, or omit the option."
+            )
     workspaces_enabled = _prepare_environment(backend_store_uri, artifacts_destination)
     if (workspace or all_workspaces) and not workspaces_enabled:
         raise ConfigurationError("--workspace and --all-workspaces need MLFLOW_ENABLE_WORKSPACES; workspaces are not enabled.")
@@ -226,7 +257,10 @@ def cleanup(
         _print(result.body)
         raise SystemExit(EXIT_FAILED if _failed(result) else EXIT_OK)
 
-    names = _list_workspaces() if all_workspaces else [str(workspace)]
+    listed = _list_workspaces()
+    if workspace and workspace not in listed:
+        raise ConfigurationError(f"Unknown workspace '{workspace}'. Known workspaces: {', '.join(listed)}.")
+    names = listed if all_workspaces else [str(workspace)]
     results = {name: run(name) for name in names}
     _print({"workspaces": {name: result.body for name, result in results.items()}})
     raise SystemExit(EXIT_FAILED if any(_failed(r) for r in results.values()) else EXIT_OK)
@@ -257,6 +291,8 @@ def sweep_permissions_command(apply_: bool, max_pages: int, backend_store_uri: O
     missing: List[str] = [e for p in pages for e in p.body["missing_experiments"]]
     unresolved: List[str] = [e for p in pages for e in p.body["unresolved_experiments"]]
     stopped_early = bool(last.get("truncated"))
+    if unresolved:
+        logger.warning("%d experiment(s) could not be proven gone or present and were kept: %s", len(unresolved), ", ".join(unresolved[:20]))
     _print(
         {
             "dry_run": not apply_,
@@ -272,7 +308,7 @@ def sweep_permissions_command(apply_: bool, max_pages: int, backend_store_uri: O
     )
     if stopped_early:
         logger.warning("The sweep stopped at --max-pages=%d; run again with a higher limit to finish", max_pages)
-    raise SystemExit(EXIT_FAILED if stopped_early else EXIT_OK)
+    raise SystemExit(EXIT_FAILED if stopped_early or (apply_ and unresolved) else EXIT_OK)
 
 
 def run() -> None:

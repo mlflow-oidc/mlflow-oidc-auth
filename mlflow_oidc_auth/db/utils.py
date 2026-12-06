@@ -41,3 +41,24 @@ def migrate_if_needed(engine: Engine, revision: str) -> None:
         context = MigrationContext.configure(conn)
         if context.get_current_revision() != script_dir.get_current_head():
             upgrade(alembic_cfg, revision)
+
+
+class SchemaBehindError(RuntimeError):
+    """The database schema is not at the revision this code expects."""
+
+
+def assert_schema_current(engine: Engine) -> None:
+    """Raise unless the database is at the head revision; never migrates.
+
+    Parameters:
+        engine: The engine of the database to check.
+
+    Raises:
+        SchemaBehindError: The database is not at head (a fresh database counts as behind).
+    """
+    alembic_cfg = _get_alembic_config(engine.url.render_as_string(hide_password=False))
+    head = ScriptDirectory.from_config(alembic_cfg).get_current_head()
+    with engine.connect() as conn:
+        current = MigrationContext.configure(conn).get_current_revision()
+    if current != head:
+        raise SchemaBehindError(f"The auth database schema is at revision {current!r}, the code expects {head!r}.")

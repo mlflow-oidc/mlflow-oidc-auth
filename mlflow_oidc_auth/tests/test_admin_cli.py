@@ -315,6 +315,16 @@ class TestConfiguration:
         assert result.exit_code == 2
         assert "s3cr3t" not in result.output
 
+    @pytest.mark.parametrize("value", ["", "0d", "0s", "0", "0h0m"])
+    def test_an_empty_or_zero_older_than_is_exit_2_and_deletes_nothing(self, env, value):
+        exp = env.experiment("trashed", deleted=True)
+        run = env.run(env.experiment("active"), deleted=True)
+
+        result = env.invoke("trash", "cleanup", "--older-than", value)
+
+        assert result.exit_code == 2
+        assert env.experiment_exists(exp) and env.run_exists(run)
+
     def test_an_unparsable_older_than_is_exit_2(self, env):
         result = env.invoke("trash", "cleanup", "--older-than", "soon")
 
@@ -367,6 +377,13 @@ class TestWorkspaces:
         assert seen == ["team-a", "team-b"]
         assert list(body(result)["workspaces"]) == ["team-a", "team-b"]
         assert [a["detail"]["workspace"] for a in workspaces_on.audit] == ["team-a", "team-b"]
+
+    def test_an_unknown_workspace_is_exit_2(self, workspaces_on, monkeypatch):
+        monkeypatch.setattr(admin_cli, "cleanup_trash", lambda *a, **k: pytest.fail("must not run"))
+
+        result = workspaces_on.invoke("trash", "cleanup", "--workspace", "nope")
+
+        assert result.exit_code == 2 and "Unknown workspace" in result.output
 
     def test_one_workspace_only(self, workspaces_on, monkeypatch):
         from mlflow_oidc_auth.trash_cleanup import TrashResult
@@ -469,6 +486,19 @@ class TestSweep:
         out = body(result)
         assert out["pages"] == 1 and out["truncated"] is True and out["next_after"]
 
+    def test_apply_exits_1_when_experiments_stay_unresolved(self, env):
+        self.grants(env, ["901"])
+        # A tracking store that errors on every lookup leaves every id unresolved.
+        with patch("mlflow.server.handlers._get_tracking_store") as get_store:
+            get_store.return_value.get_experiment.side_effect = RuntimeError("down")
+            dry = env.invoke("trash", "sweep-permissions")
+            applied = env.invoke("trash", "sweep-permissions", "--apply")
+
+        assert body(applied)["unresolved_experiments"] == ["901"]
+        assert applied.exit_code == 1
+        assert dry.exit_code == 0 and body(dry)["unresolved_experiments"] == ["901"]
+        assert env.auth.list_experiment_ids_with_grants() == ["901"]
+
     def test_a_sweep_failure_is_exit_1(self, env):
         with patch.object(env.auth, "list_experiment_ids_with_grants", side_effect=RuntimeError("boom")):
             result = env.invoke("trash", "sweep-permissions")
@@ -487,3 +517,105 @@ def test_the_console_script_is_declared():
 
     assert 'mlflow-oidc-auth = "mlflow_oidc_auth.admin_cli:run"' in text
     assert 'mlflow-oidc-server = "mlflow_oidc_auth.cli:run"' in text
+
+
+class TestRealWorkspaceStore:
+    """MLflow's own workspace-aware SQLite store: nothing about the workspace handling is stubbed."""
+
+    @pytest.fixture
+    def ws(self, env, monkeypatch, tmp_path):
+        from mlflow.entities.workspace import Workspace
+        from mlflow.store.tracking.sqlalchemy_workspace_store import WorkspaceAwareSqlAlchemyStore
+        from mlflow.store.workspace.sqlalchemy_store import SqlAlchemyStore as WorkspaceStore
+        from mlflow.utils.workspace_context import ServerWorkspaceContext
+
+        monkeypatch.setenv("MLFLOW_ENABLE_WORKSPACES", "true")
+        monkeypatch.setattr(config, "MLFLOW_ENABLE_WORKSPACES", True)
+        monkeypatch.setattr("mlflow.server.workspace_helpers._workspace_store", None)
+        # A workspace store beside the tracking store is MLflow's built-in listing, which the sweep also trusts.
+        tracking = WorkspaceAwareSqlAlchemyStore(env.uri, str(env.root))
+        workspace_store = WorkspaceStore(env.uri)
+        for name in ("ws-a", "ws-b"):
+            workspace_store.create_workspace(Workspace(name=name))
+        env.tracking = tracking
+        made = {}
+        for name in ("ws-a", "ws-b"):
+            with ServerWorkspaceContext(name):
+                exp = tracking.create_experiment(f"exp-{name}")
+                env.auth.create_experiment_permission(exp, "alice@example.com", "MANAGE")
+                run = env.run(exp, deleted=True)
+                made[name] = (exp, run)
+        return made
+
+    def exists(self, env, name, run_id):
+        from mlflow.utils.workspace_context import ServerWorkspaceContext
+
+        with ServerWorkspaceContext(name):
+            return env.run_exists(run_id)
+
+    def test_workspace_a_deletes_only_a_and_all_workspaces_deletes_both(self, env, ws):
+        run_a, run_b = ws["ws-a"][1], ws["ws-b"][1]
+
+        first = env.invoke("trash", "cleanup", "--workspace", "ws-a")
+
+        assert first.exit_code == 0, first.output
+        assert body(first)["workspaces"]["ws-a"]["deleted_runs"] == [run_a]
+        assert not self.exists(env, "ws-a", run_a) and self.exists(env, "ws-b", run_b)
+
+        second = env.invoke("trash", "cleanup", "--all-workspaces")
+
+        assert second.exit_code == 0, second.output
+        assert set(body(second)["workspaces"]) == {"default", "ws-a", "ws-b"}  # MLflow always has a default workspace
+        assert body(second)["workspaces"]["ws-b"]["deleted_runs"] == [run_b]
+        assert not self.exists(env, "ws-b", run_b)
+        assert {"ws-a", "ws-b"} <= {a["detail"]["workspace"] for a in env.audit}
+
+    def test_a_missing_workspace_flag_is_exit_2(self, env, ws):
+        assert env.invoke("trash", "cleanup").exit_code == 2
+        assert self.exists(env, "ws-a", ws["ws-a"][1])
+
+    def test_an_unknown_workspace_is_exit_2(self, env, ws):
+        assert env.invoke("trash", "cleanup", "--workspace", "ws-c").exit_code == 2
+        assert self.exists(env, "ws-a", ws["ws-a"][1])
+
+    def test_no_mlruns_directory_is_created(self, env, ws, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+
+        assert env.invoke("trash", "cleanup", "--all-workspaces").exit_code == 0
+
+        assert not (tmp_path / "mlruns").exists()
+
+
+class TestAuthDatabaseIsNotMigrated:
+    def test_a_database_behind_the_code_is_exit_2_and_left_alone(self, env, tmp_path, monkeypatch):
+        from sqlalchemy import create_engine, inspect
+
+        from mlflow_oidc_auth.store import _LazyStore
+
+        auth_uri = f"sqlite:///{tmp_path / 'behind.db'}"
+        create_engine(auth_uri).connect().close()
+        lazy = _LazyStore()
+        monkeypatch.setattr(config, "OIDC_USERS_DB_URI", auth_uri)
+        monkeypatch.setattr(admin_cli, "store", lazy)
+
+        result = env.invoke("trash", "cleanup")
+
+        assert result.exit_code == 2
+        assert "schema" in result.output and "same image" in result.output
+        assert inspect(create_engine(auth_uri)).get_table_names() == []
+
+    def test_a_current_database_opens(self, env, tmp_path, monkeypatch):
+        from mlflow_oidc_auth.store import _LazyStore
+
+        auth_uri = f"sqlite:///{tmp_path / 'current.db'}"
+        migrated = SqlAlchemyStore()
+        migrated.init_db(auth_uri)
+        migrated.engine.dispose()
+        lazy = _LazyStore()
+        monkeypatch.setattr(config, "OIDC_USERS_DB_URI", auth_uri)
+        monkeypatch.setattr(admin_cli, "store", lazy)
+
+        result = env.invoke("trash", "cleanup")
+
+        assert result.exit_code == 0, result.output
+        lazy.engine.dispose()

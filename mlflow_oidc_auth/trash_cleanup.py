@@ -122,6 +122,10 @@ def cleanup_trash(actor: str, *, older_than: Optional[str], run_ids: Optional[st
         time_delta = 0
         if older_than is not None:
             try:
+                if not older_than.strip():
+                    # An empty value matches the duration pattern as zero and would mean "no limit": a caller with
+                    # an unset variable would empty the whole trash. Omit the parameter for that.
+                    raise MlflowException("older_than is empty", error_code=INVALID_PARAMETER_VALUE)
                 time_delta = parse_time_delta(older_than)
             except MlflowException as e:
                 logger.error(f"Invalid time format '{older_than}': {str(e)}")
@@ -358,7 +362,7 @@ def cleanup_trash(actor: str, *, older_than: Optional[str], run_ids: Optional[st
         if failed_permission_cleanups:
             response_data["failed_permission_cleanups"] = failed_permission_cleanups
 
-        logger.info(f"Admin user '{actor}' completed cleanup: " f"{len(deleted_runs)} runs, {len(deleted_experiments)} experiments deleted")
+        logger.info(f"Actor '{actor}' completed cleanup: " f"{len(deleted_runs)} runs, {len(deleted_experiments)} experiments deleted")
 
         ports.emit(
             "trash.cleanup",
@@ -377,7 +381,7 @@ def cleanup_trash(actor: str, *, older_than: Optional[str], run_ids: Optional[st
         # Raised before anything was deleted.
         return TrashResult(500, {"error": e.message})
     except Exception:
-        logger.exception("Error in cleanup operation for admin %s", actor)
+        logger.exception("Error in cleanup operation for actor %s", actor)
         return TrashResult(500, {"error": "Cleanup operation failed"})
 
 
@@ -431,10 +435,10 @@ def sweep_permissions(actor: str, *, dry_run: bool, after: Optional[str], ports:
                 removed = ports.auth_store.delete_experiment_grant_rows(snapshot, only_experiments=missing_set)
         missing, unresolved = order_experiment_ids(missing_set), order_experiment_ids(unresolved_set)
     except Exception:
-        logger.exception("Error sweeping orphaned experiment permissions for admin %s", actor)
+        logger.exception("Error sweeping orphaned experiment permissions for actor %s", actor)
         return TrashResult(500, {"error": "Permission sweep failed"})
 
-    logger.info(f"Admin user '{actor}' swept experiment permissions (dry_run={dry_run}): {len(missing)} missing experiments, {removed} rows removed")
+    logger.info(f"Actor '{actor}' swept experiment permissions (dry_run={dry_run}): {len(missing)} missing experiments, {removed} rows removed")
     ports.emit(
         "trash.permissions_sweep",
         actor,
@@ -572,7 +576,23 @@ def search_deleted_run_ids(backend_store: Any, experiment_ids: Optional[List[str
     return [run.info.run_id for run in runs]
 
 
-def resolve_run_artifact_repository(artifact_uri: str, get_repository: Callable[[str], Any] = get_artifact_repository):
+def _reject_path_traversal(artifact_uri: str) -> None:
+    """Refuse an artifact URI whose path has ``..`` segments, however they are percent-encoded.
+
+    Raises:
+        MlflowException: When a path segment, after percent-decoding, is ``..``.
+    """
+    path = urllib.parse.urlparse(artifact_uri).path
+    for _ in range(3):  # a doubly encoded ``%252e%252e`` must not slip through
+        decoded = urllib.parse.unquote(path)
+        if decoded == path:
+            break
+        path = decoded
+    if any(segment == ".." for segment in re.split(r"[/\\]", path)):
+        raise MlflowException("Refusing to delete artifacts: the artifact URI has '..' path segments.", error_code=INVALID_PARAMETER_VALUE)
+
+
+def resolve_run_artifact_repository(artifact_uri: str, get_repository: Optional[Callable[[str], Any]] = None):
     """
     Resolve the artifact repository backing a run's artifact root, translating a proxied
     ``mlflow-artifacts:`` URI to this server's configured artifact destination.
@@ -592,8 +612,8 @@ def resolve_run_artifact_repository(artifact_uri: str, get_repository: Callable[
     artifact_uri : str
         The run's artifact root URI, as returned by the backend store.
 
-    get_repository : Callable
-        Opens a repository for a concrete URI.
+    get_repository : Callable, optional
+        Opens a repository for a concrete URI; defaults to MLflow's ``get_artifact_repository``.
 
     Returns
     -------
@@ -608,6 +628,8 @@ def resolve_run_artifact_repository(artifact_uri: str, get_repository: Callable[
         it has no path component of its own, so it cannot be mapped to anything narrower than
         the whole ``--artifacts-destination`` root.
     """
+    get_repository = get_repository or get_artifact_repository
+    _reject_path_traversal(artifact_uri)
     if urllib.parse.urlparse(artifact_uri).scheme != "mlflow-artifacts":
         return get_repository(artifact_uri)
 

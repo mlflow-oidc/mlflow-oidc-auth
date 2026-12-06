@@ -536,6 +536,7 @@ lifecycle-stage check, or a lookup failure), not only an artifact-deletion failu
 the experiment is kept too (MLflow's own run/experiment relationship cascades a hard delete onto
 every run it still owns) and reported in `failed_experiments` instead, even when the experiment's
 own hard-delete would otherwise have succeeded.
+A run whose artifact URI has `..` path segments (after percent-decoding) is treated the same way: its artifacts are never deleted, the run is kept and reported as `Failed to delete artifacts`.
 
 Query parameters interact as follows:
 - Neither `run_ids` nor `experiment_ids` (an "empty trash" call): every deleted run and every
@@ -620,7 +621,10 @@ mlflow-oidc-auth trash cleanup [--older-than 30d] [--run-ids a,b] [--experiment-
 mlflow-oidc-auth trash sweep-permissions [--apply] [--max-pages 50]
 ```
 
-- `trash cleanup` is `POST /oidc/trash/cleanup`: same parameters, same rules, same response body.
+- `trash cleanup` is `POST /oidc/trash/cleanup`: same parameters, same rules, same response body. An
+  empty or zero `--older-than` (an unset `$RETENTION` expands to the empty string) is refused with exit 2
+  instead of selecting the whole trash; leave the option out to mean "no age limit". On the route an
+  empty `older_than` is a 400 `Invalid time format`.
   With workspaces enabled (`MLFLOW_ENABLE_WORKSPACES`) it requires `--workspace` or `--all-workspaces`
   and runs once per workspace inside that workspace's context; the document then holds each body
   under `{"workspaces": {name: body}}`. With workspaces off the workspace flags are refused.
@@ -637,15 +641,19 @@ mlflow-oidc-auth trash sweep-permissions [--apply] [--max-pages 50]
   the database credentials of the process running it. Whoever can exec in the pod already holds the
   tracking and auth database credentials, which is full access, so it grants nothing new. Run it with
   the same image, ConfigMap and Secret as the tracking server and nowhere else.
+- **No migrations.** The command opens the auth database without migrating it and exits 2 if its schema is
+  behind the code, so the job's image must match the server's; the server migrates when it starts.
 - **Audit.** The events of the routes (`trash.cleanup`, `trash.permissions_cleanup`,
   `trash.permissions_sweep`) are emitted with the fixed actor `system:cli` and `"source": "cli"` in
   `detail` (plus `workspace` when iterating), on standard error with the logs.
 - **Output and exit codes.** Standard output is one JSON document. Exit `0`: everything requested was
   done. Exit `1`: something failed or was refused: a non-empty `failed_runs`, `failed_experiments` or
   `failed_permission_cleanups`, a 4xx/5xx answer such as an unknown experiment or a refused sweep, or
-  a sweep stopped by `--max-pages` before it finished. Exit `2`: usage or configuration error (bad
+  a sweep stopped by `--max-pages` before it finished, or a `--apply` sweep that kept experiments it
+  could not settle (`unresolved_experiments` non-empty; also logged as a warning). Exit `2`: usage or configuration error (bad
   flag, backend store missing or not a database/file store, workspace flags without workspaces or
-  none with workspaces). Credentials in URIs are never printed.
+  none with workspaces, an unknown `--workspace`, an empty or zero `--older-than`, or an auth database
+  whose schema is behind the code). Credentials in URIs are never printed.
 
 Kubernetes CronJob (same image as the tracking server, with its ConfigMap and Secret):
 

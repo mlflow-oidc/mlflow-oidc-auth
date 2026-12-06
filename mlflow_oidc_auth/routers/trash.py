@@ -1,4 +1,4 @@
-from typing import Any, List, Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
@@ -26,10 +26,10 @@ from mlflow_oidc_auth.trash_cleanup import (
     AUDIT_ID_SAMPLE,
     TrashPorts,
     cleanup_trash,
-    parse_time_delta as _parse_time_delta,
+    parse_time_delta,
     resolve_run_artifact_repository,
     search_deleted_run_ids,
-    split_csv as _split_csv,
+    split_csv,
     sweep_permissions,
 )
 from mlflow_oidc_auth.store import store
@@ -163,10 +163,10 @@ async def list_deleted_runs(
         500 when the runs cannot be read.
     """
     backend_store = _get_store()
-    experiment_filter = _split_csv(experiment_ids)
+    experiment_filter = split_csv(experiment_ids)
 
     try:
-        time_delta = _parse_time_delta(older_than) if older_than else 0
+        time_delta = parse_time_delta(older_than) if older_than else 0
     except MlflowException as e:
         logger.error(f"Invalid time format '{older_than}': {str(e)}")
         return JSONResponse(status_code=400, content={"error": "Invalid time format"})
@@ -179,7 +179,7 @@ async def list_deleted_runs(
         else:
             # Fallback to search without age filtering when the backend lacks _get_deleted_runs. A
             # page that cannot be read fails the listing rather than show part of the trash.
-            run_ids = _search_deleted_run_ids(backend_store, experiment_filter or None)
+            run_ids = search_deleted_run_ids(backend_store, experiment_filter or None, fetch_all_experiments)
 
         runs_payload = []
         for run_id in run_ids:
@@ -444,23 +444,13 @@ async def restore_run(
         raise HTTPException(status_code=500, detail="Failed to restore run")
 
 
-def _resolve_run_artifact_repository(artifact_uri: str):
-    """Resolve the repository backing a run's artifact root (see :func:`trash_cleanup.resolve_run_artifact_repository`)."""
-    return resolve_run_artifact_repository(artifact_uri, get_artifact_repository)
-
-
-def _search_deleted_run_ids(backend_store: Any, experiment_ids: Optional[List[str]]) -> List[str]:
-    """The ids of the deleted runs of ``experiment_ids``, or of every experiment when None."""
-    return search_deleted_run_ids(backend_store, experiment_ids, fetch_all_experiments)
-
-
 def _ports() -> TrashPorts:
     """The collaborators of a trash operation, read from this module's names at call time."""
     return TrashPorts(
         get_backend_store=_get_store,
         auth_store=store,
-        resolve_artifact_repository=_resolve_run_artifact_repository,
-        search_deleted_run_ids=_search_deleted_run_ids,
+        resolve_artifact_repository=lambda uri: resolve_run_artifact_repository(uri, get_artifact_repository),
+        search_deleted_run_ids=lambda backend_store, experiment_ids: search_deleted_run_ids(backend_store, experiment_ids, fetch_all_experiments),
         emit=emit_audit_event,
         definitively_missing=experiments_definitively_missing,
         audit_id_sample=_AUDIT_ID_SAMPLE,
