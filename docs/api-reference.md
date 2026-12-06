@@ -536,7 +536,7 @@ lifecycle-stage check, or a lookup failure), not only an artifact-deletion failu
 the experiment is kept too (MLflow's own run/experiment relationship cascades a hard delete onto
 every run it still owns) and reported in `failed_experiments` instead, even when the experiment's
 own hard-delete would otherwise have succeeded.
-A run's artifact URI is judged by walking its path segments (percent-decoded, `\` counted as `/`, trailing and doubled slashes ignored): if a `..` would climb above the start of the path (including a leading `..`, as in `mlflow-artifacts:/../1/<run>/artifacts`), or resolving `.` and `..` removes or changes its `<experiment>/<run_id>/artifacts` tail (into another run's), or a `file:` URI names a host other than `localhost`, nothing is deleted and the run is kept and listed in `failed_runs` as `Refused artifact location (path escapes the run's root)` or `Refused artifact location (file host is not local)`: a refusal, distinct from `Failed to delete artifacts`, which means a deletion was attempted and failed. A `..` that stays within the run's root (`s3://bucket/a/../b/1/<run>/artifacts`) is accepted.
+A run's artifact URI is judged by walking its path segments (percent-decoded, `\` counted as `/`, trailing and doubled slashes ignored): if a `..` would climb above the start of the path (including a leading `..`, as in `mlflow-artifacts:/../1/<run>/artifacts`), or resolving `.` and `..` removes or changes its `<experiment>/<run_id>/artifacts` tail (into another run's), or a `file:` URI names a host other than `localhost`, nothing is deleted and the run is kept and listed in `failed_runs` as `Refused artifact location (path escapes the run's root)` or `Refused artifact location (file host is not local)`: a refusal, distinct from `Failed to delete artifacts`, which means a deletion was attempted and failed. A `..` that stays within the run's root (`s3://bucket/a/../b/1/<run>/artifacts`) is accepted, and the repository is then opened on the resolved location (`s3://bucket/b/1/<run>/artifacts`), because an object store would take `a/..` literally. An empty URI, a URI with a query or fragment (`file:///d/x?/1/<run>/artifacts` would resolve to `/d/x`) and a relative URI that climbs are refused the same way; MLflow's stores resolve relative local locations to absolute ones when an experiment is created, so a relative one only exists if it was written to the database by hand.
 
 Query parameters interact as follows:
 - Neither `run_ids` nor `experiment_ids` (an "empty trash" call): every deleted run and every
@@ -616,11 +616,12 @@ experiment. The routes above are admin-only, so a job that calls them needs a lo
 The `mlflow-oidc-auth` command runs the same code **in the process**, with no HTTP call and no token:
 
 ```bash
-mlflow-oidc-auth trash cleanup [--older-than 30d] [--run-ids a,b] [--experiment-ids 1,2] \
+mlflow-oidc-auth trash cleanup [--dry-run] [--older-than 30d] [--run-ids a,b] [--experiment-ids 1,2] \
                                [--workspace NAME | --all-workspaces]
 mlflow-oidc-auth trash sweep-permissions [--apply] [--max-pages 50]
 ```
 
+- `trash cleanup --dry-run` reports what a cleanup would delete (`would_delete_runs` and `would_delete_experiments`, each capped at 100 ids with a `_count`, `lists_truncated`, and the runs it would keep in `failed_runs`), deletes nothing, writes no audit event and exits 0 (1 only for a bad request such as an unknown experiment).
 - `trash cleanup` is `POST /oidc/trash/cleanup`: same parameters, same rules, same response body. An
   empty or zero `--older-than` (an unset `$RETENTION` expands to the empty string) is refused with exit 2
   instead of selecting the whole trash; leave the option out to mean "no age limit". The API differs on
@@ -662,7 +663,7 @@ mlflow-oidc-auth trash sweep-permissions [--apply] [--max-pages 50]
 - **Output and exit codes.** Standard output is one JSON document. Exit `0`: everything requested was
   done. Exit `1`: something failed or was refused: a non-empty `failed_runs`, `failed_experiments` or
   `failed_permission_cleanups`, a 4xx/5xx answer such as an unknown experiment or a refused sweep, or
-  a sweep stopped by `--max-pages` before it finished, or a `--apply` sweep that kept experiments it
+  a sweep stopped by `--max-pages` before it finished (`stop_reason: "max_pages"`) or one that could not continue past an experiment (`stop_reason: "no_next_after"`: re-run), or a `--apply` sweep that kept experiments it
   could not settle (`unresolved_experiments` non-empty; also logged as a warning). The id lists in the sweep document are capped at 100 each, with `missing_count`, `unresolved_count` and `lists_truncated`. Exit `2`: usage or configuration error (bad
   flag, backend store missing or not a database/file store, `--workspace` without workspaces or
   no workspace flag with workspaces, an unknown `--workspace`, an empty or zero `--older-than`, or an auth database
@@ -701,7 +702,7 @@ spec:
                   exit "$rc"
 ```
 
-`--all-workspaces` is always passed: with workspaces disabled it is the single unscoped cleanup. Do not run `mlflow gc` in the same job. The
+`--all-workspaces` is always passed: with workspaces disabled it is the single unscoped cleanup. The job's cache is its own: with the default `local` cache backend it logs a warning when it removes rows, because the tracking server may keep serving the grants for up to `PERMISSION_CACHE_TTL_SECONDS` (set `CACHE_BACKEND=redis` with the server's URL and prefix to flush the shared cache). Do not run `mlflow gc` in the same job. The
 Helm chart packages this as `trashCleanup` (mlflow-oidc/helm PR #18).
 
 

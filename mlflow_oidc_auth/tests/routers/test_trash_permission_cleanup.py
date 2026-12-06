@@ -620,23 +620,36 @@ class TestArtifactUriRoot:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "uri",
+        "uri, handed_over",
         [
-            "file:///data/mlruns/../mlruns/1/r1/artifacts",
-            "file:///data/mlruns/%2e%2e/mlruns/1/r1/artifacts",
-            "file://localhost/data/mlruns/1/r1/artifacts",
-            "s3://bucket/a/./b/1/r1/artifacts",
-            "s3://bucket/a/../b/1/r1/artifacts",
-            "file:///data/mlruns/../mlruns/1/r1/artifacts/",
-            "file:///data/mlruns/..//mlruns//1/r1/artifacts",
-            "file:///data/mlruns/../mlruns/1/r1/artifacts//",
+            ("file:///data/mlruns/../mlruns/1/r1/artifacts", "file:///data/mlruns/1/r1/artifacts"),
+            ("file:///data/mlruns/%2e%2e/mlruns/1/r1/artifacts", "file:///data/mlruns/1/r1/artifacts"),
+            ("file://localhost/data/mlruns/1/r1/artifacts", "file://localhost/data/mlruns/1/r1/artifacts"),
+            ("s3://bucket/a/./b/1/r1/artifacts", "s3://bucket/a/b/1/r1/artifacts"),
+            ("s3://bucket/a/../b/1/r1/artifacts", "s3://bucket/b/1/r1/artifacts"),
+            ("file:///data/mlruns/../mlruns/1/r1/artifacts/", "file:///data/mlruns/1/r1/artifacts"),
+            ("file:///data/mlruns/..//mlruns//1/r1/artifacts", "file:///data/mlruns/1/r1/artifacts"),
+            ("file:///data/mlruns/../mlruns/1/r1/artifacts//", "file:///data/mlruns/1/r1/artifacts"),
         ],
     )
-    async def test_a_dot_dot_that_stays_in_the_runs_own_root_is_deleted_normally(self, auth_store, uri):
+    async def test_a_dot_dot_that_stays_in_the_runs_own_root_is_deleted_normally(self, auth_store, uri, handed_over):
         payload, repo, _ = await self._run(auth_store, uri)
 
         assert payload["deleted_runs"] == ["r1"] and "failed_runs" not in payload
-        repo.assert_called_once_with(uri)
+        # The repository gets the resolved location: an object store would take ``a/..`` literally and miss.
+        repo.assert_called_once_with(handed_over)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "uri",
+        ["", "   ", "file:///d/x?/1/r1/artifacts", "s3://bucket/1/r1/artifacts?versionId=1", "s3://bucket/1/r1/artifacts#frag", "file:///d/x#/1/r1/artifacts"],
+    )
+    async def test_an_empty_uri_or_one_with_a_query_or_fragment_is_refused(self, auth_store, uri):
+        payload, repo, backend = await self._run(auth_store, uri)
+
+        assert payload["failed_runs"] == [{"run_id": "r1", "error": "Refused artifact location (path escapes the run's root)"}]
+        repo.assert_not_called()
+        backend._hard_delete_run.assert_not_called()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

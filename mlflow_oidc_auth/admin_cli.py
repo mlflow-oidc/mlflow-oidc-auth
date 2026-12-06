@@ -67,18 +67,19 @@ class ConfigurationError(click.ClickException):
     exit_code = EXIT_USAGE
 
 
-def _prepare_environment(backend_store_uri: Optional[str], artifacts_destination: Optional[str]) -> bool:
+def _prepare_environment(backend_store_uri: Optional[str], artifacts_destination: Optional[str], need_hard_delete: bool = False) -> bool:
     """Configure MLflow the way ``mlflow server`` configures its workers.
 
     Parameters:
         backend_store_uri: ``--backend-store-uri``; falls back to ``MLFLOW_BACKEND_STORE_URI``.
         artifacts_destination: ``--artifacts-destination``; falls back to ``MLFLOW_ARTIFACTS_DESTINATION``.
+        need_hard_delete: Require a store that can permanently delete runs (``trash cleanup`` does; the sweep only reads).
 
     Returns:
         Whether workspaces are enabled.
 
     Raises:
-        ConfigurationError: The backend store is missing, remote, or cannot hard-delete.
+        ConfigurationError: The backend store is missing, remote, or (with ``need_hard_delete``) cannot hard-delete.
     """
     configure_mlflow_environment()
     from mlflow.server.constants import ARTIFACT_ROOT_ENV_VAR, ARTIFACTS_DESTINATION_ENV_VAR, BACKEND_STORE_URI_ENV_VAR
@@ -115,7 +116,7 @@ def _prepare_environment(backend_store_uri: Optional[str], artifacts_destination
         _get_tracking_store(backend, artifact_root)
     except Exception as e:
         raise ConfigurationError(f"The backend store could not be opened: {redact_uri_passwords(str(e))}")
-    if not hasattr(backend_store, "_hard_delete_run"):
+    if need_hard_delete and not hasattr(backend_store, "_hard_delete_run"):
         raise ConfigurationError("The backend store does not support permanent deletion of runs.")
     _open_auth_store()
     return bool(config.MLFLOW_ENABLE_WORKSPACES)
@@ -225,12 +226,25 @@ def _ports(workspace: Optional[str] = None) -> TrashPorts:
     )
 
 
+def _redacted(value: Any) -> Any:
+    """``value`` with every URI credential in its strings masked (the structure is walked, so the JSON stays valid)."""
+    if isinstance(value, str):
+        return redact_uri_passwords(value)
+    if isinstance(value, dict):
+        return {key: _redacted(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_redacted(item) for item in value]
+    return value
+
+
 def _print(document: Dict[str, Any]) -> None:
-    """The one JSON document on stdout, with any URI credential masked as a last resort."""
-    click.echo(redact_uri_passwords(json.dumps(document, indent=2, default=str)))
+    """The one JSON document on stdout, with any URI credential in a string value masked as a last resort."""
+    click.echo(json.dumps(_redacted(document), indent=2, default=str))
 
 
 def _failed(result: TrashResult) -> bool:
+    if result.body.get("dry_run"):
+        return result.status_code != 200  # a dry run only reports; runs it would keep are information, not failure
     return result.status_code != 200 or any(result.body.get(key) for key in _FAILURE_LISTS)
 
 
@@ -260,6 +274,7 @@ def trash() -> None:
 @click.option("--older-than", default=None, help="Only entities in the trash for longer than this, e.g. 30d, 1d2h3m4s.")
 @click.option("--run-ids", default=None, help="Comma-separated run ids to delete permanently (they must be in the trash).")
 @click.option("--experiment-ids", default=None, help="Comma-separated experiment ids to delete permanently with their runs.")
+@click.option("--dry-run", "dry_run", is_flag=True, default=False, help="Report what would be deleted (ids capped, with counts) and delete nothing.")
 @click.option("--workspace", default=None, help="The workspace to clean (workspaces enabled only).")
 @click.option(
     "--all-workspaces", is_flag=True, default=False, help="Clean every workspace. With workspaces disabled it is accepted and means the one unscoped cleanup."
@@ -271,6 +286,7 @@ def cleanup(
     experiment_ids: Optional[str],
     workspace: Optional[str],
     all_workspaces: bool,
+    dry_run: bool,
     backend_store_uri: Optional[str],
     artifacts_destination: Optional[str],
 ) -> None:
@@ -287,7 +303,7 @@ def cleanup(
             raise click.UsageError(
                 f"--older-than '{older_than}' is empty or zero, which would delete the whole trash; give a duration such as 30d, or omit the option."
             )
-    workspaces_enabled = _prepare_environment(backend_store_uri, artifacts_destination)
+    workspaces_enabled = _prepare_environment(backend_store_uri, artifacts_destination, need_hard_delete=True)
     if workspace and not workspaces_enabled:
         raise ConfigurationError("--workspace needs MLFLOW_ENABLE_WORKSPACES; workspaces are not enabled. (--all-workspaces is accepted either way.)")
     if all_workspaces and workspaces_enabled and (run_ids or experiment_ids):
@@ -298,7 +314,7 @@ def cleanup(
     def run(name: Optional[str]) -> TrashResult:
         try:
             with _in_workspace(name):
-                return cleanup_trash(CLI_ACTOR, older_than=older_than, run_ids=run_ids, experiment_ids=experiment_ids, ports=_ports(name))
+                return cleanup_trash(CLI_ACTOR, older_than=older_than, run_ids=run_ids, experiment_ids=experiment_ids, ports=_ports(name), dry_run=dry_run)
         except Exception:
             logger.exception("Cleanup failed in workspace %s", name)
             return TrashResult(500, {"error": "Cleanup operation failed"})
@@ -342,6 +358,9 @@ def sweep_permissions_command(apply_: bool, max_pages: int, backend_store_uri: O
     missing: List[str] = [e for p in pages for e in p.body["missing_experiments"]]
     unresolved: List[str] = [e for p in pages for e in p.body["unresolved_experiments"]]
     stopped_early = bool(last.get("truncated"))
+    # Two different stops: the page limit (more to do, a cursor to continue from) and a page the sweep could not
+    # get past (its budget ran out before it decided anything, so there is no cursor).
+    stop_reason = None if not stopped_early else ("max_pages" if last.get("next_after") else "no_next_after")
     if unresolved:
         logger.warning("%d experiment(s) could not be proven gone or present and were kept: %s", len(unresolved), ", ".join(unresolved[:20]))
     _print(
@@ -356,13 +375,17 @@ def sweep_permissions_command(apply_: bool, max_pages: int, backend_store_uri: O
             "unresolved_count": len(unresolved),
             "lists_truncated": len(missing) > AUDIT_ID_SAMPLE or len(unresolved) > AUDIT_ID_SAMPLE,
             "truncated": stopped_early,
+            "stop_reason": stop_reason,
             "next_after": last.get("next_after") if stopped_early else None,
             "removed_rows": sum(p.body["removed_rows"] for p in pages),
             "replica_reads": last.get("replica_reads"),
         }
     )
-    if stopped_early:
+    if stop_reason == "max_pages":
         logger.warning("The sweep stopped at --max-pages=%d; run again with a higher limit to finish", max_pages)
+    elif stop_reason == "no_next_after":
+        stuck_after = pages[-2].body.get("next_after") if len(pages) > 1 else None
+        logger.warning("The sweep could not continue past experiment %s; re-run", stuck_after if stuck_after else "(the first one)")
     raise SystemExit(EXIT_FAILED if stopped_early or (apply_ and unresolved) else EXIT_OK)
 
 

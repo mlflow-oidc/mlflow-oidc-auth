@@ -100,7 +100,9 @@ def capped_ids(ids: List[str], sample: int = AUDIT_ID_SAMPLE) -> dict:
     return {"experiment_ids": list(ids[:sample]), "experiment_ids_truncated": len(ids) > sample}
 
 
-def cleanup_trash(actor: str, *, older_than: Optional[str], run_ids: Optional[str], experiment_ids: Optional[str], ports: TrashPorts) -> TrashResult:
+def cleanup_trash(
+    actor: str, *, older_than: Optional[str], run_ids: Optional[str], experiment_ids: Optional[str], ports: TrashPorts, dry_run: bool = False
+) -> TrashResult:
     """Permanently delete trashed runs and experiments, then the permission rows of the experiments.
 
     Parameters:
@@ -109,6 +111,8 @@ def cleanup_trash(actor: str, *, older_than: Optional[str], run_ids: Optional[st
         run_ids: Comma-separated run ids to delete; None when not limiting to runs.
         experiment_ids: Comma-separated experiment ids to delete with their runs; None when not limiting to experiments.
         ports: The collaborators.
+        dry_run: Report what would be deleted (``would_delete_runs`` / ``would_delete_experiments``, ids capped with counts,
+            runs that would be kept in ``failed_runs``) and delete nothing: no artifact, no row, no audit event.
 
     Returns:
         The status and body the cleanup route answers with. 200 even when some named entities were kept (they are
@@ -226,6 +230,9 @@ def cleanup_trash(actor: str, *, older_than: Optional[str], run_ids: Optional[st
         # Get runs from target experiments
         if target_experiment_ids:
             target_run_ids.extend(ports.search_deleted_run_ids(backend_store, target_experiment_ids))
+
+        if dry_run:
+            return _dry_run_result(backend_store, target_run_ids, target_experiment_ids, failed_experiments, older_than, deleted_run_ids_older_than, ports)
 
         # Snapshot the grant rows of every target experiment once, before anything at all is deleted
         # (runs included): only rows that existed now are removed later, so a new experiment that reuses
@@ -403,6 +410,53 @@ def cleanup_trash(actor: str, *, older_than: Optional[str], run_ids: Optional[st
     except Exception:
         logger.exception("Error in cleanup operation for actor %s", actor)
         return TrashResult(500, {"error": "Cleanup operation failed"})
+
+
+def _dry_run_result(
+    backend_store: Any,
+    target_run_ids: List[str],
+    target_experiment_ids: List[str],
+    failed_experiments: List[dict],
+    older_than: Optional[str],
+    old_enough_run_ids: Set[str],
+    ports: TrashPorts,
+) -> TrashResult:
+    """What a cleanup would delete, judged by the checks a real one makes before each run, without deleting anything."""
+    would_runs: List[str] = []
+    failed_runs: List[dict] = []
+    for run_id in sorted(set(target_run_ids)):
+        try:
+            run = backend_store.get_run(run_id)
+            if run.info.lifecycle_stage != LifecycleStage.DELETED:
+                failed_runs.append({"run_id": run_id, "error": "Run is not in deleted lifecycle stage"})
+            elif older_than and run_id not in old_enough_run_ids:
+                failed_runs.append({"run_id": run_id, "error": f"Run is not older than {older_than}"})
+            else:
+                try:
+                    check_artifact_uri(run.info.artifact_uri, run_id)
+                except ArtifactLocationRefused as e:
+                    failed_runs.append({"run_id": run_id, "error": e.reason})
+                    continue
+                except InvalidUrlException:
+                    pass  # a real cleanup skips the artifacts of such a run and deletes the run
+                would_runs.append(run_id)
+        except Exception as e:
+            not_found = isinstance(e, MlflowException) and e.error_code == "RESOURCE_DOES_NOT_EXIST"
+            failed_runs.append({"run_id": run_id, "error": "Run not found" if not_found else "Failed to read run"})
+    sample = ports.audit_id_sample
+    body: Dict[str, Any] = {
+        "dry_run": True,
+        "would_delete_runs": would_runs[:sample],
+        "would_delete_runs_count": len(would_runs),
+        "would_delete_experiments": list(target_experiment_ids[:sample]),
+        "would_delete_experiments_count": len(target_experiment_ids),
+        "lists_truncated": len(would_runs) > sample or len(target_experiment_ids) > sample,
+    }
+    if failed_runs:
+        body["failed_runs"] = failed_runs
+    if failed_experiments:
+        body["failed_experiments"] = failed_experiments
+    return TrashResult(200, body)
 
 
 def sweep_permissions(actor: str, *, dry_run: bool, after: Optional[str], ports: TrashPorts) -> TrashResult:
@@ -661,6 +715,19 @@ def _walk_segments(path: str) -> Tuple[List[str], List[str]]:
     return raw, resolved
 
 
+def _refuse_unsafe_parts(artifact_uri: str) -> None:
+    """Refuse an empty URI, or one with a query or fragment (``file:///d/x?/1/<run>/artifacts`` resolves to ``/d/x``).
+
+    Raises:
+        ArtifactLocationRefused: The URI is empty or has a ``?`` or ``#`` component.
+    """
+    if not artifact_uri or not artifact_uri.strip():
+        raise ArtifactLocationRefused("Refusing to delete artifacts: the artifact URI is empty.", REFUSED_ARTIFACT_LOCATION)
+    parsed = urllib.parse.urlparse(artifact_uri)
+    if parsed.query or parsed.fragment or "?" in artifact_uri or "#" in artifact_uri:
+        raise ArtifactLocationRefused("Refusing to delete artifacts: the artifact URI has a query or fragment.", REFUSED_ARTIFACT_LOCATION)
+
+
 def check_artifact_uri(artifact_uri: str, run_id: str) -> None:
     """Refuse an artifact URI that does not stay inside the run's own artifact root.
 
@@ -677,8 +744,9 @@ def check_artifact_uri(artifact_uri: str, run_id: str) -> None:
         run_id: The run being deleted.
 
     Raises:
-        ArtifactLocationRefused: When the URI may point outside the run's own artifact root.
+        ArtifactLocationRefused: When the URI is empty, has a query or fragment, or may point outside the run's own artifact root.
     """
+    _refuse_unsafe_parts(artifact_uri)
     parsed = urllib.parse.urlparse(artifact_uri)
     if parsed.scheme == "file" and parsed.netloc not in ("", "localhost"):
         raise ArtifactLocationRefused("Refusing to delete artifacts: the artifact URI names a remote file host.", REFUSED_ARTIFACT_HOST)
@@ -711,8 +779,14 @@ def resolve_run_artifact_repository(artifact_uri: str, get_repository: Optional[
     """
     get_repository = get_repository or get_artifact_repository
     if urllib.parse.urlparse(artifact_uri).scheme != "mlflow-artifacts":
-        # Defence in depth: whatever is deleted must not climb above its own root, whoever called this.
-        _walk_segments(_decoded_path(urllib.parse.urlparse(artifact_uri).path))
+        # Defence in depth: whatever is deleted must not climb above its own root, whoever called this. A path with
+        # ``.`` or ``..`` is handed over resolved: an object store would take ``a/..`` literally and miss.
+        _refuse_unsafe_parts(artifact_uri)
+        parsed = urllib.parse.urlparse(artifact_uri)
+        raw_segments, resolved_segments = _walk_segments(_decoded_path(parsed.path))
+        if ".." in raw_segments or "." in raw_segments:
+            quoted = "/".join(urllib.parse.quote(segment, safe="@:+,=~-_.!$&'()*;") for segment in resolved_segments)
+            artifact_uri = urllib.parse.urlunparse((parsed.scheme, parsed.netloc, ("/" if parsed.path.startswith("/") else "") + quoted, "", "", ""))
         return get_repository(artifact_uri)
 
     from mlflow.server import ARTIFACTS_DESTINATION_ENV_VAR

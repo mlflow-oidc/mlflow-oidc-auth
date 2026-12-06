@@ -1040,3 +1040,124 @@ class TestMigrateIfNeededCustomTable:
 
         assert not upgrade.called
         engine.dispose()
+
+
+class TestCleanupDryRun:
+    def test_reports_what_would_go_and_deletes_nothing(self, env):
+        exp = env.experiment("active")
+        trashed_run = env.run(exp, deleted=True)
+        trashed_exp = env.experiment("trashed", deleted=True)
+        kept_run = env.run(exp)
+        run_dir = env.artifact_dir(env.tracking.get_run(trashed_run).info.artifact_uri)
+
+        result = env.invoke("trash", "cleanup", "--dry-run")
+
+        assert result.exit_code == 0, result.output
+        out = body(result)
+        assert out["dry_run"] is True
+        assert out["would_delete_runs"] == [trashed_run] and out["would_delete_runs_count"] == 1
+        assert out["would_delete_experiments"] == [trashed_exp] and out["would_delete_experiments_count"] == 1
+        assert env.run_exists(trashed_run) and env.run_exists(kept_run) and env.experiment_exists(trashed_exp)
+        assert (run_dir / "model.bin").exists()
+        assert env.auth.list_experiment_ids_with_grants() == sorted([exp, trashed_exp])
+        assert env.audit == []
+
+    def test_lists_are_capped_with_counts(self, env, monkeypatch):
+        import dataclasses
+
+        real = admin_cli._ports
+        monkeypatch.setattr(admin_cli, "_ports", lambda workspace=None: dataclasses.replace(real(workspace), audit_id_sample=2))
+        for n in range(4):
+            env.experiment(f"t{n}", deleted=True)
+
+        out = body(env.invoke("trash", "cleanup", "--dry-run"))
+
+        assert len(out["would_delete_experiments"]) == 2 and out["would_delete_experiments_count"] == 4 and out["lists_truncated"] is True
+
+    def test_honours_older_than_and_names_what_it_would_keep(self, env):
+        exp = env.experiment("active")
+        recent = env.run(exp, deleted=True)
+        old = env.run(exp, deleted=True)
+        env.backdate(run_ids=[old])
+
+        out = body(env.invoke("trash", "cleanup", "--dry-run", "--older-than", "30d"))
+
+        assert out["would_delete_runs"] == [old] and recent not in out["would_delete_runs"]
+
+    def test_a_refused_artifact_location_is_reported_and_still_exit_0(self, env):
+        run_id = env.run(env.experiment("escape"), deleted=True)
+        with env.tracking.ManagedSessionMaker() as session:
+            session.query(SqlRun).filter(SqlRun.run_uuid == run_id).update({"artifact_uri": f"file:///d/x?/1/{run_id}/artifacts"})
+
+        result = env.invoke("trash", "cleanup", "--dry-run", "--run-ids", run_id)
+
+        assert result.exit_code == 0
+        assert body(result)["failed_runs"][0]["error"].startswith("Refused artifact location")
+        assert env.run_exists(run_id)
+
+    def test_a_dry_run_with_a_bad_request_is_still_a_failure(self, env):
+        assert env.invoke("trash", "cleanup", "--dry-run", "--experiment-ids", "999").exit_code == 1
+
+
+class TestCliOutputAndCapability:
+    def test_print_redacts_string_values_and_stays_valid_json(self, capsys):
+        admin_cli._print({"error": "failed for https://user:s3cret@db.example/x?token=abc", "list": ["see http://h/p?password=zzz"], "n": 1})
+
+        out = capsys.readouterr().out
+        parsed = json.loads(out)
+        assert "s3cret" not in out and "abc" not in out and "zzz" not in out
+        assert parsed["n"] == 1 and "token=********" in parsed["error"]
+
+    def test_the_sweep_does_not_need_a_store_that_can_hard_delete(self, env):
+        from types import SimpleNamespace
+
+        with patch("mlflow.tracking._get_store", return_value=SimpleNamespace()):
+            sweep = env.invoke("trash", "sweep-permissions")
+            cleanup = env.invoke("trash", "cleanup")
+
+        assert sweep.exit_code == 0, sweep.output
+        assert cleanup.exit_code == 2 and "permanent deletion" in cleanup.output
+
+
+class TestSweepStopReasons:
+    def _page(self, **over):
+        from mlflow_oidc_auth.trash_cleanup import TrashResult
+
+        base = {
+            "dry_run": True,
+            "checked_experiments": 1,
+            "missing_experiments": [],
+            "unresolved_experiments": [],
+            "truncated": True,
+            "next_after": "5",
+            "removed_rows": 0,
+            "replica_reads": False,
+        }
+        return TrashResult(200, {**base, **over})
+
+    def test_the_page_limit(self, env, monkeypatch, caplog):
+        monkeypatch.setattr(admin_cli, "sweep_permissions", lambda *a, **k: self._page())
+
+        with caplog.at_level("WARNING"):
+            result = env.invoke("trash", "sweep-permissions", "--max-pages", "2")
+
+        assert result.exit_code == 1
+        assert body(result)["stop_reason"] == "max_pages" and body(result)["pages"] == 2
+        assert "stopped at --max-pages=2" in caplog.text
+
+    def test_a_truncated_page_without_a_cursor(self, env, monkeypatch, caplog):
+        pages = iter([self._page(next_after="7"), self._page(next_after=None)])
+        monkeypatch.setattr(admin_cli, "sweep_permissions", lambda *a, **k: next(pages))
+
+        with caplog.at_level("WARNING"):
+            result = env.invoke("trash", "sweep-permissions")
+
+        assert result.exit_code == 1
+        assert body(result)["stop_reason"] == "no_next_after"
+        assert "could not continue past experiment 7; re-run" in caplog.text
+        assert "--max-pages" not in caplog.text
+
+    def test_a_finished_sweep_has_no_stop_reason(self, env):
+        out = body(env.invoke("trash", "sweep-permissions"))
+
+        assert out["stop_reason"] is None
