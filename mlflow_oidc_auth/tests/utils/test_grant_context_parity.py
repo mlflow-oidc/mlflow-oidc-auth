@@ -14,6 +14,7 @@ The required negative tests for the refactor live here too:
 """
 
 import random
+import sys
 import re
 from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
@@ -29,9 +30,8 @@ from mlflow_oidc_auth.bridge.user import clear_auth_context, set_auth_context
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.entities.auth_context import AuthContext
 
-# Imported at collection, never inside a test: the hooks bind the store singleton when first imported, and
-# a first import under the ``world`` fixture would keep that test's store for every later test.
-from mlflow_oidc_auth.hooks import after_request
+# The store singleton as it was before any ``world`` fixture replaced it (the hooks bind it when first imported).
+_REAL_STORE = None
 from mlflow_oidc_auth.models import PermissionResult
 from mlflow_oidc_auth.permissions import NO_PERMISSIONS, compare_permissions, get_permission, in_regex_grant_order
 from mlflow_oidc_auth.utils import grant_context
@@ -350,6 +350,7 @@ def world(tmp_path, monkeypatch):
 
     store = SqlAlchemyStore()
     store.init_db(f"sqlite:///{tmp_path / 'auth.db'}")
+    monkeypatch.setattr(sys.modules[__name__], "_REAL_STORE", store_module.store)
     monkeypatch.setattr(store_module, "store", store)
     tracking = FakeTrackingStore(EXPERIMENTS)
     monkeypatch.setattr(permissions, "_get_tracking_store", lambda: tracking)
@@ -1046,8 +1047,16 @@ def test_a_list_does_not_count_default_permission_fallbacks(world, monkeypatch):
 
 @pytest.mark.parametrize("workspace_permission", [None, "NO_PERMISSIONS", "READ"])
 @pytest.mark.parametrize("served", ["default", "ws-x"])
-def test_the_list_gate_and_the_search_gate_use_the_same_served_workspace(world, served, workspace_permission):
+def test_the_list_gate_and_the_search_gate_use_the_same_served_workspace(world, served, workspace_permission, monkeypatch):
     """``served_scope_denied`` answers as MLflow-search's ``_search_scope_denied`` does, whatever MLflow serves."""
+    import mlflow_oidc_auth.store as store_module
+
+    # The hooks bind the store singleton when first imported: import them with the real singleton in
+    # place, never this test's store, so no later test inherits it.
+    with monkeypatch.context() as patched:
+        patched.setattr(store_module, "store", _REAL_STORE)
+        from mlflow_oidc_auth.hooks import after_request
+
     store, _ = world
     store.create_user("alice", "Alice")
     if workspace_permission:

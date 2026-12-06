@@ -819,6 +819,8 @@ class TestTheHeaderLessCapComparesCapabilities:
         ctx = SimpleNamespace(names_no_workspace=True, served_scope_denied=lambda: False, served_workspace_permission=lambda: get_permission(served))
         result = _gated(ctx, PermissionResult(get_permission(default), "fallback"))
         assert result.permission.name == self.LEVELS[min(self.LEVELS.index(default), self.LEVELS.index(served))]
+        # "workspace" only when the served permission was strictly lower; otherwise the default decided.
+        assert result.kind == ("workspace" if self.LEVELS.index(served) < self.LEVELS.index(default) else "fallback")
 
 
 class TestTheInWorkspaceLookupIsMemoizedPerExperiment:
@@ -845,8 +847,9 @@ class TestTheInWorkspaceLookupIsMemoizedPerExperiment:
             _config(default="EDIT", workspaces=True),
             patch("mlflow_oidc_auth.bridge.user.get_authorization_workspace", return_value="named"),
             patch("mlflow_oidc_auth.utils.workspace_cache.get_workspace_permission_cached", return_value=READ),
-            patch("mlflow_oidc_auth.utils.permissions._experiment_in_request_workspace", return_value=True) as lookup,
+            patch("mlflow_oidc_auth.utils.permissions._experiment_in_request_workspace", return_value=True),
             _context() as (ctx, _),
+            patch.object(ctx, "experiment_in_served_workspace") as served_lookup,
         ):
             resolve_experiment_permission_from_context(ctx, "1", "e", None)
-        assert lookup.call_count <= 1  # only the workspace fallback's own check, never the list gate's
+        served_lookup.assert_not_called()  # the list gate's question is only for a header-less request

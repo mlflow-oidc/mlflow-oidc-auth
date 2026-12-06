@@ -39,6 +39,7 @@ from mlflow_oidc_auth.utils.grant_context import (
     REGISTERED_MODEL,
     GrantContext,
     grants_read,
+    _is_not_found,
     load_grant_context,
     resolve,
 )
@@ -260,7 +261,7 @@ def _filter_manageable_by_name(username: str, resource_type: str, items: List, n
     The workspace fallback applies in the workspace the request names, as the single-resource
     gateway checks (``can_manage_gateway_*``) decide it: a header-less request gets the global
     default. Every batch and filter in this module judges in that same workspace. An item without
-    a name, or one whose resolution fails, is not manageable.
+    a name, or one the store reports as missing, is not manageable; any other store error propagates.
 
     The header-less served-workspace gate and cap apply to these lists too. That is deliberate: with a
     raised ``DEFAULT_MLFLOW_PERMISSION`` and no ``READ`` on the served workspace the single check may
@@ -275,9 +276,11 @@ def _filter_manageable_by_name(username: str, resource_type: str, items: List, n
         try:
             if _gated(ctx, resolve(ctx, resource_type, name, record_fallback=not ctx.names_no_workspace)).permission.can_manage:
                 manageable.append(item)
-        except Exception:
-            # Treat errors (missing resource etc.) as not manageable. The name is not logged: for
-            # a gateway secret it is the secret's name.
+        except Exception as error:
+            if not _is_not_found(error):
+                raise  # a store failure fails the request loudly instead of returning an empty list
+            # A missing resource is not manageable. The name is not logged: for a gateway secret it
+            # is the secret's name.
             logger.debug("Error checking a gateway permission; treating the resource as not manageable")
     return manageable
 
