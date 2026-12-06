@@ -10,14 +10,14 @@ experiment entity's own ``workspace`` where the caller passes entities.
 The workspace fallback applies in the workspace the request names (``X-MLFLOW-WORKSPACE``, or
 ``MLFLOW_WORKSPACE`` when MLflow serves the request from it), exactly as the single checks decide it
 (issue #480). A header-less request gets no workspace fallback, whatever workspace MLflow serves it
-from. Instead, the experiment, model and prompt lists of such a request are:
+from. Instead, the lists of such a request (experiments, models, prompts and the gateway resources) are:
 
-* gated on ``READ`` of the workspace MLflow serves it from, as MLflow's own search is: without it
-  the list is empty, whatever ``DEFAULT_MLFLOW_PERMISSION`` is;
-* for an experiment entity of another workspace, gated on ``READ`` of that workspace too, then
-  judged by its grants (that workspace's patterns) and the global default, with no workspace
-  permission fallback. A header-less single check cannot reach such an entity (MLflow serves the
-  default workspace), so this stricter gate hides nothing actionable.
+* gated on ``READ`` of the workspace MLflow serves it from, as MLflow's own search is: without it a
+  resource decided by ``DEFAULT_MLFLOW_PERMISSION`` is hidden, whatever the default is. A caller's
+  explicit grant (user, group, pattern) is not hidden: the single check allows it too;
+* for an experiment entity of another workspace, gated on ``READ`` of that workspace too and
+  judged there as before: by its grants (that workspace's patterns) and the caller's permission on
+  it. A header-less single check cannot reach such an entity (MLflow serves the default workspace).
 """
 
 from typing import Any, Callable, Dict, List, Optional
@@ -42,6 +42,19 @@ logger = get_logger()
 #: What a list of a header-less request gets for every experiment, model and prompt when the caller
 #: cannot read the workspace MLflow serves it from (see ``GrantContext.served_scope_denied``).
 _SCOPE_DENIED = PermissionResult(NO_PERMISSIONS, "workspace-deny")
+
+
+def _gated(ctx: GrantContext, result: PermissionResult) -> PermissionResult:
+    """``result``, unless the global default decided it and the caller cannot read the served workspace.
+
+    A list is never wider than MLflow's own search of the workspace (empty without ``READ`` there),
+    and never narrower than the single check: a caller's explicit grant (user, group, pattern)
+    stands, only the ``DEFAULT_MLFLOW_PERMISSION`` fallback is gated. A list resolves many resources
+    the caller did not name, so its fallbacks are not recorded (single checks record them).
+    """
+    if result.kind == "fallback" and ctx.served_scope_denied():
+        return _SCOPE_DENIED
+    return result
 
 
 def build_user_permission_context(username: str) -> GrantContext:
@@ -82,9 +95,7 @@ def resolve_experiment_permission_from_context(
     Returns:
         PermissionResult with the resolved permission.
     """
-    if ctx.served_scope_denied():
-        return _SCOPE_DENIED
-    return resolve(ctx, EXPERIMENT, experiment_id, name=experiment_name, resource_workspace=experiment_workspace)
+    return _gated(ctx, resolve(ctx, EXPERIMENT, experiment_id, name=experiment_name, resource_workspace=experiment_workspace, record_fallback=False))
 
 
 def resolve_model_permission_from_context(ctx: GrantContext, model_name: str) -> PermissionResult:
@@ -97,9 +108,7 @@ def resolve_model_permission_from_context(ctx: GrantContext, model_name: str) ->
     Returns:
         PermissionResult with the resolved permission.
     """
-    if ctx.served_scope_denied():
-        return _SCOPE_DENIED
-    return resolve(ctx, REGISTERED_MODEL, model_name)
+    return _gated(ctx, resolve(ctx, REGISTERED_MODEL, model_name, record_fallback=False))
 
 
 def resolve_prompt_permission_from_context(ctx: GrantContext, prompt_name: str) -> PermissionResult:
@@ -114,9 +123,7 @@ def resolve_prompt_permission_from_context(ctx: GrantContext, prompt_name: str) 
     Returns:
         PermissionResult with the resolved permission.
     """
-    if ctx.served_scope_denied():
-        return _SCOPE_DENIED
-    return resolve(ctx, PROMPT, prompt_name)
+    return _gated(ctx, resolve(ctx, PROMPT, prompt_name, record_fallback=False))
 
 
 def batch_resolve_experiment_permissions(username: str, experiments: List) -> Dict[str, PermissionResult]:
@@ -124,9 +131,10 @@ def batch_resolve_experiment_permissions(username: str, experiments: List) -> Di
 
     Each experiment's own ``name`` and ``workspace`` are used, so no experiment is looked up
     again and none outside the request's workspace can inherit the workspace permission. A
-    header-less request gets no workspace fallback at all: the list is empty unless the caller can
-    read the workspace MLflow serves the request from, and an experiment of another workspace is
-    listed only when the caller can read that workspace too, and then the global default decides.
+    header-less request gets no workspace fallback in the workspace it is served from: what only the
+    global default allows is hidden unless the caller can read that workspace. An experiment of
+    another workspace is judged in its own, as before: only if the caller can read it, then by its
+    grants and the caller's permission there.
 
     Parameters:
         username: The user to resolve permissions for.
@@ -236,7 +244,7 @@ def _filter_manageable_by_name(username: str, resource_type: str, items: List, n
         if not name:
             continue
         try:
-            if resolve(ctx, resource_type, name).permission.can_manage:
+            if _gated(ctx, resolve(ctx, resource_type, name, record_fallback=False)).permission.can_manage:
                 manageable.append(item)
         except Exception:
             # Treat errors (missing resource etc.) as not manageable. The name is not logged: for

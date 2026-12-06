@@ -38,7 +38,7 @@ def _decide_through_the_check(monkeypatch):
 
     monkeypatch.setattr(batch_permissions, "load_grant_context", lambda username, *args, **kwargs: SimpleNamespace(username=username))
 
-    def decide(ctx, resource_type, name):
+    def decide(ctx, resource_type, name, **kwargs):
         allowed = getattr(permissions, _CHECKS[resource_type])(name, ctx.username)
         return PermissionResult(MANAGE if allowed else READ, "user")
 

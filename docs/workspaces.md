@@ -162,11 +162,11 @@ The workspace the fallback applies in is the one the request names with the `X-M
 
 **Behaviour change.** The permission-management lists (`GET /api/2.0/mlflow/permissions/experiments`, the registered model and prompt lists, and the per-user lists) used to apply the fallback in the workspace MLflow served a header-less request from, normally `default`. They no longer do. For such a request:
 
-- The list is **empty unless the caller can read the workspace MLflow serves it from**, exactly as MLflow's own header-less search is. This holds whatever `DEFAULT_MLFLOW_PERMISSION` is, so a raised default never names resources of a workspace the caller cannot read.
+- A resource that only the global default would allow is **hidden unless the caller can read the workspace MLflow serves the request from**, exactly as MLflow's own header-less search is. This holds whatever `DEFAULT_MLFLOW_PERMISSION` is, so a raised default never names resources of a workspace the caller cannot read. A resource the caller holds an explicit grant on (user, group or pattern) stays listed, as the single check allows it. Gateway lists follow the same rule.
 - With `READ` there, the global `DEFAULT_MLFLOW_PERMISSION` decides, as the single action already does. A caller with `MANAGE` on `default`, no grant on a resource and `DEFAULT_MLFLOW_PERMISSION=NO_PERMISSIONS` no longer sees it as manageable; with a raised default (`READ` or `MANAGE`) a list may now show that default where it used to show the workspace permission, which is what the single check already allowed.
-- An experiment whose entity is in another workspace is additionally gated on `READ` of its own workspace, then judged by its grants (that workspace's patterns) and the global default, with no workspace-permission fallback. A header-less single check cannot reach such an experiment (MLflow serves the `default` workspace), so the stricter gate hides nothing actionable.
+- An experiment whose entity is in another workspace is, as before, gated on `READ` of its own workspace and judged there: by its grants (that workspace's patterns), then the caller's permission on that workspace. A header-less single check cannot reach such an experiment (MLflow serves the `default` workspace), so nothing actionable is hidden.
 
-The web UI sends `X-MLFLOW-WORKSPACE` whenever a workspace is selected, so it is unaffected. Gateway lists were already decided this way.
+The web UI sends `X-MLFLOW-WORKSPACE` whenever a workspace is selected, so it is unaffected. 
 
 The registry membership checks (MCP server search, MCP and skill creation) and skill permissions intentionally keep using the workspace MLflow serves the request from: they decide whether a caller may use the registry the request will actually touch, and applying no workspace there would open it to any caller.
 

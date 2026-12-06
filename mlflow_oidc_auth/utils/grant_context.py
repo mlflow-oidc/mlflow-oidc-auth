@@ -683,13 +683,17 @@ class GrantContext:
 
         With workspaces on, a request naming no workspace is served from MLflow's workspace
         (``current_grant_workspace()``), and MLflow's own search of it is denied to a caller without
-        ``READ`` there (``hooks.after_request._search_scope_denied``). A list that is not shown that
-        search must be no wider: it is empty for such a caller, whatever the global default says.
+        ``READ`` there (``hooks.after_request._search_scope_denied``). A list must be no wider: for
+        such a caller a resource decided by the global default is hidden, whatever the default says.
+        Callers apply it only to a ``fallback`` result: an explicit grant stands.
         False when workspaces are off or the request names a workspace (its fallback gates it).
         """
         if not config.MLFLOW_ENABLE_WORKSPACES or self.request_workspace is not None:
             return False
-        return not self.can_read_workspace(self.grant_workspace)
+        from mlflow.utils.workspace_utils import resolve_entity_workspace_name
+
+        # The workspace MLflow's own search runs in, as hooks.after_request._search_scope_workspace.
+        return not self.can_read_workspace(resolve_entity_workspace_name(None))
 
     def note_experiment(self, experiment_id: str, name: str | None = None, workspace: str | None = None) -> None:
         """Record what the caller already knows of an experiment, from an MLflow entity it holds.
@@ -912,11 +916,11 @@ def resolve(
         resource_workspace: The experiment's workspace when the caller has its entity. With
             workspaces enabled, one of another workspace than the one the request is served from
             is judged in its own workspace: only if the caller may access that workspace, with
-            patterns scoped to it — never with the request workspace's patterns or permission. For
-            a request that names a workspace its permission is also the fallback; a header-less
-            request has no workspace fallback (``fallback`` is off), so once the access gate is
-            passed ``DEFAULT_MLFLOW_PERMISSION`` decides, as the single check by id does. Omitted, the
-            workspace fallback asks MLflow whether the experiment is in the request's workspace.
+            patterns scoped to it, and its workspace permission as the fallback — never with the
+            request workspace's patterns or permission. That holds for a header-less request too
+            (what it always did): such a request gets no fallback in the workspace it is served
+            from, but an entity of another workspace is judged in its own. Omitted, the workspace
+            fallback asks MLflow whether the experiment is in the request's workspace.
         record_fallback: Whether a decision made by ``DEFAULT_MLFLOW_PERMISSION`` is counted
             (``record_permission_fallback``). False for a probe over many resources the caller did
             not name, such as "may the caller use any gateway endpoint", which would otherwise count
@@ -937,10 +941,8 @@ def resolve(
     served = ctx.request_workspace or ctx.grant_workspace
     entity_elsewhere = resource_workspace is not None and resource_workspace != served
     if enabled and resource_type in _EXPERIMENT_KEYED and entity_elsewhere:
-        # A header-less request applies no workspace fallback, so there the entity's workspace only
-        # gates access (the caller must be able to read it) and the global default decides, as the
-        # single check by id decides; a request naming a workspace gets that workspace's fallback.
-        result = _resolve_in_entity_workspace(ctx, resource_type, resource_id, name, resource_workspace, fallback=ctx.request_workspace is not None)
+        # Judged in its own workspace, header-less requests included (never wider than before #480).
+        result = _resolve_in_entity_workspace(ctx, resource_type, resource_id, name, resource_workspace)
     else:
         result = walk_sources(_lookups(ctx, resource_type, resource_id, name), config.PERMISSION_SOURCE_ORDER, config.DEFAULT_MLFLOW_PERMISSION)
         request_workspace = ctx.request_workspace
@@ -963,18 +965,13 @@ def resolve(
     return result
 
 
-def _resolve_in_entity_workspace(
-    ctx: GrantContext, resource_type: str, resource_id: str, name: str | None, workspace: str, *, fallback: bool = True
-) -> PermissionResult:
+def _resolve_in_entity_workspace(ctx: GrantContext, resource_type: str, resource_id: str, name: str | None, workspace: str) -> PermissionResult:
     """An experiment (or scorer) the caller holds the entity of, living in another workspace.
 
     Judged as a request of that workspace would judge it: only a caller who may read that
     workspace gets anything; patterns apply as scoped to that workspace; and the fallback is the
     caller's permission on that workspace. Experiment and scorer grants are keyed by an id MLflow
     keeps unique across workspaces, so their direct grants are the same rows either way.
-
-    ``fallback`` False (a request naming no workspace) keeps the access gate and the workspace's
-    patterns but not the workspace-permission fallback: the global default decides.
     """
     access = ctx.workspace_permission(workspace)
     if access is None or not access.can_read:
@@ -982,7 +979,7 @@ def _resolve_in_entity_workspace(
     result = walk_sources(_lookups(ctx, resource_type, resource_id, name, workspace), config.PERMISSION_SOURCE_ORDER, config.DEFAULT_MLFLOW_PERMISSION)
     return workspace_fallback(
         result,
-        enabled=fallback,
+        enabled=True,
         request_workspace=workspace,
         resource_type=resource_type,
         in_request_workspace=lambda: True,  # its own entity says so

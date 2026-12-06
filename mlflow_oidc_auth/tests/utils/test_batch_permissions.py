@@ -737,7 +737,7 @@ class TestHeaderLessRequestServedFromAProviderWorkspace:
         with (
             _config(default=default, workspaces=True),
             patch("mlflow_oidc_auth.bridge.user.get_authorization_workspace", return_value=None),
-            patch("mlflow_oidc_auth.utils.grant_context.current_grant_workspace", return_value="ws-x"),
+            patch("mlflow.utils.workspace_context.get_request_workspace", return_value="ws-x"),
             patch("mlflow_oidc_auth.utils.workspace_cache.get_workspace_permission_cached", return_value=workspace_permission) as lookup,
             _context(**grants) as (ctx, _),
         ):

@@ -618,14 +618,17 @@ class TestTheExperimentListAgreesWithTheSingleCheck:
     @pytest.mark.parametrize("default", ["NO_PERMISSIONS", "MANAGE"])
     def test_a_header_less_list_is_what_the_single_check_allows(self, api, store, listing, monkeypatch, default):
         monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", default)
-        # MANAGE on both workspaces: neither is a fallback for a request that names none.
+        # MANAGE on both workspaces: neither is a fallback in the workspace a header-less request is served from.
         store.create_workspace_permission("default", ALICE, "MANAGE")
         store.create_workspace_permission("team-b", ALICE, "MANAGE")
         _clear_cache()
 
         listed = {row["id"] for row in api.alice.get(EXPERIMENTS_API).json()}
 
-        assert listed == self._single(None) == ({"42", "7"} if default == "MANAGE" else set())
+        # The served workspace's experiment is what the single check allows; the team-b entity (which a header-less
+        # single check cannot reach) is judged in its own workspace, where alice holds MANAGE, as it always was.
+        assert listed & {"42"} == self._single(None) & {"42"} == ({"42"} if default == "MANAGE" else set())
+        assert "7" in listed
 
     @pytest.mark.parametrize("default", ["READ", "MANAGE"])
     def test_a_header_less_list_is_empty_without_read_on_the_served_workspace(self, api, store, listing, monkeypatch, default):
