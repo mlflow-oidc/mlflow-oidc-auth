@@ -159,3 +159,13 @@ def _reset_legacy_secret_flag():
     _user_token._legacy_state.update(exists=None, checked=0.0)
     yield
     _user_token._legacy_state.update(exists=None, checked=0.0)
+
+
+@pytest.fixture(autouse=True)
+def _reset_provisioned_service_accounts():
+    """Service accounts remembered as provisioned are process-wide; each test has its own database."""
+    from mlflow_oidc_auth.middleware import auth_middleware as _mw
+
+    _mw._provisioned_service_accounts.clear()
+    yield
+    _mw._provisioned_service_accounts.clear()

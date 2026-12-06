@@ -270,6 +270,13 @@ def _load_jwks(
         TimeoutError: Waiting for another caller's fetch took longer than the HTTP timeouts allow.
         requests.exceptions.RequestException: The fetch failed (or failed moments ago).
     """
+    if not force_refresh:
+        # Hot path: a fresh cached entry is answered under the cache's own lock only, without taking
+        # the flights lock that serialises misses and refreshes.
+        with lock:
+            hit = cache.get(cache_key)
+        if hit is not None:
+            return hit
     flight_key = (scope, cache_key)
     asked_at = time.monotonic_ns()
     # A refresh inside one validation accepts a fetch completed since that validation began (a cold
@@ -528,12 +535,25 @@ def _fetch_jwks(
         # Redirects are not followed on either fetch: this decides which signatures are valid,
         # so a 302 must be a visible configuration error rather than a silent change of source.
         return _get_json(jwks_uri, timeout=timeout, verify=verify, **extra)
-    except (requests.exceptions.SSLError, requests.exceptions.ProxyError) as e:
-        # A certificate that does not verify or a proxy that does not work is configuration, not weather:
-        # retrying does not fix it. (Both are ConnectionErrors, hence checked first.)
+    except requests.exceptions.SSLError as e:
+        if _ssl_fault_is_permanent(e):
+            # A certificate that does not verify, or one for another host, is configuration.
+            _log_permanent_fetch_fault(label, e)
+            raise JwksFetchPermanent(f"JWKS source for {label} is misconfigured: {type(e).__name__}") from e
+        # A handshake reset or an unexpected EOF is the network, not the certificate.
+        _log_transient_fetch_fault(label, e)
+        raise JwksFetchFailed(f"JWKS fetch failed: {type(e).__name__}") from e
+    except requests.exceptions.ProxyError as e:
         _log_permanent_fetch_fault(label, e)
         raise JwksFetchPermanent(f"JWKS source for {label} is misconfigured: {type(e).__name__}") from e
-    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, TimeoutError, JwksFetchFailed) as e:
+    except (
+        requests.exceptions.ConnectionError,
+        requests.exceptions.Timeout,
+        requests.exceptions.ChunkedEncodingError,
+        ConnectionError,
+        TimeoutError,
+        JwksFetchFailed,
+    ) as e:
         # The IdP could not be reached or answered with a server fault: transient and retryable.
         _log_transient_fetch_fault(label, e)
         raise
@@ -554,6 +574,40 @@ def _fetch_jwks(
         # refused, and the operator is told which provider is misconfigured.
         _log_permanent_fetch_fault(label, e)
         raise JwksFetchPermanent(f"JWKS source for {label} is misconfigured: {type(e).__name__}") from e
+
+
+_CERT_FAULT_MARKERS = ("certificate_verify_failed", "certificate verify failed", "hostname mismatch", "doesn't match", "does not match", "hostname")
+
+
+def _ssl_fault_is_permanent(error: BaseException) -> bool:
+    """Whether an ``SSLError`` is a certificate or hostname verification failure (retrying cannot fix it).
+
+    Parameters:
+        error: The ``requests`` SSL error; its causes are inspected, since ``requests`` wraps urllib3's.
+
+    Returns:
+        True for a failed certificate verification or a hostname mismatch; False for a handshake reset,
+        an unexpected EOF and the like (transient).
+    """
+    import ssl
+
+    seen, pending = set(), [error]
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, (ssl.SSLCertVerificationError, ssl.CertificateError)):
+            return True
+        text = str(current).lower()
+        if any(marker in text for marker in _CERT_FAULT_MARKERS):
+            return True
+        pending.extend([current.__cause__, current.__context__])
+        pending.extend(a for a in getattr(current, "args", ()) if isinstance(a, BaseException))
+        reason = getattr(current, "reason", None)
+        if isinstance(reason, BaseException):
+            pending.append(reason)
+    return False
 
 
 def _get_json(url: str, **kwargs: Any) -> Any:
@@ -1142,16 +1196,21 @@ def _validate_token(token: str):
         _log_signature_failure(provider, e)
         try:
             payload = decoder.decode(token, jwks, claims_options=claims_options)
-        except UnknownKeyId:
+        except (BadSignatureError, UnknownKeyId):
+            # One rule: a token is a 401 only if a key set fetched after this request began still
+            # rejects it. If the window suppressed the refresh, the keys held may predate a rotation
+            # (an unknown kid, the same kid re-keyed, a single key replaced), so the token is not
+            # judged: a retryable 503 once the window allows a refresh. Nothing is granted either way.
             if (_jwks_refresh_suppressed.get() or {}).get("yes"):
-                # The kid is not in the keys held and the window forbade a fetch: most likely a
-                # rotation seen before the next refresh may run. Not judged, retryable; a known kid
-                # with a bad signature never gets here and stays a 401.
-                raise JwksUnavailable("signing key not known yet; retry shortly") from None
+                raise JwksUnavailable("signing keys may have rotated; retry shortly") from None
             raise
         payload.validate()
         return payload
     except JwksNeedsFetch:
+        raise
+    except (requests.exceptions.RequestException, JwksFetchFailed, TimeoutError) as e:
+        # The key source could not be reached: an outage, logged throttled like the fetch itself.
+        _log_transient_fetch_fault(f"provider {provider.id}", e)
         raise
     except Exception as e:
         logger.error("Unexpected error during token validation: %s", str(e))

@@ -625,6 +625,47 @@ class TestStoreErrorIsUnavailableNotACredentialFailure:
         ):
             assert not mw._is_store_unavailable(e), e
 
+    def test_driver_codes_decide_before_text_and_auth_or_config_failures_are_permanent(self):
+        from sqlalchemy.exc import OperationalError
+
+        class PgError(Exception):
+            def __init__(self, message, pgcode):
+                super().__init__(message)
+                self.pgcode = pgcode
+
+        class MySqlError(Exception):
+            pass
+
+        for original in (
+            PgError("anything", "08006"),
+            PgError("anything", "57P01"),
+            PgError("anything", "53300"),
+            MySqlError(2003, "Can't connect to MySQL server"),
+        ):
+            assert mw._is_store_unavailable(OperationalError("s", {}, original)), original
+        for original in (
+            PgError("anything", "28P01"),
+            PgError("anything", "3D000"),
+            PgError("connection to server failed: password authentication failed for user x", None),
+            PgError('FATAL: role "x" does not exist', None),
+            PgError('FATAL: database "x" does not exist', None),
+            MySqlError(1045, "Access denied for user"),
+            MySqlError(1049, "Unknown database"),
+            Exception("a connection string problem"),  # the bare word "connection" alone is not evidence
+        ):
+            assert not mw._is_store_unavailable(OperationalError("s", {}, original)), original
+
+    @pytest.mark.asyncio
+    async def test_a_wrong_database_password_stays_a_401_and_is_logged_at_error(self, middleware, caplog):
+        from sqlalchemy.exc import OperationalError
+
+        store = MagicMock()
+        store.check_user_token.side_effect = OperationalError("select", {}, Exception("FATAL: password authentication failed for user mlflow"))
+        with patch.object(mw, "store", store), patch.object(mw, "emit_audit_event"), caplog.at_level(logging.WARNING):
+            result = await middleware._authenticate_basic_auth(_basic("a@example.com", "x"))
+        assert result == (False, None, "Invalid basic auth format")
+        assert [r.levelno for r in caplog.records if "Basic auth error" in r.getMessage()] == [logging.ERROR]
+
     @pytest.mark.asyncio
     async def test_a_missing_table_stays_a_401_and_is_logged_at_error(self, middleware, caplog):
         from sqlalchemy.exc import OperationalError

@@ -773,3 +773,51 @@ class TestConcurrentFirstRequestsProvisionOnce:
 
     def test_the_lock_table_is_bounded(self):
         assert len(auth_middleware._PROVISION_LOCKS) == 64
+
+
+class TestConcurrentFirstServiceAccountRequests:
+    """The k8s path provisions under the same per-username lock: a waiter proceeds only after groups are attached."""
+
+    def test_five_parallel_first_requests_find_the_groups_attached(self, store, providers):
+        import threading
+        import time as _time
+
+        from mlflow_oidc_auth.db.models import SqlUser
+
+        cluster = _provider("cluster", type="k8s", audience="mlflow-api", issuer="https://kubernetes.default.svc", namespace_allowlist=("team-a",))
+        providers(DEFAULT, cluster)
+        username = "trainer.team-a@serviceaccount.cluster.local"
+        groups_when_authorized = []
+        real_update = __import__("mlflow_oidc_auth.user", fromlist=["update_user"]).update_user
+
+        in_update = threading.Event()
+
+        def slow_update(**kwargs):
+            in_update.set()  # the user row exists, the groups are not attached yet
+            _time.sleep(0.2)
+            return real_update(**kwargs)
+
+        real_once = AuthMiddleware._provision_service_account_once
+
+        def once_then_record(self, account, provider):
+            real_once(self, account, provider)
+            groups_when_authorized.append(store.get_groups_for_user(account.username))
+
+        async def run():
+            middleware = AuthMiddleware(app=MagicMock())
+            with (
+                patch.object(auth_middleware, "validate_token", return_value={"sub": "system:serviceaccount:team-a:trainer"}),
+                patch.object(AuthMiddleware, "_provider_for", return_value=cluster),
+                patch("mlflow_oidc_auth.user.update_user", slow_update),
+                patch.object(AuthMiddleware, "_provision_service_account_once", once_then_record),
+            ):
+                first = asyncio.create_task(middleware._authenticate_bearer_token("Bearer token"))
+                await asyncio.get_running_loop().run_in_executor(None, in_update.wait, 10)  # the leader is mid-provisioning
+                others = [middleware._authenticate_bearer_token("Bearer token") for _ in range(4)]
+                return await asyncio.gather(first, *others)
+
+        results = asyncio.run(run())
+        assert [(ok, name) for ok, name, _ in results] == [(True, username)] * 5
+        assert len(groups_when_authorized) == 5 and all(groups_when_authorized), groups_when_authorized
+        with store.engine.begin() as conn:
+            assert len(conn.execute(SqlUser.__table__.select().where(SqlUser.__table__.c.username == username)).fetchall()) == 1

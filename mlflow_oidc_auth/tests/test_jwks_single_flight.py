@@ -738,9 +738,7 @@ class TestAFailedRefreshIsNotAnOutage:
         return provider, patches
 
     @pytest.mark.asyncio
-    async def test_the_request_whose_refresh_fails_is_unjudged_then_the_window_gives_401_and_cached_keys_still_work(self):
-        from joserfc.errors import BadSignatureError
-
+    async def test_the_request_whose_refresh_fails_is_unjudged_and_so_is_one_inside_the_window_while_cached_keys_still_work(self):
         idp = FakeIdP()
         provider, patches = self._validator(None, idp)
         key = (provider.id, provider.discovery_url)
@@ -752,7 +750,7 @@ class TestAFailedRefreshIsNotAnOutage:
             with pytest.raises(auth.JwksUnavailable):  # the rotated-key case: its refresh failed, so it was not judged
                 await auth.validate_token_async("forged")
             calls = idp.calls
-            with pytest.raises(BadSignatureError):  # inside the window: judged by the keys held
+            with pytest.raises(auth.JwksUnavailable):  # inside the window the held keys may predate a rotation: not judged
                 await auth.validate_token_async("forged")
             assert idp.calls == calls, "no second refresh fetch inside the window"
             assert (await auth.validate_token_async("valid"))["sub"] == "ok"  # cached keys are unaffected
@@ -894,7 +892,7 @@ class TestRotationByUnknownKidAndColdCache:
         assert calls == [False, True, False]
 
     @pytest.mark.asyncio
-    async def test_an_unknown_kid_inside_the_window_is_503_a_known_kid_with_a_bad_signature_is_401_and_fetches_stay_bounded(self):
+    async def test_inside_the_window_a_forged_token_is_503_whatever_its_kid_and_401_once_a_fresh_set_rejects_it(self):
         from joserfc.errors import BadSignatureError
 
         idp = FakeIdP()
@@ -905,11 +903,15 @@ class TestRotationByUnknownKidAndColdCache:
             assert (await auth.validate_token_async("new-kid"))["sub"] == "ok"  # one refresh; the window is open now
             fetched = idp.calls
             for _ in range(4):
-                with pytest.raises(auth.JwksUnavailable):  # unknown kid, refresh suppressed: not judged
+                with pytest.raises(auth.JwksUnavailable):  # unknown kid: held keys predate the request
                     await auth.validate_token_async("forged-kid")
-                with pytest.raises(BadSignatureError):  # a key the set holds, wrongly signed: judged
+                with pytest.raises(auth.JwksUnavailable):  # known kid, wrong signature: same rule, same answer
                     await auth.validate_token_async("forged-sig")
             assert idp.calls == fetched, "the window still bounds refresh fetches to one per key per 5 seconds"
+            auth._jwks_history[(("provider"), key)]["refresh_start"] -= int((auth._JWKS_REFRESH_COOLDOWN_SECONDS + 1) * 1e9)
+            with pytest.raises(BadSignatureError):  # a key set fetched after this request rejects it: now a verdict
+                await auth.validate_token_async("forged-sig")
+            assert idp.calls == fetched + 2, "exactly one refresh fetch (discovery + jwks) for the new window"
         finally:
             for p in patches:
                 p.stop()
@@ -983,8 +985,15 @@ class TestOnlyTheFetchPathIsRetryable:
         with pytest.raises(auth.JwksFetchPermanent):
             self._fetch(lambda url, **kw: self._response(status))
 
-    @pytest.mark.parametrize("failure", [requests.exceptions.SSLError("bad cert"), requests.exceptions.ProxyError("proxy refused")])
-    def test_a_certificate_or_proxy_fault_is_permanent_and_logged_once_per_window(self, failure, caplog):
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            requests.exceptions.SSLError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate"),
+            requests.exceptions.SSLError("hostname 'idp.example.com' doesn't match 'other.example.com'"),
+            requests.exceptions.ProxyError("proxy refused"),
+        ],
+    )
+    def test_a_certificate_hostname_or_proxy_fault_is_permanent_and_logged_once_per_window(self, failure, caplog):
         import logging
 
         auth._fetch_fault_log.clear()
@@ -998,6 +1007,48 @@ class TestOnlyTheFetchPathIsRetryable:
                     self._fetch(get)
         levels = [r.levelno for r in caplog.records if "provider p1" in r.getMessage()]
         assert levels == [logging.ERROR, logging.DEBUG, logging.DEBUG]
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            requests.exceptions.SSLError("EOF occurred in violation of protocol (_ssl.c:1000)"),
+            requests.exceptions.SSLError("[SSL: UNEXPECTED_EOF_WHILE_READING]"),
+            requests.exceptions.ChunkedEncodingError("Connection broken"),
+            ConnectionResetError("reset by peer"),
+        ],
+    )
+    def test_handshake_resets_and_broken_bodies_are_transient(self, failure):
+        def get(url, **kw):
+            raise failure
+
+        with pytest.raises((requests.exceptions.RequestException, ConnectionError)) as caught:
+            self._fetch(get)
+        assert not isinstance(caught.value, auth.JwksFetchPermanent)
+
+    def test_an_outage_seen_by_validate_token_is_logged_throttled(self, caplog):
+        import logging
+
+        auth._fetch_fault_log.clear()
+        provider = MagicMock(id="p1")
+        with caplog.at_level(logging.DEBUG, logger=auth.logger.name):
+            for _ in range(3):
+                auth._log_transient_fetch_fault(f"provider {provider.id}", requests.exceptions.ConnectionError("down"))
+        assert [r.levelno for r in caplog.records] == [logging.ERROR, logging.DEBUG, logging.DEBUG]
+
+    def test_a_cache_hit_does_not_take_the_flights_lock(self, cache):
+        class Forbidden:
+            def __enter__(self):
+                raise AssertionError("a cache hit must not take the flights lock")
+
+            def __exit__(self, *a):
+                return False
+
+        idp = FakeIdP()
+        with patch.object(auth.http_client, "get", idp.get):
+            first = _load(*cache)  # fills the cache
+            with patch.object(auth, "_jwks_flights_lock", Forbidden()):
+                assert _load(*cache) == first
+        assert idp.calls == 2  # discovery + jwks, once
 
     def test_a_transient_failure_is_logged_at_error_once_per_window_too(self, caplog):
         import logging

@@ -143,7 +143,7 @@ The token was not judged, so nothing was granted and the client should retry (th
 `Retry-After`). A bad, expired or forged token is still a 401. The 503 means the identity
 provider's signing keys could not be had, for one of these reasons:
 
-- the discovery or JWKS fetch failed transiently (a connection error, a timeout, or a 5xx or 429
+- the discovery or JWKS fetch failed transiently (a connection error, a timeout, a handshake reset or broken body, or a 5xx, 408, 425 or 429
   answer) — and callers fail
   fast with that error for up to 5 seconds afterwards rather than each retrying against an IdP
   that is down;
@@ -152,9 +152,9 @@ provider's signing keys could not be had, for one of these reasons:
 - the bounded pool that performs fetches is full;
 - for basic-auth credentials: the queue of waiting verifications (`BASIC_AUTH_MAX_QUEUED`, default 512) is full, which only a flood of bad credentials causes.
 
-A key source that is misconfigured (an invalid URL, a 4xx answer other than 429, or a body that is not JSON, e.g. an HTML error page) is not retryable: tokens are refused with a 401 and an ERROR line (once a minute per source) names the provider; fix the provider's discovery or JWKS URL.
+A key source that is misconfigured (an invalid URL, a certificate that does not verify or a hostname mismatch, a proxy fault, a 4xx answer other than 408, 425 and 429, or a body that is not JSON, e.g. an HTML error page) is not retryable: tokens are refused with a 401 and an ERROR line (once a minute per source) names the provider; fix the provider's discovery or JWKS URL.
 
-Tokens whose keys are already cached are unaffected, and the keys are refreshed at most once per key per 5 seconds (whether the fetch succeeded or failed). Inside that window a token with a known `kid` and a wrong signature is a plain 401 against the keys held. A token whose `kid` is not in the cached set gets the 503 inside the window, because it is likely a rotation the window will not refresh yet; the request whose own refresh fetch fails gets the 503 too (not judged). A token signed with a newly rotated key can therefore wait up to 5 seconds after a previous refresh, and retries succeed. A sustained probe with invented key ids keeps each refresh window used, so it can keep a just-rotated key answering 503 (retryable) for as long as the probe lasts. Check that the IdP's discovery and JWKS URLs
+Tokens whose keys are already cached are unaffected, and the keys are refreshed at most once per key per 5 seconds (whether the fetch succeeded or failed). A token is a 401 only when a key set fetched after the request began still rejects it. Inside the window a token that fails against the keys held (whatever its `kid`, since they may predate a rotation) gets the 503 instead, and so does the request whose own refresh fetch fails (not judged). A token signed with a newly rotated key can therefore wait up to 5 seconds after a previous refresh, and retries succeed. A sustained probe with forged tokens keeps each refresh window used, so it can keep a just-rotated key answering 503 (retryable) for as long as the probe lasts. Check that the IdP's discovery and JWKS URLs
 are reachable from the server and `OIDC_HTTP_TIMEOUT_SECONDS`. The FastAPI helpers
 (`get_authenticated_username` and friends) never validate a credential themselves: they use only the
 identity the middleware established, or the session.

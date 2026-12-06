@@ -73,13 +73,15 @@ A refresh after a bad signature or an unknown `kid` only accepts keys from a fet
 it asked, a burst of them shares one fetch, and at most one refresh fetch per key starts every 5
 seconds, so a token with a valid issuer and a bad signature (or an invented `kid`) cannot make the
 server hit the IdP on every request. The cached keys stay in place until a fetch replaces them. The
-window starts with any refresh fetch, successful or failed. Inside it:
+window starts with any refresh fetch, successful or failed.
 
-- a token whose `kid` is **unknown** in the cached set is answered with the retryable
-  `503 TEMPORARILY_UNAVAILABLE` and `Retry-After`: it is likely a key rotation seen before the next
-  refresh may run, so it is not judged (nothing is granted);
-- a token whose `kid` is **known** and whose signature is wrong stays a plain 401: the key is held and
-  the signature is simply wrong.
+One rule decides a signature failure: **a token is a 401 only when a key set fetched after the
+request began still rejects it.** Inside the window the refresh is suppressed and the held keys may
+predate a rotation (an unknown `kid`, the same `kid` re-keyed, a single unlabelled key replaced), so
+a token that fails against them, whatever its `kid`, is answered with the retryable
+`503 TEMPORARILY_UNAVAILABLE` and `Retry-After` and nothing is granted. Once the window allows a
+refresh, a key set fetched after the request rejecting the token is the verdict, a 401. Fetches stay
+bounded at one per key per window.
 
 The trade-off is that a rotation within 5 seconds after a previous refresh waits at most 5 seconds
 before tokens signed with the new key validate. A refresh fetch that this request itself triggers and

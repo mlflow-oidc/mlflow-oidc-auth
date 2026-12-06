@@ -78,29 +78,53 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 _AUTH_DB_POOL = BoundedPool(workers=8, name="mlflow-oidc-auth-db")
 # Striped, so memory is bounded however many usernames appear: first-request provisioning of one account is serialized.
 _PROVISION_LOCKS = [threading.Lock() for _ in range(64)]
+# Service accounts this process finished provisioning, so steady-state requests skip the lock (bounded, short-lived).
+_provisioned_service_accounts: dict = {}
+_provisioned_lock = threading.Lock()
+_PROVISIONED_MAX = 4096
+_PROVISIONED_TTL_SECONDS = 60.0
 
 
-_CONNECTION_FAULT_MARKERS = (
-    "connection",
+_TRANSIENT_STORE_MARKERS = (
     "could not connect",
-    "timeout",
-    "timed out",
-    "server closed",
-    "too many clients",
+    "connection refused",
+    "connection reset",
+    "connection timed out",
+    "connection to server",
+    "server closed the connection",
     "terminating connection",
     "lost connection",
     "can't connect",
+    "too many clients",
+    "timeout",
+    "timed out",
     "database is locked",
 )
+# Misconfiguration or a missing schema: waiting does not fix it, so it is a 401 logged at ERROR.
+_PERMANENT_STORE_MARKERS = (
+    "password authentication failed",
+    "authentication failed",
+    "access denied",
+    "permission denied",
+    "no pg_hba.conf entry",
+    "does not exist",
+    "unknown database",
+    "no such table",
+    "unable to open database file",
+)
+_TRANSIENT_MYSQL_CODES = frozenset({1040, 1053, 2002, 2003, 2006, 2013, 2055})
+_PERMANENT_MYSQL_CODES = frozenset({1044, 1045, 1049, 1130, 1142, 1146})
 
 
 def _is_store_unavailable(error: BaseException) -> bool:
-    """Whether ``error`` is the database being unreachable or too slow, as opposed to a fault of the credential or the schema.
+    """Whether ``error`` is the database being unreachable or too slow, as opposed to a fault of the credential or the setup.
 
-    Only connection-level failures count: an invalidated connection, a pool or built-in timeout, an
-    ``InterfaceError``, and an ``OperationalError`` whose DBAPI error class or message names a
-    connection or a timeout. A missing table, an unopenable SQLite file or a data error are not
-    "try again shortly": they are real faults that stay a 401 and are logged at ERROR.
+    Connection-level failures count: an invalidated connection, a pool or built-in timeout, an
+    ``InterfaceError``, and an ``OperationalError`` the driver identifies as a connection or timeout
+    problem. The driver's error class and code are preferred (PostgreSQL SQLSTATE ``08``, ``57P``,
+    ``53300``; MySQL 2002, 2003, 2006, 2013, ...); text is consulted only when it gives none. A wrong
+    password, a role or database that does not exist, a missing table or an unopenable SQLite file
+    are not "try again shortly": they stay a 401, logged at ERROR.
 
     Parameters:
         error: What the verification raised.
@@ -112,15 +136,29 @@ def _is_store_unavailable(error: BaseException) -> bool:
 
     if isinstance(error, (sa_exc.InterfaceError, sa_exc.TimeoutError, TimeoutError)):
         return True
-    if isinstance(error, sa_exc.DBAPIError):
-        if error.connection_invalidated:
+    if not isinstance(error, sa_exc.DBAPIError):
+        return False
+    if error.connection_invalidated:
+        return True
+    if not isinstance(error, sa_exc.OperationalError):
+        return False
+    original = getattr(error, "orig", None)
+    sqlstate = getattr(original, "pgcode", None) or getattr(original, "sqlstate", None)
+    if isinstance(sqlstate, str) and sqlstate:
+        if sqlstate.startswith(("08", "57P")) or sqlstate in ("53300", "53400"):
             return True
-        if isinstance(error, sa_exc.OperationalError):
-            original = getattr(error, "orig", None)
-            name = type(original).__name__.lower() if original is not None else ""
-            text = str(original if original is not None else error).lower()
-            return "connection" in name or "timeout" in name or any(marker in text for marker in _CONNECTION_FAULT_MARKERS)
-    return False
+        if sqlstate.startswith(("28", "3D", "42")):
+            return False
+    code = original.args[0] if original is not None and original.args and isinstance(original.args[0], int) else None
+    if code in _TRANSIENT_MYSQL_CODES:
+        return True
+    if code in _PERMANENT_MYSQL_CODES:
+        return False
+    text = str(original if original is not None else error).lower()
+    if any(marker in text for marker in _PERMANENT_STORE_MARKERS):
+        return False
+    name = type(original).__name__.lower() if original is not None else ""
+    return "connection" in name or "timeout" in name or any(marker in text for marker in _TRANSIENT_STORE_MARKERS)
 
 
 def _is_store_fault(error: BaseException) -> bool:
@@ -1037,9 +1075,33 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 )
             return False, None, "Service account namespace is not allowed"
 
-        self._provision_service_account(account, provider)
+        self._provision_service_account_once(account, provider)
         logger.debug("Service account %s authenticated via bearer token", account.username)
         return True, account.username, ""
+
+    def _provision_service_account_once(self, account, provider) -> None:
+        """Provision a service account's record under the per-username lock, so a waiter proceeds only after groups are attached.
+
+        The first request creates the user, the group and the membership while holding the stripe
+        :func:`_provision_and_bind` also uses; concurrent first requests wait for it rather than
+        seeing a user row that exists but has no groups yet. An account this process has finished
+        provisioning is remembered for a short while, so steady-state requests take no lock.
+
+        Parameters:
+            account: The parsed service account.
+            provider: The Kubernetes provider.
+        """
+        username = account.username
+        now = time.monotonic()
+        with _provisioned_lock:
+            if _provisioned_service_accounts.get(username, 0.0) > now:
+                return
+        with _PROVISION_LOCKS[hash(username) % len(_PROVISION_LOCKS)]:
+            self._provision_service_account(account, provider)
+        with _provisioned_lock:
+            if len(_provisioned_service_accounts) >= _PROVISIONED_MAX:
+                _provisioned_service_accounts.clear()
+            _provisioned_service_accounts[username] = time.monotonic() + _PROVISIONED_TTL_SECONDS
 
     def _provision_service_account(self, account, provider) -> None:
         """Create the user record for a Kubernetes service account (#314).
