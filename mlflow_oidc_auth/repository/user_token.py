@@ -264,6 +264,13 @@ def _start_refresher(repo: "UserTokenRepository") -> None:
     Parameters:
         repo: The repository whose store the scan reads.
     """
+    from mlflow_oidc_auth.inmemory_db import users_db_is_in_memory
+
+    if users_db_is_in_memory():
+        # A scan thread would see its own empty in-memory database and report no legacy secrets, switching the
+        # padding off. Nothing is scanned: the state stays unknown and failures are padded conservatively.
+        logger.debug("The user database is in memory: the legacy-secret scan is not started")
+        return
     stop = threading.Event()
     owner = weakref.ref(repo)
 

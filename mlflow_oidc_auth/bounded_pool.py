@@ -20,6 +20,7 @@ from typing import Any, Callable, Optional
 
 from mlflow_oidc_auth.auth import AuthUnavailable
 from mlflow_oidc_auth.daemon_pool import DaemonThreadPool
+from mlflow_oidc_auth.inmemory_db import users_db_is_in_memory
 from mlflow_oidc_auth.logger import get_logger
 
 logger = get_logger()
@@ -49,6 +50,25 @@ def _retrieve(future: Future) -> None:
         logger.debug("Abandoned authentication work ended with %s", type(future.exception()).__name__)
 
 
+def shutdown_cancelled(work: Future) -> bool:
+    """Whether a ``CancelledError`` in the awaiting task came from the worker's future being cancelled (a pool shutdown).
+
+    A task that was itself cancelled (a client disconnect) has ``cancelling() > 0`` and must keep its cancellation;
+    one whose worker future was cancelled underneath it was not cancelled by anyone and is answered as unavailable.
+
+    Parameters:
+        work: The worker's future.
+
+    Returns:
+        True when the cancellation is the pool's, not the task's own.
+    """
+    task = asyncio.current_task()
+    cancelling = getattr(task, "cancelling", None)
+    if cancelling is None or cancelling() > 0:
+        return False  # unknown (an old Python) or genuinely cancelled: propagate
+    return work.cancelled()
+
+
 class AuthPoolSaturated(AuthUnavailable):
     """The pool's queue is full; the request is not judged (fail closed, retryable)."""
 
@@ -60,6 +80,9 @@ class BoundedPool:
         workers: Number of threads.
         name: Thread-name prefix.
         max_queued: Returns how many more calls may wait than there are workers; 0 (the default) means unbounded.
+
+    With an in-memory SQLite user database (:func:`~mlflow_oidc_auth.inmemory_db.users_db_is_in_memory`) a worker thread
+    would see an empty database, so :meth:`run` calls the function inline on the calling thread, with no deadline or bound.
     """
 
     def __init__(self, workers: int, name: str, max_queued: Callable[[], int] = lambda: 0) -> None:
@@ -114,6 +137,8 @@ class BoundedPool:
             AuthPoolSaturated: The queue is full, the pool could not take the work, or ``timeout`` passed.
             Exception: Whatever ``fn`` raised.
         """
+        if users_db_is_in_memory():
+            return fn(*args)  # only the connecting thread sees an in-memory database
         limit = int(self._max_queued())
         with self._lock:
             if limit > 0 and self._pending >= self._workers + limit:
@@ -146,6 +171,8 @@ class BoundedPool:
             # Shielded: giving up on the wait must not cancel the worker's future, which still has to finish.
             return await asyncio.wait_for(asyncio.shield(waiting), timeout)
         except asyncio.CancelledError:
+            if shutdown_cancelled(work):
+                raise AuthPoolSaturated("the authentication pool was shut down") from None
             work.cancel()  # the caller is gone (a client disconnect): work that has not started never runs; a running call finishes
             raise
         except asyncio.TimeoutError:

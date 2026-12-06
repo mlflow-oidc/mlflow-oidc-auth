@@ -1921,8 +1921,9 @@ class TestOnlyARealDecisionIsRemembered:
         broken = MagicMock()
         broken.user_identity_repo.get_username_by_identity.side_effect = RuntimeError("bug")
         with patch.object(mw, "store", broken):
-            with pytest.raises(RuntimeError):
+            with pytest.raises(mw._BindingUnreadable) as caught:  # refused by the caller, which logs it once
                 mw._bound_to_identity(provider, {"sub": "s1"}, "a@example.com")
+            assert isinstance(caught.value.__cause__, RuntimeError)
 
     def test_a_has_user_outage_during_provisioning_is_unavailable_not_a_skip(self, middleware):
         from sqlalchemy.exc import OperationalError
@@ -3006,6 +3007,7 @@ class TestTheSecondLifespanRevivesTheRefresher:
         from mlflow_oidc_auth.repository import user_token
 
         alive = []
+        threads = []
         previous = user_token._refresher_autostart
         user_token.stop_legacy_refresher()  # none recorded: as in a process whose store has not started one yet
         user_token._refresher_autostart = True
@@ -3019,9 +3021,13 @@ class TestTheSecondLifespanRevivesTheRefresher:
                 for _ in range(count):
                     async with app_module.lifespan(MagicMock()):
                         thread = user_token._refresher["thread"]
+                        threads.append(thread)
                         alive.append(thread is not None and thread.is_alive())
         finally:
             user_token.stop_legacy_refresher(join=True)
+            for thread in threads:  # none may outlive the test: a leftover hashes while the next test counts hashes
+                if thread is not None and thread.is_alive():
+                    thread.join(timeout=10)
             user_token._refresher_autostart = previous
         return alive
 
@@ -3242,3 +3248,240 @@ class TestFetchFaultsAreLoggedFromOnePlace:
                     auth_module._validate_token("tok")
         errors = [r for r in caplog.records if r.levelno >= logging.ERROR and "provider p1" in r.getMessage()]
         assert len(errors) == 1
+
+
+class TestAnInMemoryDatabaseIsOnlyVisibleToTheCallingThread:
+    @pytest.fixture
+    def memory_store(self):
+        from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
+
+        import mlflow_oidc_auth.db.models as _models  # registers every table
+
+        assert _models
+        from mlflow_oidc_auth.db.models._base import Base
+
+        real = SqlAlchemyStore()
+        # The migrations run on another connection and would leave this thread's in-memory database empty: create the tables here.
+        with patch("mlflow_oidc_auth.db.utils.migrate_if_needed", lambda engine, rev: Base.metadata.create_all(engine)):
+            real.init_db("sqlite://")
+        real.create_user("memuser@example.com", "Mem")
+        with patch.object(mw.config, "OIDC_USERS_DB_URI", "sqlite://"), patch.object(mw, "store", real):
+            yield real
+
+    @pytest.mark.parametrize("uri", ["sqlite://", "sqlite:///", "sqlite:///:memory:", "sqlite:///file::memory:?cache=shared", "sqlite:///file:x?mode=memory"])
+    def test_every_in_memory_form_is_detected_and_files_are_not(self, uri):
+        from mlflow_oidc_auth.inmemory_db import users_db_is_in_memory
+
+        with patch.object(mw.config, "OIDC_USERS_DB_URI", uri):
+            assert users_db_is_in_memory() is True
+        for other in ("sqlite:///auth.db", "postgresql://u@h/db", "sqlite:////tmp/auth.db"):
+            with patch.object(mw.config, "OIDC_USERS_DB_URI", other):
+                assert users_db_is_in_memory() is False
+
+    @pytest.mark.asyncio
+    async def test_a_user_created_on_the_main_thread_authenticates_by_basic_bearer_and_session(self, memory_store, middleware):
+        import threading as _threading
+        from datetime import datetime, timedelta, timezone
+
+        # The premise: a worker thread really does see an empty database.
+        seen = []
+        _threading.Thread(target=lambda: seen.append(_row_visible(memory_store))).start()
+        await asyncio.sleep(0.2)
+        assert seen == [False]
+
+        _, secret = memory_store.create_user_token("memuser@example.com", "t", datetime.now(timezone.utc) + timedelta(days=1), created_by="memuser@example.com")
+        header = "Basic " + base64.b64encode(f"memuser@example.com:{secret}".encode()).decode()
+        assert await middleware._authenticate_basic_auth(header) == (True, "memuser@example.com", "")
+
+        is_admin, is_active, reason, _ = await mw._AUTH_DB_POOL.run(middleware._get_user_auth_facts, "memuser@example.com")  # the bearer path's lookup
+        assert is_active is True and reason in ("", None)
+
+        session = {"session_id": memory_store.create_auth_session("memuser@example.com", expires_at=datetime.now(timezone.utc) + timedelta(hours=1))}
+        request = MagicMock()
+        request.session = session
+        request.state = MagicMock()
+        assert await middleware._authenticate_session(request) == (True, "memuser@example.com", "")
+
+    def test_no_legacy_scan_thread_is_started_against_it(self, memory_store):
+        from mlflow_oidc_auth.repository import user_token
+
+        user_token.stop_legacy_refresher()
+        previous = user_token._refresher_autostart
+        user_token._refresher_autostart = True
+        try:
+            memory_store.user_token_repo.warm_legacy_flag()
+            assert user_token._refresher["thread"] is None
+            assert user_token.legacy_padding_seconds() > 0  # unknown: padded conservatively
+        finally:
+            user_token._refresher_autostart = previous
+
+
+def _row_visible(store) -> bool:
+    try:
+        return store.get_user_profile("memuser@example.com") is not None
+    except Exception:
+        return False
+
+
+class TestShutdownIsAnUnavailableNotACancellation:
+    @pytest.mark.asyncio
+    async def test_a_pool_shutdown_under_a_waiting_call_is_a_503_not_a_cancel(self):
+        from mlflow_oidc_auth.bounded_pool import AuthPoolSaturated, BoundedPool
+
+        pool = BoundedPool(workers=1, name="t")
+        gate = threading.Event()
+        blocker = asyncio.ensure_future(pool.run(gate.wait, 5))
+        await asyncio.sleep(0.05)
+        queued = asyncio.ensure_future(pool.run(lambda: 1, timeout=5))  # waits behind the blocker
+        await asyncio.sleep(0.05)
+        pool.shutdown()  # cancels queued work, not the awaiting tasks
+        try:
+            with pytest.raises(AuthPoolSaturated):
+                await queued
+        finally:
+            gate.set()
+            await asyncio.gather(blocker, return_exceptions=True)
+
+    @pytest.mark.asyncio
+    async def test_a_genuine_task_cancellation_still_propagates(self):
+        from mlflow_oidc_auth.bounded_pool import BoundedPool
+
+        pool = BoundedPool(workers=1, name="t")
+        gate = threading.Event()
+        task = asyncio.ensure_future(pool.run(gate.wait, 5))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            gate.set()
+
+    @pytest.mark.asyncio
+    async def test_the_basic_auth_verifier_follows_the_same_rule(self):
+        gate = threading.Event()
+        blocker = asyncio.ensure_future(basic_auth_pool._run_on_verifier(gate.wait, 5))
+        await asyncio.sleep(0.05)
+        queued = asyncio.ensure_future(basic_auth_pool._run_on_verifier(lambda: 1))
+        await asyncio.sleep(0.05)
+        basic_auth_pool.shutdown()
+        try:
+            with pytest.raises(auth_module.AuthUnavailable):
+                await queued
+            task = asyncio.ensure_future(basic_auth_pool._run_on_verifier(gate.wait, 5))
+            await asyncio.sleep(0.05)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            gate.set()
+            await asyncio.gather(blocker, return_exceptions=True)
+
+    @pytest.mark.asyncio
+    async def test_the_bearer_executor_follows_the_same_rule(self):
+        from mlflow_oidc_auth.bounded_pool import shutdown_cancelled
+        from concurrent.futures import Future
+
+        done = Future()
+        done.cancel()
+        waiter = asyncio.ensure_future(asyncio.wrap_future(done))
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+
+        # What _validate_token_attempts asks: the future is cancelled and the awaiting task was not.
+        async def ask():
+            return shutdown_cancelled(done)
+
+        assert await ask() is True
+        pending = Future()
+        assert await ask.__call__() is True and shutdown_cancelled(pending) is False
+
+
+class TestABindingThatCannotBeReadIsLoggedOnce:
+    @pytest.mark.asyncio
+    async def test_one_warning_and_the_old_client_message(self, middleware, caplog):
+        from sqlalchemy import exc as sa_exc
+
+        provider = MagicMock(id="p1")
+        repo = MagicMock()
+        repo.get_username_by_identity.side_effect = sa_exc.ProgrammingError("SELECT", {"secret": "param"}, Exception("no such column"))
+        with patch.object(mw, "store", MagicMock(user_identity_repo=repo)), caplog.at_level(logging.DEBUG, logger=mw.logger.name):
+            with pytest.raises(mw._BindingUnreadable):
+                mw._bound_to_identity(provider, {"sub": "s"}, "u@x")
+        assert not [r for r in caplog.records if "Refusing" in r.getMessage()]  # the helper logs nothing itself
+
+        async def validate(token, validator=None):
+            return {"email": "u@x", "sub": "s"}
+
+        caplog.clear()
+        with (
+            patch.object(mw, "validate_token_async", validate),
+            patch.object(AuthMiddleware, "_provider_for", return_value=provider),
+            patch.object(mw, "_bearer_identity", return_value=("u@x", True)),
+            patch.object(AuthMiddleware, "_provision_and_bind", side_effect=mw._BindingUnreadable("provider 'p1'")),
+            patch.object(mw.config, "OIDC_PROVISION_ON_BEARER_AUTH", True),
+            caplog.at_level(logging.WARNING, logger=mw.logger.name),
+        ):
+            result = await middleware._authenticate_bearer_token("Bearer tok")
+        assert result == (False, None, "This account cannot be used here")
+        assert len([r for r in caplog.records if "identity binding could not be read" in r.getMessage()]) == 1
+        assert "param" not in caplog.text
+
+
+class TestARefusalIsRememberedForTheSameCreatingOnly:
+    @pytest.mark.asyncio
+    async def test_after_an_admin_binds_the_account_the_old_refusal_does_not_stand(self, middleware):
+        provider = MagicMock(id="p1")
+        key = ("p1", "u@x", "s")
+        mw._NOT_PROVISIONABLE[key] = mw._Refused(creating=True)  # refused while this identity would have created the account
+        calls = []
+
+        def provision_and_bind(*args):
+            calls.append(args[4:6])
+            return True
+
+        async def validate(token, validator=None):
+            return {"email": "u@x", "sub": "s"}
+
+        needs = mw._NeedsProvisioning(account=None, exists=False)
+
+        def lock_free(self, provider_, payload, username, token, creating, provision, *rest):
+            if not provision:
+                raise needs
+            return provision_and_bind(provider_, payload, username, token, creating, provision)
+
+        with (
+            patch.object(mw, "validate_token_async", validate),
+            patch.object(AuthMiddleware, "_provider_for", return_value=provider),
+            patch.object(mw, "_bearer_identity", return_value=("u@x", False)),  # the administrator bound it: nothing is created now
+            patch.object(AuthMiddleware, "_provision_and_bind", lock_free),
+            patch.object(mw, "_detect_groups", return_value=mw._UNSET),
+            patch.object(mw.config, "OIDC_PROVISION_ON_BEARER_AUTH", True),
+        ):
+            result = await middleware._authenticate_bearer_token("Bearer tok")
+        assert result[0] is True and calls  # not answered from the stale refusal
+
+    def test_a_refusal_for_the_same_creating_is_reused(self):
+        assert mw._Refused(creating=True).creating is True and mw._Refused(creating=False) != mw._Refused(creating=True)
+
+
+class TestRouterSessionReadsLeaveTheLoop:
+    @pytest.mark.asyncio
+    async def test_resolve_session_row_runs_on_a_pool_thread_and_every_handler_uses_it(self):
+        import inspect
+        import threading as _threading
+
+        from mlflow_oidc_auth.routers import auth as auth_router
+        from mlflow_oidc_auth.routers import saml as saml_router
+
+        seen = []
+
+        def resolve(sid):
+            seen.append(_threading.current_thread())
+            return "row"
+
+        with patch.object(auth_router, "store", MagicMock(resolve_auth_session=resolve)):
+            assert await auth_router.resolve_session_row("sid") == "row"
+        assert seen and seen[0] is not _threading.main_thread()
+        for fn in (auth_router._read_row_tokens, auth_router._logout_context, saml_router.saml_logout_context, auth_router.auth_status):
+            assert "resolve_auth_session" not in inspect.getsource(fn) and "resolve_session_row" in inspect.getsource(fn)

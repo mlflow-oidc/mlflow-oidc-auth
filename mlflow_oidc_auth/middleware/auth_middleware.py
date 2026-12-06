@@ -18,7 +18,7 @@ import threading
 import time
 from collections import OrderedDict
 from contextvars import ContextVar
-from typing import Optional, Tuple, Union
+from typing import NamedTuple, Optional, Tuple, Union
 
 from cachetools import TTLCache
 from fastapi import Request, Response
@@ -177,6 +177,19 @@ _PROVISION_POOL = BoundedPool(workers=2, name="mlflow-oidc-auth-provision", max_
 # ``NOT_PROVISIONABLE_SECONDS``: repeats are refused without a pool hop or a plugin call. Fail closed: it only delays a newly
 # authorised user by up to that long. Touched on the event loop only.
 NOT_PROVISIONABLE_SECONDS = 30.0
+
+
+class _Refused(NamedTuple):
+    """A remembered refusal of a first-use provisioning: whether the identity *would create* the account when it was decided.
+
+    Attributes:
+        creating: The ``creating`` of the decision. A refusal made while another identity owned the name (or policy
+            refused to create it) is not the answer once the account is bound, or once the identity no longer creates.
+    """
+
+    creating: bool
+
+
 _NOT_PROVISIONABLE: TTLCache = TTLCache(maxsize=1024, ttl=NOT_PROVISIONABLE_SECONDS)
 
 
@@ -1221,6 +1234,10 @@ def _external_binding_denial(username: str, provider, subject: str, is_admin: bo
     return ""
 
 
+class _BindingUnreadable(Exception):
+    """The identity binding could not be read for a reason that is not an outage; the caller logs it once and refuses the token."""
+
+
 def _bound_to_identity(provider, payload, username: str) -> bool:
     """Whether the token's identity is now bound to ``username``.
 
@@ -1244,8 +1261,7 @@ def _bound_to_identity(provider, payload, username: str) -> bool:
         # propagates and is refused by the caller's generic handler (nothing is granted, nothing remembered).
         if _is_store_unavailable(e):
             raise AuthUnavailable("the identity binding could not be read") from e
-        logger.warning("Refusing a bearer token from provider '%s': the identity binding could not be read (%s)", provider.id, _describe_error(e))
-        raise
+        raise _BindingUnreadable(f"provider '{provider.id}'") from e  # logged once, by the caller that refuses the token
 
 
 def _resolve_bearer_identity(provider, subject: str, payload, username: str, slow: bool = True) -> Tuple[Optional[str], bool]:
@@ -1964,10 +1980,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     subject = payload.get("sub")
                     refused = (provider.id if provider is not None else "", username, subject.strip() if isinstance(subject, str) else "")
                     remembered = _NOT_PROVISIONABLE.get(refused, _UNSET)  # one lookup: the entry can expire between two
-                    # A remembered refusal (False) holds for either; a remembered decline (True) was a decision made
-                    # while nothing was being created, and does not stand once the identity would create the account.
-                    if remembered is not _UNSET and not (remembered is True and creating):
-                        bound = remembered  # decided a moment ago: no hop, no plugin call, the same answer
+                    # A remembered decision stands only for the same ``creating`` it was made under: a decline (True) was
+                    # made while nothing was being created, and a refusal (``_Refused``) records its own. After an
+                    # administrator binds the account, the identity creates nothing and the old refusal must not stand.
+                    if remembered is True:
+                        reusable = not creating
+                    else:
+                        reusable = remembered is not _UNSET and remembered.creating == creating
+                    if reusable:
+                        bound = remembered is True  # decided a moment ago: no hop, no plugin call, the same answer
                     else:
                         try:
                             # The plugin first: on its own daemon thread, outside any stripe, never on a pool worker.
@@ -1976,7 +1997,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                                 self._provision_and_bind, provider, payload, username, token, creating, True, groups, timeout=PROVISION_WAIT_SECONDS
                             )
                             if not bound:
-                                _NOT_PROVISIONABLE[refused] = False  # a ruling: policy refused, or another identity owns the name
+                                _NOT_PROVISIONABLE[refused] = _Refused(creating)  # a ruling: policy refused, or another identity owns the name
                         except _ProvisioningDeclined:
                             bound = True  # as ever when nothing is created: the account is looked up next, and is not there
                             _NOT_PROVISIONABLE[refused] = True  # policy declined to create it: remembered
@@ -2006,6 +2027,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 # A database outage while looking the account up is not an invalid token.
                 _log_refusal("bearer_store", "Bearer lookup refused, the user store is unavailable: %s" % type(e).__name__, error_type=type(e).__name__)
                 return False, None, _UNAVAILABLE_MESSAGE
+            if isinstance(e, _BindingUnreadable):
+                cause = e.__cause__ or e
+                logger.warning("Refusing a bearer token from %s: the identity binding could not be read (%s)", e, _describe_error(cause))
+                return False, None, "This account cannot be used here"
             logger.warning("Bearer auth error: %s", _describe_error(e))
             _log_traceback("Bearer auth error traceback", e)
             return False, None, "Invalid token"

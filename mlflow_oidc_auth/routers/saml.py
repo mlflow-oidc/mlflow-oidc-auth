@@ -378,7 +378,7 @@ async def _complete_saml_login(request: Request, provider: ProviderConfig, form:
     return RedirectResponse(url=redirect, status_code=302)
 
 
-def saml_logout_context(request: Request, session_id: Optional[str]) -> Optional[Tuple[ProviderConfig, Optional[SessionTokens]]]:
+async def saml_logout_context(request: Request, session_id: Optional[str]) -> Optional[Tuple[ProviderConfig, Optional[SessionTokens]]]:
     """The SAML provider and tokens behind ``session_id``, when a SAML login opened it.
 
     Read by ``/logout`` *before* it revokes the session — a revoked row no longer resolves.
@@ -389,7 +389,9 @@ def saml_logout_context(request: Request, session_id: Optional[str]) -> Optional
     try:
         resolved = getattr(getattr(request, "state", None), "resolved_session", None)
         if resolved is None or getattr(resolved, "session_id", session_id) != session_id:
-            resolved = store.resolve_auth_session(session_id)
+            from mlflow_oidc_auth.routers.auth import resolve_session_row
+
+            resolved = await resolve_session_row(session_id)
         if resolved is None:
             return None
         provider = config.AUTH_PROVIDERS.by_id(resolved.provider_id or "")

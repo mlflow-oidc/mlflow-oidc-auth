@@ -124,14 +124,25 @@ class TestAuthenticate:
         _, plaintext = store.create_user_token(ALICE, "last", _in(30), created_by=ALICE)
         set_known_token(store, ALICE, LEGACY_SECRET)
 
+        import threading
+
         real = user_token_module.check_password_hash
-        with patch.object(user_token_module, "check_password_hash", side_effect=real) as spy:
+        mine = threading.get_ident()
+        calls = []
+
+        def counting(*args, **kwargs):
+            # Only this thread's: a background cost measurement (the legacy-secret scan) hashes too, and is not an attempt.
+            if threading.get_ident() == mine:
+                calls.append(1)
+            return real(*args, **kwargs)
+
+        with patch.object(user_token_module, "check_password_hash", side_effect=counting):
             assert store.authenticate_user(ALICE, plaintext) is True
             assert store.authenticate_user(ALICE, f"mlf_{plaintext.split('_')[1]}_wrong") is False
             assert store.authenticate_user(ALICE, "not-any-token") is False
             assert store.authenticate_user(ALICE, LEGACY_SECRET) is True
 
-        assert spy.call_count == 4  # one per attempt, however many tokens the user holds
+        assert len(calls) == 4  # one per attempt, however many tokens the user holds
 
     def test_a_carried_over_secret_authenticates(self, store):
         set_known_token(store, ALICE, LEGACY_SECRET)

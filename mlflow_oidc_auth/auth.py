@@ -1683,6 +1683,12 @@ async def _validate_token_attempts(token: str, validator: Callable[[str], Any]) 
     work.add_done_callback(release)
     try:
         return await asyncio.wrap_future(work)
+    except asyncio.CancelledError:
+        from mlflow_oidc_auth.bounded_pool import shutdown_cancelled
+
+        if shutdown_cancelled(work):
+            raise AuthUnavailable("the bearer validation pool was shut down") from None
+        raise
     except JwksNeedsFetch as e:
         # The leader met another flight (typically a refresh) it must not block on. Wait it out
         # without a thread and look once more against what it left; only if that still needs a

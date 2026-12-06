@@ -230,24 +230,45 @@ async def refresh_session_with_idp(session_id: Optional[str], resolved=None) -> 
         async with local_refresh_turn(session_id, REFRESH_GUARD_TIMEOUT_SECONDS):
             # The request ahead in the queue may have refreshed already. One statement, no
             # thread, and no IdP call when it has.
-            if _session_is_fresh(_read_row_tokens(session_id, vault)):
+            if _session_is_fresh(await _read_row_tokens(session_id, vault)):
                 logger.debug("Session was refreshed by a concurrent request; not exchanging again")
                 return True
             return await _refresh_holding_turn(session_id, vault, resolved)
     except TimeoutError:
         logger.warning("Timed out waiting for a concurrent refresh of a session")
         # The refresh ahead held the turn for longer than we wait. It may still have succeeded.
-        return _session_is_fresh(_read_row_tokens(session_id, vault))
+        return _session_is_fresh(await _read_row_tokens(session_id, vault))
 
 
 # Indirection so tests can observe which requests use a worker thread (only the refresher may).
 _run_blocking = asyncio.to_thread
 
 
-def _read_row_tokens(session_id: str, vault) -> Optional[SessionTokens]:
+async def resolve_session_row(session_id: str):
+    """``store.resolve_auth_session`` off the event loop, on the authentication lookup pool.
+
+    The store attribute is resolved in the worker (a lazy store initialises there, not on the loop). With an
+    in-memory SQLite user database the pool runs the call inline, as only that thread sees the database.
+
+    Parameters:
+        session_id: The opaque server-side session id.
+
+    Returns:
+        The resolved session, or None.
+
+    Raises:
+        AuthUnavailable: The pool is saturated or shut down, or the lookup did not finish in time.
+        Exception: Whatever the store raised.
+    """
+    from mlflow_oidc_auth.middleware.auth_middleware import _AUTH_DB_POOL, PROVISION_WAIT_SECONDS
+
+    return await _AUTH_DB_POOL.run(lambda sid: store.resolve_auth_session(sid), session_id, timeout=PROVISION_WAIT_SECONDS)
+
+
+async def _read_row_tokens(session_id: str, vault) -> Optional[SessionTokens]:
     """The session row's tokens as stored now, or None if it is gone or unreadable."""
     try:
-        latest = store.resolve_auth_session(session_id)
+        latest = await resolve_session_row(session_id)
     except Exception as exc:
         logger.warning("Could not re-read a session during refresh: %s", type(exc).__name__)
         return None
@@ -267,7 +288,7 @@ async def _refresh_holding_turn(session_id: str, vault, resolved) -> bool:
         raise
     except Exception as exc:
         logger.warning("Could not acquire the refresh guard for a session: %s", type(exc).__name__)
-        return _session_is_fresh(_read_row_tokens(session_id, vault))
+        return _session_is_fresh(await _read_row_tokens(session_id, vault))
 
     wrote = False
     try:
@@ -748,7 +769,7 @@ class _RevocationRefused(Exception):
     """The IdP answered the RFC 7009 revocation request with an error status."""
 
 
-def _logout_context(request: Request, session_id: Optional[str]) -> tuple[str, Optional[SessionTokens]]:
+async def _logout_context(request: Request, session_id: Optional[str]) -> tuple[str, Optional[SessionTokens]]:
     """The provider that opened ``session_id`` and the tokens it issued, read before revocation.
 
     The provider is the one the session row records, else the one recorded with its tokens, else
@@ -769,7 +790,7 @@ def _logout_context(request: Request, session_id: Optional[str]) -> tuple[str, O
     try:
         resolved = getattr(getattr(request, "state", None), "resolved_session", None)
         if resolved is None or getattr(resolved, "session_id", session_id) != session_id:
-            resolved = store.resolve_auth_session(session_id)
+            resolved = await resolve_session_row(session_id)
         if resolved is None:
             return DEFAULT_PROVIDER_ID, None
         tokens = get_token_vault().decrypt(getattr(resolved, "encrypted_tokens", None))
@@ -962,11 +983,11 @@ async def logout(request: Request):
         session_id = session.get("session_id")
         # Read before revocation: a revoked row no longer resolves. The provider that opened the
         # session decides where RP-initiated logout and token revocation go.
-        provider_id, session_tokens = _logout_context(request, session_id)
+        provider_id, session_tokens = await _logout_context(request, session_id)
         # Likewise the SAML NameID and SessionIndex for single logout (#329).
         from mlflow_oidc_auth.routers.saml import saml_logout_context, saml_logout_redirect
 
-        saml_context = saml_logout_context(request, session_id)
+        saml_context = await saml_logout_context(request, session_id)
 
         if session_id:
             # Revoke the row, not just the cookie: clearing the cookie alone left the session
@@ -1209,7 +1230,7 @@ async def auth_status(request: Request):
         session = request.session
         # Resolve the opaque session id rather than reading a username from the cookie (#310).
         # A query here is fine: this is a status endpoint, not the per-request auth path.
-        resolved = store.resolve_auth_session(session.get("session_id", ""))
+        resolved = await resolve_session_row(session.get("session_id", ""))
         # ``resolve`` reports the active flag rather than filtering on it, so the middleware can
         # audit "deactivated" separately. Here a deactivated account is simply not authenticated
         # — reporting otherwise would render a logged-in UI that 401s on its first API call.

@@ -31,7 +31,8 @@ from typing import Any, Callable, Tuple
 
 from mlflow_oidc_auth.auth import AuthUnavailable
 from mlflow_oidc_auth.config import config
-from mlflow_oidc_auth.bounded_pool import BoundedPool, _consume, _retrieve
+from mlflow_oidc_auth.bounded_pool import BoundedPool, _consume, _retrieve, shutdown_cancelled
+from mlflow_oidc_auth.inmemory_db import users_db_is_in_memory
 from mlflow_oidc_auth.daemon_pool import DaemonThreadPool
 from mlflow_oidc_auth.repository.user_token import TokenCheck, cheap_verification_seconds, legacy_padding_seconds
 
@@ -90,6 +91,8 @@ async def _run_on_verifier(fn: Callable[..., Any], *args: Any, enforce_bound: bo
         BasicAuthSaturated: The queue is full (``enforce_bound``), or the work was not done in time.
     """
     global _pending
+    if users_db_is_in_memory():
+        return fn(*args)  # only the connecting thread sees an in-memory database
     with _pending_lock:
         limit = int(config.BASIC_AUTH_MAX_QUEUED)
         if enforce_bound and limit > 0 and _pending >= 1 + limit:
@@ -117,6 +120,8 @@ async def _run_on_verifier(fn: Callable[..., Any], *args: Any, enforce_bound: bo
         # Shielded: giving up must not cancel the worker's future, which still has to finish and release its slot.
         return await asyncio.wait_for(asyncio.shield(waiting), BASIC_AUTH_WAIT_SECONDS)
     except asyncio.CancelledError:
+        if shutdown_cancelled(work):
+            raise BasicAuthSaturated("the basic-auth pool was shut down") from None
         work.cancel()  # the client went away: a verification that has not started never runs
         raise
     except asyncio.TimeoutError:
