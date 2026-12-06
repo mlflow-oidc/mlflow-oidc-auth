@@ -1014,4 +1014,6 @@ Common HTTP status codes:
 | 403 | Forbidden (authenticated but insufficient permissions) |
 | 404 | Resource not found |
 | 409 | Conflict (resource already exists) |
-| 503 | Service unavailable (health check failure) |
+| 503 | Service unavailable (health check failure), or the request could not be judged (see below) |
+
+**503 on an authenticated request.** `503` with `error_code: TEMPORARILY_UNAVAILABLE` and `Retry-After` means the credential was not judged (identity provider keys or the user store unavailable, or a token the held signing keys reject inside the 5-second key refresh window). For the key-refresh window only, clients should cap their retries: a token that keeps getting this `503` for longer than one window is answered `401`. For an identity provider key-fetch outage or an unavailable user store, clients should keep retrying with back-off and must not discard the token

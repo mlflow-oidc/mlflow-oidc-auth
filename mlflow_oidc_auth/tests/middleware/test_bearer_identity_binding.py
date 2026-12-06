@@ -734,3 +734,521 @@ def test_reserved_provider_ids_are_refused(provider_id):
 
     assert result.providers == []
     assert any("is reserved" in error for error in result.errors)
+
+
+class TestConcurrentFirstRequestsProvisionOnce:
+    """Provisioning and the identity link are one unit, serialized per username (#244)."""
+
+    CLAIMS = {"sub": "partner-new-sub", "email": "first@partner.example", "groups": ["mlflow-users"]}
+
+    def _parallel(self, claims_list):
+        async def run():
+            middleware = AuthMiddleware(app=MagicMock())
+            with (
+                patch.object(auth_middleware, "validate_token", side_effect=claims_list),
+                patch.object(AuthMiddleware, "_provider_for", return_value=PARTNER),
+            ):
+                return await asyncio.gather(*[middleware._authenticate_bearer_token("Bearer token") for _ in claims_list])
+
+        return asyncio.run(run())
+
+    def test_five_parallel_first_requests_all_succeed_with_one_user_and_one_link(self, store, providers, monkeypatch):
+        from mlflow_oidc_auth.db.models import SqlUser
+        from mlflow_oidc_auth.db.models.identity import SqlUserIdentity
+
+        _enable_provisioning(monkeypatch)
+        results = self._parallel([dict(self.CLAIMS) for _ in range(5)])
+        assert [(ok, name) for ok, name, _ in results] == [(True, "first@partner.example")] * 5
+        with store.engine.begin() as conn:
+            users = conn.execute(SqlUser.__table__.select().where(SqlUser.__table__.c.username == "first@partner.example")).fetchall()
+            links = conn.execute(SqlUserIdentity.__table__.select().where(SqlUserIdentity.__table__.c.subject == "partner-new-sub")).fetchall()
+        assert len(users) == 1 and len(links) == 1
+
+    def test_a_conflicting_identity_on_the_same_name_is_still_refused(self, store, providers, monkeypatch):
+        _enable_provisioning(monkeypatch)
+        first = self._parallel([dict(self.CLAIMS)])
+        assert first[0][0] is True
+        other = dict(self.CLAIMS, sub="partner-someone-else")
+        assert [ok for ok, _, _ in self._parallel([other, other])] == [False, False]
+
+    def test_the_lock_table_is_bounded(self):
+        assert len(auth_middleware._PROVISION_LOCKS) == 64
+
+
+class TestConcurrentFirstServiceAccountRequests:
+    """The k8s path provisions under the same per-username lock: a waiter proceeds only after groups are attached."""
+
+    def test_five_parallel_first_requests_find_the_groups_attached(self, store, providers):
+        import threading
+        import time as _time
+
+        from mlflow_oidc_auth.db.models import SqlUser
+
+        cluster = _provider("cluster", type="k8s", audience="mlflow-api", issuer="https://kubernetes.default.svc", namespace_allowlist=("team-a",))
+        providers(DEFAULT, cluster)
+        username = "trainer.team-a@serviceaccount.cluster.local"
+        groups_when_authorized = []
+        real_update = __import__("mlflow_oidc_auth.user", fromlist=["update_user"]).update_user
+
+        in_update = threading.Event()
+
+        def slow_update(**kwargs):
+            in_update.set()  # the user row exists, the groups are not attached yet
+            _time.sleep(0.2)
+            return real_update(**kwargs)
+
+        real_once = AuthMiddleware._provision_service_account_once
+
+        def once_then_record(self, account, provider):
+            real_once(self, account, provider)
+            groups_when_authorized.append(store.get_groups_for_user(account.username))
+
+        async def run():
+            middleware = AuthMiddleware(app=MagicMock())
+            with (
+                patch.object(auth_middleware, "validate_token", return_value={"sub": "system:serviceaccount:team-a:trainer"}),
+                patch.object(AuthMiddleware, "_provider_for", return_value=cluster),
+                patch("mlflow_oidc_auth.user.update_user", slow_update),
+                patch.object(AuthMiddleware, "_provision_service_account_once", once_then_record),
+            ):
+                first = asyncio.create_task(middleware._authenticate_bearer_token("Bearer token"))
+                await asyncio.get_running_loop().run_in_executor(None, in_update.wait, 10)  # the leader is mid-provisioning
+                others = [middleware._authenticate_bearer_token("Bearer token") for _ in range(4)]
+                return await asyncio.gather(first, *others)
+
+        results = asyncio.run(run())
+        assert [(ok, name) for ok, name, _ in results] == [(True, username)] * 5
+        assert len(groups_when_authorized) == 5 and all(groups_when_authorized), groups_when_authorized
+        with store.engine.begin() as conn:
+            assert len(conn.execute(SqlUser.__table__.select().where(SqlUser.__table__.c.username == username)).fetchall()) == 1
+
+
+class TestSteadyStateBearerRequestsSkipProvisioning:
+    """Existing accounts are checked lock-free on the shared pool: no provisioning pool, no stripe lock."""
+
+    @staticmethod
+    def _forbid_provisioning():
+        class Forbidden:
+            def locked(self):
+                return False
+
+            def __enter__(self):
+                raise AssertionError("a steady-state request took a provisioning stripe lock")
+
+            def __exit__(self, *exc):
+                return False
+
+        async def refuse(*args, **kwargs):
+            raise AssertionError("a steady-state request used the provisioning pool")
+
+        return (
+            patch.object(auth_middleware, "_PROVISION_LOCKS", [Forbidden() for _ in range(64)]),
+            patch.object(auth_middleware._PROVISION_POOL, "run", refuse),
+        )
+
+    def test_fifty_concurrent_requests_for_existing_service_accounts(self, store, providers):
+        cluster = _provider("cluster", type="k8s", audience="mlflow-api", issuer="https://kubernetes.default.svc", namespace_allowlist=("team-a",))
+        providers(DEFAULT, cluster)
+        username = "trainer.team-a@serviceaccount.cluster.local"
+        store.create_user(username=username, display_name="x", is_admin=False, is_service_account=True)
+        locks, pool = self._forbid_provisioning()
+
+        async def run():
+            middleware = AuthMiddleware(app=MagicMock())
+            with (
+                patch.object(auth_middleware, "validate_token", return_value={"sub": "system:serviceaccount:team-a:trainer"}),
+                patch.object(AuthMiddleware, "_provider_for", return_value=cluster),
+                locks,
+                pool,
+            ):
+                return await asyncio.gather(*[middleware._authenticate_bearer_token("Bearer token") for _ in range(50)])
+
+        assert [(ok, name) for ok, name, _ in asyncio.run(run())] == [(True, username)] * 50
+
+    def test_a_row_being_provisioned_waits_but_an_unrelated_user_does_not(self):
+        """A visible row is not proof of finished provisioning, for that username only."""
+        middleware = AuthMiddleware(app=MagicMock())
+        with (
+            patch("mlflow_oidc_auth.middleware.auth_middleware.store", MagicMock(has_user=MagicMock(return_value=True))),
+            patch.object(config, "OIDC_PROVISION_ON_BEARER_AUTH", True),
+            auth_middleware._provisioning("busy@example.com"),
+        ):
+            with pytest.raises(auth_middleware._NeedsProvisioning):
+                middleware._provision_and_bind(MagicMock(), {}, "busy@example.com", "t", False, False)
+            assert middleware._provision_and_bind(MagicMock(), {}, "other@example.com", "t", False, False) is True
+
+
+class TestExternalBindingIsSerialized:
+    def test_two_concurrent_first_tokens_with_different_subjects_bind_exactly_one(self):
+        import threading
+
+        from mlflow_oidc_auth.middleware.auth_middleware import _external_binding_denial
+
+        bound = []
+        lock = threading.Lock()
+        entered = threading.Event()
+
+        class Repo:
+            def list_identities_for_username(self, username):
+                with lock:
+                    return [("p1", s) for s in bound]
+
+            def link(self, provider_id, subject, username, allow_additional_provider=False):
+                entered.set()
+                threading.Event().wait(0.1)  # a slow write: without the stripe lock, both pass the empty check first
+                with lock:
+                    bound.append(subject)
+
+            def unlink(self, provider_id, subject, username):
+                with lock:
+                    bound.remove(subject)
+
+        provider = MagicMock(id="p1")
+        results = {}
+        fake_store = MagicMock(user_identity_repo=Repo())
+        cache = MagicMock()
+        cache.get.return_value = None
+        with (
+            patch.object(auth_middleware, "store", fake_store),
+            patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
+            patch.object(auth_middleware, "emit_audit_event"),
+        ):
+            threads = [threading.Thread(target=lambda s=s: results.__setitem__(s, _external_binding_denial("svc@x", provider, s, False))) for s in ("a", "b")]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(10)
+        assert len(bound) == 1
+        assert sorted(bool(v) for v in results.values()) == [False, True], results
+
+
+class TestPlaceholderIsABindingToItsOwnSubject:
+    def test_the_default_provider_placeholder_is_not_adopted_for_another_subject(self):
+        from mlflow_oidc_auth.middleware.auth_middleware import _external_binding_denial
+
+        username = "svc@x"
+        rows = [("default", username)]  # the identity migration's placeholder, oldest
+
+        class Repo:
+            def list_identities_for_username(self, name):
+                return list(rows)
+
+            def link(self, provider_id, subject, name, allow_additional_provider=False):
+                rows.append((provider_id, subject))
+
+            def unlink(self, provider_id, subject, name):
+                rows.remove((provider_id, subject))
+
+        provider = MagicMock(id="default")
+        cache = MagicMock()
+        cache.get.return_value = None
+        with (
+            patch.object(auth_middleware, "store", MagicMock(user_identity_repo=Repo())),
+            patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
+            patch.object(auth_middleware, "emit_audit_event"),
+        ):
+            assert "migrated identity" in _external_binding_denial(username, provider, "real-subject", False)
+        assert rows == [("default", username)]  # nothing was written
+
+
+class TestDefaultProviderBinding:
+    @staticmethod
+    def _run(rows, provider_id, subject, username="svc@x"):
+        from mlflow_oidc_auth.middleware.auth_middleware import _external_binding_denial
+
+        class Repo:
+            def list_identities_for_username(self, name):
+                return list(rows)
+
+            def link(self, p, s, name, allow_additional_provider=False):
+                if (p, s) not in rows:
+                    rows.append((p, s))
+
+            def unlink(self, p, s, name):
+                rows.remove((p, s))
+
+        cache = MagicMock()
+        cache.get.return_value = None
+        with (
+            patch.object(auth_middleware, "store", MagicMock(user_identity_repo=Repo())),
+            patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
+            patch.object(auth_middleware, "emit_audit_event"),
+        ):
+            return _external_binding_denial(username, MagicMock(id=provider_id), subject, False)
+
+    def test_default_with_a_subject_equal_to_the_username_passes_and_repeats(self):
+        rows = [("default", "svc@x")]  # the placeholder IS this binding
+        assert self._run(rows, "default", "svc@x") == ""
+        assert self._run(rows, "default", "svc@x") == ""
+        assert rows == [("default", "svc@x")]
+
+    def test_default_with_another_subject_is_refused_and_nothing_is_written(self):
+        rows = [("default", "svc@x")]
+        assert "migrated identity" in self._run(rows, "default", "real-sub")
+        assert "migrated identity" in self._run(rows, "default", "someone-else")
+        assert rows == [("default", "svc@x")]
+
+    def test_no_binding_at_all_after_link_is_a_refusal_not_a_stop_iteration(self):
+        from mlflow_oidc_auth.middleware.auth_middleware import _external_binding_denial
+
+        repo = MagicMock()
+        repo.list_identities_for_username.return_value = []
+        cache = MagicMock()
+        cache.get.return_value = None
+        with (
+            patch.object(auth_middleware, "store", MagicMock(user_identity_repo=repo)),
+            patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
+        ):
+            assert "could not be checked" in _external_binding_denial("svc@x", MagicMock(id="p1"), "s", False)
+
+
+class TestAdoptionIsSerialized:
+    def test_two_identities_racing_for_one_unbound_account_bind_exactly_one(self):
+        import threading
+        import time as _time
+
+        rows = []
+        rows_lock = threading.Lock()
+
+        class Repo:
+            def list_identities_for_username(self, name):
+                with rows_lock:
+                    return list(rows)
+
+            def get_username_by_identity(self, provider_id, subject):
+                with rows_lock:
+                    return next((name for (p, sub, name) in rows if (p, sub) == (provider_id, subject)), None)
+
+            def link(self, provider_id, subject, name, allow_additional_provider=False):
+                _time.sleep(0.1)  # a slow write: without the stripe lock both pass the "unbound" check first
+                with rows_lock:
+                    rows.append((provider_id, subject, name))
+
+            def providers_in_email_domain(self, domain, exclude_username=None):
+                return []
+
+        provider_a = MagicMock(id="a", bearer_adopts_unbound_accounts=True)
+        provider_b = MagicMock(id="b", bearer_adopts_unbound_accounts=True)
+        outcomes = {}
+        fake_store = MagicMock(user_identity_repo=Repo(), has_user=MagicMock(return_value=True))
+
+        decision = MagicMock()
+        decision.resolution = auth_middleware_resolution_create()
+        with (
+            patch.object(auth_middleware, "store", fake_store),
+            patch.object(auth_middleware, "_unbound_person", return_value=True),
+            patch.object(auth_middleware, "_is_service_account", return_value=False),
+            patch("mlflow_oidc_auth.identity_resolution.resolve_identity", return_value=decision),
+            patch.object(auth_middleware, "emit_audit_event"),
+            patch("mlflow_oidc_auth.provisioning_policy._squats_a_domain", return_value=None),
+        ):
+            threads = [
+                threading.Thread(
+                    target=lambda p=p, s=s: outcomes.__setitem__(p.id, auth_middleware._resolve_bearer_identity(p, s, {"sub": s}, "someone@example.com"))
+                )
+                for p, s in ((provider_a, "sub-a"), (provider_b, "sub-b"))
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(10)
+        assert len(rows) == 1, rows
+        winners = [pid for pid, (name, creating) in outcomes.items() if name == "someone@example.com"]
+        losers = [pid for pid, (name, creating) in outcomes.items() if name is None]
+        assert len(winners) == 1 and len(losers) == 1, outcomes
+
+
+def auth_middleware_resolution_create():
+    from mlflow_oidc_auth.identity_resolution import Resolution
+
+    return Resolution.CREATE
+
+
+class TestAdoptionAndProvisioningNeverInterleave:
+    def test_an_adopter_waits_for_the_provisioner_and_cannot_take_its_account(self):
+        import threading
+
+        rows = []
+        rows_lock = threading.Lock()
+        groups = {"a": ["a-group"]}
+
+        class Repo:
+            def list_identities_for_username(self, name):
+                with rows_lock:
+                    return list(rows)
+
+            def get_username_by_identity(self, provider_id, subject):
+                with rows_lock:
+                    return next((name for (p, sub, name) in rows if (p, sub) == (provider_id, subject)), None)
+
+            def link(self, provider_id, subject, name, allow_additional_provider=False):
+                with rows_lock:
+                    rows.append((provider_id, subject, name))
+
+            def providers_in_email_domain(self, domain, exclude_username=None):
+                return []
+
+        fake_store = MagicMock(user_identity_repo=Repo(), has_user=MagicMock(return_value=True))
+        username = "someone@example.com"
+        created = threading.Event()
+        proceed = threading.Event()
+        result = {}
+
+        def provisioner():
+            # What _provision_and_bind does: stripe, marker, create the user, (groups), then link.
+            with auth_middleware._PROVISION_LOCKS[hash(username) % len(auth_middleware._PROVISION_LOCKS)]:
+                with auth_middleware._provisioning(username):
+                    created.set()
+                    proceed.wait(10)
+                    fake_store.user_identity_repo.link("a", "sub-a", username)
+
+        provider_b = MagicMock(id="b", bearer_adopts_unbound_accounts=True)
+        decision = MagicMock()
+        decision.resolution = auth_middleware_resolution_create()
+        with (
+            patch.object(auth_middleware, "store", fake_store),
+            patch.object(auth_middleware, "_unbound_person", return_value=True),
+            patch.object(auth_middleware, "_is_service_account", return_value=False),
+            patch("mlflow_oidc_auth.identity_resolution.resolve_identity", return_value=decision),
+            patch.object(auth_middleware, "emit_audit_event"),
+            patch("mlflow_oidc_auth.provisioning_policy._squats_a_domain", return_value=None),
+        ):
+            a = threading.Thread(target=provisioner)
+            a.start()
+            assert created.wait(5)
+            # The lock-free pass does not judge it: it defers to the slow path rather than refuse or bind.
+            with pytest.raises(auth_middleware._NeedsSlowPath):
+                auth_middleware._resolve_bearer_identity(provider_b, "sub-b", {"sub": "sub-b"}, username, slow=False)
+            b = threading.Thread(
+                target=lambda: result.update(b=auth_middleware._resolve_bearer_identity(provider_b, "sub-b", {"sub": "sub-b"}, username, slow=True))
+            )
+            b.start()
+            b.join(0.3)
+            assert b.is_alive(), "the adopter must wait behind the provisioner's stripe"
+            proceed.set()
+            a.join(5)
+            b.join(5)
+        assert rows == [("a", "sub-a", username)], rows
+        assert result["b"] == (None, False)
+        assert groups["a"] == ["a-group"]  # B was refused: it reached nothing of A's
+
+
+class TestTheSameIdentityRacingItself:
+    @staticmethod
+    def _env(username):
+        import threading
+
+        rows = []
+        rows_lock = threading.Lock()
+
+        class Repo:
+            def list_identities_for_username(self, name):
+                with rows_lock:
+                    return [(p, s) for (p, s, n) in rows if n == name]
+
+            def get_username_by_identity(self, provider_id, subject):
+                with rows_lock:
+                    return next((n for (p, s, n) in rows if (p, s) == (provider_id, subject)), None)
+
+            def link(self, provider_id, subject, name, allow_additional_provider=False):
+                import time as _time
+
+                _time.sleep(0.1)
+                with rows_lock:
+                    rows.append((provider_id, subject, name))
+
+            def providers_in_email_domain(self, domain, exclude_username=None):
+                return []
+
+        return rows, MagicMock(user_identity_repo=Repo(), has_user=MagicMock(return_value=True))
+
+    def test_the_same_token_twice_in_parallel_adopts_once_and_both_succeed_with_nothing_cached_as_refused(self):
+        import threading
+
+        from mlflow_oidc_auth.identity_resolution import IdentityDecision, Resolution
+
+        username = "someone@example.com"
+        rows, fake_store = self._env(username)
+        provider = MagicMock(id="a", bearer_adopts_unbound_accounts=True)
+        cache = MagicMock()
+        cache.get.return_value = None
+        results = []
+
+        def decide(prov, subject, payload, repo, user_lookup=None, username=None):
+            # What the resolver sees: a binding, if one exists yet; otherwise it would create.
+            bound = repo.get_username_by_identity(prov.id, subject)
+            return IdentityDecision(Resolution.MATCHED, username=bound) if bound else IdentityDecision(Resolution.CREATE)
+
+        with (
+            patch.object(auth_middleware, "store", fake_store),
+            patch.object(auth_middleware, "_unbound_person", return_value=True),
+            patch.object(auth_middleware, "_is_service_account", return_value=False),
+            patch.object(auth_middleware, "_bearer_identity_is_trivial", return_value=False),
+            patch("mlflow_oidc_auth.identity_resolution.resolve_identity", side_effect=decide),
+            patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
+            patch.object(auth_middleware, "emit_audit_event"),
+            patch("mlflow_oidc_auth.provisioning_policy._squats_a_domain", return_value=None),
+        ):
+            threads = [
+                threading.Thread(target=lambda: results.append(auth_middleware._bearer_identity(provider, {"sub": "s1"}, username, True))) for _ in range(2)
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(10)
+        assert results == [(username, False), (username, False)], results
+        assert len(rows) == 1
+        assert all(call.args[1] == username for call in cache.set.call_args_list), cache.set.call_args_list
+
+    def test_a_non_adopting_provider_never_judges_a_half_created_account(self):
+        import threading
+
+        from mlflow_oidc_auth.identity_resolution import IdentityDecision, Resolution
+        from mlflow_oidc_auth.provisioning_policy import ProvisioningOutcome
+
+        username = "someone@example.com"
+        rows, fake_store = self._env(username)
+        provider = MagicMock(id="a", bearer_adopts_unbound_accounts=False)
+        cache = MagicMock()
+        cache.get.return_value = None
+        created, proceed, result = threading.Event(), threading.Event(), []
+
+        def decide(prov, subject, payload, repo, user_lookup=None, username=None):
+            bound = repo.get_username_by_identity(prov.id, subject)
+            return IdentityDecision(Resolution.MATCHED, username=bound) if bound else IdentityDecision(Resolution.CREATE)
+
+        def policy(prov, decision, **kw):
+            # An existing, unbound account is refused to a CREATE decision: what a half-created row would read as.
+            if decision.resolution is Resolution.MATCHED:
+                return ProvisioningOutcome(allowed=True, username=decision.username)
+            return ProvisioningOutcome(allowed=False, reason="the account exists")
+
+        def provisioner():
+            with auth_middleware._PROVISION_LOCKS[hash(username) % len(auth_middleware._PROVISION_LOCKS)]:
+                with auth_middleware._provisioning(username):
+                    created.set()
+                    proceed.wait(10)
+                    fake_store.user_identity_repo.link("a", "s1", username)
+
+        with (
+            patch.object(auth_middleware, "store", fake_store),
+            patch.object(auth_middleware, "_bearer_identity_is_trivial", return_value=False),
+            patch("mlflow_oidc_auth.identity_resolution.resolve_identity", side_effect=decide),
+            patch("mlflow_oidc_auth.provisioning_policy.apply_provisioning_policy", side_effect=policy),
+            patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
+            patch.object(auth_middleware, "emit_audit_event"),
+        ):
+            a = threading.Thread(target=provisioner)
+            a.start()
+            assert created.wait(5)
+            with pytest.raises(auth_middleware._NeedsSlowPath):
+                auth_middleware._bearer_identity(provider, {"sub": "s1"}, username, False)
+            b = threading.Thread(target=lambda: result.append(auth_middleware._bearer_identity(provider, {"sub": "s1"}, username, True)))
+            b.start()
+            b.join(0.3)
+            assert b.is_alive()
+            proceed.set()
+            a.join(5)
+            b.join(5)
+        assert result == [(username, False)], result
+        assert all(call.args[1] == username for call in cache.set.call_args_list), cache.set.call_args_list

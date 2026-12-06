@@ -165,6 +165,7 @@ filterwarnings = [
 ]
 markers = [
   "integration: end-to-end tests that require a running server",
+  "legacy_refresher: tests of the legacy-token background scan, which run it for real (it is off in every other test)",
   "e2e: identity end-to-end tests against a real Keycloak and a real app server (tox -e e2e)",
 ]
 norecursedirs = [

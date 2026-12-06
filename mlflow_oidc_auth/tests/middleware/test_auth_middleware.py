@@ -202,7 +202,7 @@ class TestAuthMiddleware:
             assert success is True
             assert username == "admin@example.com"
             assert error == ""
-            mock_store.authenticate_user.assert_called_once_with("admin@example.com", "admin_pass")
+            mock_store.check_user_token.assert_called_once_with("admin@example.com", "admin_pass")
 
     @pytest.mark.asyncio
     async def test_authenticate_basic_auth_failure(self, auth_middleware, mock_store):
@@ -215,7 +215,7 @@ class TestAuthMiddleware:
             assert success is False
             assert username is None
             assert error == "Invalid basic auth credentials"
-            mock_store.authenticate_user.assert_called_once_with("invalid", "invalid")
+            mock_store.check_user_token.assert_called_once_with("invalid", "invalid")
 
     @pytest.mark.asyncio
     async def test_authenticate_basic_auth_offloads_store_lookup(self, auth_middleware, mock_store):
@@ -226,7 +226,7 @@ class TestAuthMiddleware:
             verifying_threads.append(threading.current_thread())
             return True
 
-        mock_store.authenticate_user.side_effect = record_thread
+        mock_store.check_user_token.side_effect = record_thread
         with patch("mlflow_oidc_auth.middleware.auth_middleware.store", mock_store):
             auth_header = "Basic YWRtaW5AZXhhbXBsZS5jb206YWRtaW5fcGFzcw=="
 
@@ -235,12 +235,12 @@ class TestAuthMiddleware:
         assert success is True
         assert username == "admin@example.com"
         assert error == ""
-        mock_store.authenticate_user.assert_called_once_with("admin@example.com", "admin_pass")
+        mock_store.check_user_token.assert_called_once_with("admin@example.com", "admin_pass")
         assert len(verifying_threads) == 1
         assert verifying_threads[0] is not threading.current_thread()
         assert verifying_threads[0].name.startswith("mlflow-oidc-basic-auth")
         # max_workers=1 is the security bound: one credential verification per process at a time.
-        assert middleware_module._BASIC_AUTH_EXECUTOR._max_workers == 1
+        assert middleware_module.basic_auth_pool._BASIC_AUTH_EXECUTOR._max_workers == 1
 
     @pytest.mark.asyncio
     async def test_authenticate_basic_auth_malformed_header(self, auth_middleware, mock_store):
@@ -273,7 +273,7 @@ class TestAuthMiddleware:
     @pytest.mark.asyncio
     async def test_authenticate_basic_auth_store_exception(self, auth_middleware, mock_store):
         """Test basic authentication when store raises exception."""
-        mock_store.authenticate_user.side_effect = Exception("Database error")
+        mock_store.check_user_token.side_effect = Exception("Database error")
 
         with patch("mlflow_oidc_auth.middleware.auth_middleware.store", mock_store):
             auth_header = "Basic YWRtaW5AZXhhbXBsZS5jb206YWRtaW5fcGFzcw=="
@@ -625,39 +625,6 @@ class TestAuthMiddleware:
         assert success is False
         assert username is None
         assert error == "No session authentication"
-
-    def test_get_user_admin_status_admin_user(self, auth_middleware, mock_store):
-        """Test admin status check for admin user."""
-        with patch("mlflow_oidc_auth.middleware.auth_middleware.store", mock_store):
-            is_admin = auth_middleware._get_user_admin_status("admin@example.com")
-
-            assert is_admin is True
-            mock_store.get_user.assert_called_once_with("admin@example.com")
-
-    def test_get_user_admin_status_regular_user(self, auth_middleware, mock_store):
-        """Test admin status check for regular user."""
-        with patch("mlflow_oidc_auth.middleware.auth_middleware.store", mock_store):
-            is_admin = auth_middleware._get_user_admin_status("user@example.com")
-
-            assert is_admin is False
-            mock_store.get_user.assert_called_once_with("user@example.com")
-
-    def test_get_user_admin_status_nonexistent_user(self, auth_middleware, mock_store):
-        """Test admin status check for nonexistent user."""
-        with patch("mlflow_oidc_auth.middleware.auth_middleware.store", mock_store):
-            is_admin = auth_middleware._get_user_admin_status("nonexistent@example.com")
-
-            assert is_admin is False
-            mock_store.get_user.assert_called_once_with("nonexistent@example.com")
-
-    def test_get_user_admin_status_store_exception(self, auth_middleware, mock_store):
-        """Test admin status check when store raises exception."""
-        mock_store.get_user.side_effect = Exception("Database error")
-
-        with patch("mlflow_oidc_auth.middleware.auth_middleware.store", mock_store):
-            is_admin = auth_middleware._get_user_admin_status("user@example.com")
-
-            assert is_admin is False
 
     @pytest.mark.asyncio
     async def test_handle_auth_redirect_automatic_login(self, auth_middleware, create_mock_request, mock_config):

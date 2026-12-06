@@ -33,6 +33,14 @@ class _LazyStore:
         instance.init_db(config.OIDC_USERS_DB_URI)
         object.__setattr__(self, "_instance", instance)
 
+    def is_initialised(self) -> bool:
+        """Whether the real store exists already; never creates it.
+
+        Returns:
+            True once the first attribute access has initialised the store.
+        """
+        return object.__getattribute__(self, "_instance") is not None
+
     def _get_instance(self):
         instance = object.__getattribute__(self, "_instance")
         if instance is None:

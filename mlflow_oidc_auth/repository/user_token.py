@@ -17,13 +17,19 @@ prefixed token, and prefix-less rows are never created again.
 The plaintext is returned exactly once, from :meth:`create` and :meth:`replace`, and never again.
 """
 
+import os
 import secrets
-from dataclasses import dataclass
+import threading
+import weakref
+import time
+from enum import Enum
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple, Union
 
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import INTERNAL_ERROR, INVALID_PARAMETER_VALUE, INVALID_STATE, RESOURCE_ALREADY_EXISTS, RESOURCE_DOES_NOT_EXIST
+from sqlalchemy import and_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -77,6 +83,9 @@ MAX_TOKEN_LIFETIME = timedelta(days=366)
 #: turn every basic-authenticated read into a write; to the minute is all an operator needs to
 #: tell a live token from a forgotten one.
 LAST_USED_RESOLUTION_SECONDS = 60
+# A verification that ends this long after its lookup (a queue wait, a slow hash) re-reads the row even when its
+# ``last_used_at`` is fresh (a read, never a write): an exception to the statement budget approved by the maintainer on 2026-12-06 in the review of #529.
+STALE_LOOKUP_SECONDS = 1.0
 
 MAX_NAME_LENGTH = 255
 
@@ -113,6 +122,374 @@ def parse_prefix(plaintext: str) -> Optional[str]:
     if len(parts) != 3 or parts[0] != TOKEN_SCHEME or len(parts[1]) != PREFIX_LENGTH or not parts[2]:
         return None
     return parts[1]
+
+
+# Hashes to verify against when a failure has not already paid for them, so that every failed
+# credential costs the same whichever branch it took. Two schemes can be in the table: the cheap
+# pbkdf2 that new tokens use, and werkzeug's default (scrypt) that carried-over legacy secrets keep,
+# which is orders of magnitude slower. While any legacy secret remains, a failure costs one of each:
+# a real row of one kind is verified for real and the other kind is spent on a dummy; no row at all
+# spends both. Without this an unknown account returned measurably sooner than a wrong secret, and a
+# wrong secret on a cheap row sooner than on a legacy one, which tells a caller which it guessed.
+#
+# The legacy cost is not spent on a dummy: that would put CPU in the hands of anyone who can send a
+# junk request, and a cap on it could be kept busy to switch the equalisation off. Instead, while a
+# legacy secret exists, the async layer *waits* (``asyncio.sleep``, no thread, no CPU) until a failed
+# response has taken as long as the slowest legacy verification present (``legacy_padding_seconds``).
+#  * A legacy row is what the token migration left behind: a carried-over secret, which has no
+#    ``token_prefix`` (every token issued since carries one). It is detected by that, never by what
+#    its hash looks like, so a carried-over secret hashed with any method or iteration count counts.
+#  * ``refresh_legacy_state`` finds those rows and measures the slowest hash actually present, once per
+#    distinct method string. It runs at start-up and then hourly on a background thread, never on a
+#    request: the failure path issues no statement for it, and only reads the cached answer.
+#
+# Remaining limit: the cheap dummy covers the pbkdf2 of current tokens; the padding covers the
+# slowest legacy row. A row between the two still costs what it costs, up to the padding.
+_DUMMY_CHEAP_HASH = generate_password_hash("not-a-token", method=TOKEN_HASH_METHOD)
+_CHEAP, _LEGACY = "cheap", "legacy"
+LEGACY_FLAG_TTL_SECONDS = 3600.0
+LEGACY_RETRY_SECONDS = 30.0
+_legacy_state: dict = {"exists": None, "checked": 0.0, "cost": 0.0}
+_legacy_lock = threading.Lock()
+
+
+def _hash_kind(token_hash: str) -> str:
+    """Which cost class a stored hash belongs to for the cheap dummy: the cheap pbkdf2 of new tokens, or anything else.
+
+    Parameters:
+        token_hash: The stored hash.
+
+    Returns:
+        ``_CHEAP`` for a ``pbkdf2:`` hash, otherwise ``_LEGACY``.
+    """
+    return _CHEAP if isinstance(token_hash, str) and token_hash.startswith("pbkdf2:") else _LEGACY
+
+
+def _measure_hash_cost(token_hash: str) -> float:
+    """Seconds verifying a wrong secret against ``token_hash`` takes here: the faster of two runs, so a busy moment does not inflate it.
+
+    Parameters:
+        token_hash: The hash to verify a wrong secret against.
+
+    Returns:
+        The measured seconds.
+    """
+    best = float("inf")
+    for _ in range(2):
+        started = time.perf_counter()
+        check_password_hash(token_hash, "not-a-token")
+        best = min(best, time.perf_counter() - started)
+    return best
+
+
+_default_cost: dict = {"seconds": None}
+_UNMEASURED_PADDING_SECONDS = 0.1  # a conservative stand-in until the default method's cost has been measured
+
+
+def default_method_cost() -> float:
+    """Seconds one verification with werkzeug's default hash method takes here; measured once, then cached.
+
+    Called at start-up and from the background scan, never from a request. It is the conservative
+    stand-in used when nothing better is known (the first scan has not succeeded, or a method cannot
+    be measured).
+
+    Returns:
+        The seconds one verification takes.
+    """
+    if _default_cost["seconds"] is None:
+        _default_cost["seconds"] = _measure_hash_cost(generate_password_hash("not-a-token"))
+    return float(_default_cost["seconds"])
+
+
+def _read_legacy_hashes(session: Session) -> List[str]:
+    """The stored hashes of carried-over (prefix-less) secrets. The only read of the legacy rows.
+
+    Parameters:
+        session: An open database session.
+
+    Returns:
+        The hashes, possibly empty.
+    """
+    return [h for (h,) in session.query(SqlUserToken.token_hash).filter(SqlUserToken.token_prefix.is_(None)).all()]
+
+
+def _measure_legacy_hashes(hashes: List[str]) -> Tuple[bool, float]:
+    """Whether any carried-over secret exists, and the cost of the slowest hash among them.
+
+    Pure computation on already-read hashes: no session is held while this hashes.
+
+    Parameters:
+        hashes: The stored hashes of the carried-over secrets.
+
+    Returns:
+        ``(exists, cost)``; ``cost`` is the slowest verification among the distinct hash methods present.
+    """
+    if not hashes:
+        return False, 0.0
+    one_per_method: dict = {}
+    for token_hash in hashes:
+        one_per_method.setdefault(str(token_hash).split("$", 1)[0], token_hash)
+    costs = []
+    for method, token_hash in one_per_method.items():
+        try:
+            costs.append(_measure_hash_cost(token_hash))
+        except Exception as e:
+            # A method this werkzeug cannot verify: assume the cost of werkzeug's default rather than
+            # none, so the padding stays on (that row can never verify here either, so this only
+            # sets how long a failure takes).
+            if method not in _unmeasurable_warned:
+                _unmeasurable_warned.add(method)
+                logger.warning("Cannot measure the cost of legacy token hash method %r (%s); padding with the default method's cost", method, type(e).__name__)
+            costs.append(default_method_cost())
+    return True, max(costs)
+
+
+_unmeasurable_warned: set = set()
+
+
+# False only in tests, so that no background scan races a measurement; ownership is still recorded.
+_refresher_autostart = True
+_refresher: dict = {"thread": None, "stop": None, "owner": None, "pid": None}
+_refresher_lock = threading.Lock()
+_refresher_closed = False  # set at shutdown: a warm-up still in flight must not start a scan after it
+
+
+def allow_legacy_refresher() -> None:
+    """Reopen the refresher after a shutdown (a new lifespan in the same process)."""
+    global _refresher_closed
+    _refresher_closed = False
+
+
+def _start_refresher(repo: "UserTokenRepository") -> None:
+    """Start the process's one daemon thread that scans for legacy secrets, and return at once.
+
+    Nothing is scanned or measured on the calling thread (``init_db`` must not wait on hashing or a
+    query). The thread measures the default-method cost, scans, and then rescans hourly (every
+    ``LEGACY_RETRY_SECONDS`` after a failed scan, and soon after :func:`note_legacy_hash_written`).
+    Until the first scan succeeds, padding is the conservative default-method cost.
+
+    Any earlier refresher is told to stop (never joined here) and replaced, so two ``init_db`` calls
+    leave one live thread, and the newest repository owns the state.
+
+    Parameters:
+        repo: The repository whose store the scan reads.
+    """
+    from mlflow_oidc_auth.inmemory_db import users_db_is_in_memory
+
+    if _refresher_closed:
+        return  # shut down: nothing may start a scan now
+    if users_db_is_in_memory():
+        # A scan thread would see its own empty in-memory database. Inline is the contract there: one scan, here, on the
+        # thread that can see the database; no thread. An unreadable (still empty) database has no legacy rows to pad for.
+        with _refresher_lock:
+            _refresher.update(thread=None, stop=None, owner=weakref.ref(repo), pid=os.getpid())
+        if not repo.refresh_legacy_state():
+            with _legacy_lock:
+                _legacy_state.update(exists=False, cost=None, checked=time.monotonic())
+        return
+    stop = threading.Event()
+    owner = weakref.ref(repo)
+
+    def loop() -> None:
+        try:
+            _cheap_cost["seconds"] = _measure_hash_cost(_DUMMY_CHEAP_HASH)
+        except Exception as e:
+            logger.debug("Could not measure the cheap hash cost: %s", type(e).__name__)
+        try:
+            default_method_cost()  # the conservative stand-in
+        except Exception as e:
+            logger.debug("Could not measure the default hash cost: %s", type(e).__name__)
+        while True:
+            current = owner()
+            if current is None or stop.is_set():
+                return
+            # Cleared before the scan: a write noted while it runs sets the flag again and is rescanned,
+            # instead of being erased by the scan that did not see it.
+            with _legacy_lock:
+                _legacy_state["rescan_soon"] = False
+            wait = LEGACY_FLAG_TTL_SECONDS if current.refresh_legacy_state() else LEGACY_RETRY_SECONDS
+            del current
+            while wait > 0:  # in slices, so a noted write is picked up within one retry interval
+                slice_seconds = min(wait, LEGACY_RETRY_SECONDS)
+                if stop.wait(slice_seconds):
+                    return
+                wait -= slice_seconds
+                with _legacy_lock:
+                    if _legacy_state.get("rescan_soon"):
+                        break
+
+    thread = threading.Thread(target=loop, name="mlflow-oidc-legacy-token-scan", daemon=True)
+    # The old refresher is stopped and the new owner installed in one critical section: there is no
+    # moment at which a scan that finishes finds no owner (or the old one) and writes the state.
+    with _refresher_lock:
+        previous_stop = _refresher["stop"]
+        _refresher.update(thread=thread, stop=stop, owner=owner, pid=os.getpid())
+    if previous_stop is not None:
+        previous_stop.set()
+    if _refresher_autostart:
+        thread.start()
+
+
+def stop_legacy_refresher(join: bool = False, final: bool = False) -> None:
+    """Tell the background scan to stop (shutdown, or before a replacement starts).
+
+    Parameters:
+        join: Wait for the thread to exit. Never used on the start-up path; tests and shutdown may.
+        final: Shutdown: also refuse any later start (a warm-up still in flight) until :func:`allow_legacy_refresher`.
+    """
+    global _refresher_closed
+    with _refresher_lock:
+        if final:
+            _refresher_closed = True
+        thread, stop = _refresher["thread"], _refresher["stop"]
+        _refresher.update(thread=None, stop=None, owner=None, pid=None)
+    if stop is not None:
+        stop.set()
+    if join and thread is not None and thread is not threading.current_thread():
+        thread.join(timeout=5)
+
+
+def _restart_refresher_if_forked() -> None:
+    """Start the scan again in a process that inherited the state across ``fork`` (a worker of a pre-forking server).
+
+    Threads do not survive a fork, so the child has a refresher that is recorded but dead. The first
+    use in the child notices the changed PID and starts a fresh one for the same repository.
+    """
+    with _refresher_lock:
+        recorded = _refresher.get("pid")
+        owner = _refresher.get("owner")
+        if recorded is None or recorded == os.getpid():
+            return
+        _refresher["pid"] = os.getpid()  # claimed before the lock is released: one caller per process starts the scan
+    repo = owner() if owner is not None else None
+    if repo is not None:
+        _start_refresher(repo)
+
+
+def _reinit_locks_in_child() -> None:
+    """A lock another thread held at ``fork`` stays held in the child forever: replace both.
+
+    Runs in the child right after ``fork`` (``os.register_at_fork``); takes and returns nothing.
+    """
+    global _legacy_lock, _refresher_lock
+    _legacy_lock = threading.Lock()
+    _refresher_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reinit_locks_in_child)
+
+
+def legacy_padding_seconds() -> float:
+    """How long a failed basic-auth response must take at least, so it costs what the slowest legacy verification does.
+
+    Reads only the cached state (no database access, no hashing). Zero when the last scan found no
+    legacy secret. Until a first scan has succeeded it fails safe: werkzeug's default-method cost,
+    not zero.
+
+    Returns:
+        The measured cost while legacy secrets exist (the default-method cost, or a conservative constant, until
+        it is measured); before the first scan the same; else 0.0.
+    """
+    _restart_refresher_if_forked()
+    with _legacy_lock:
+        exists = _legacy_state.get("exists")
+        if exists is None:
+            # Never 0 before the first scan: the measured default cost, or a constant until it is measured.
+            return float(_default_cost["seconds"] or _UNMEASURED_PADDING_SECONDS)
+        if not exists:
+            return 0.0
+        # A legacy row was just noted and not yet measured: fail safe with the default-method cost, never 0.
+        return float(_legacy_state.get("cost") or _default_cost["seconds"] or _UNMEASURED_PADDING_SECONDS)
+
+
+def note_legacy_hash_written() -> None:
+    """Record that a legacy-style row may now exist, and ask for a rescan within the retry interval.
+
+    Padding uses the last measured cost, or the default-method cost when none was measured, until the
+    rescan says otherwise. Records the flag only; it never measures.
+    """
+    # Only the flag: nothing is hashed here, because the caller is inside a transaction. The padding cost is measured
+    # in the background, outside any transaction, by the rescan this asks for; until then the padding fails safe.
+    with _legacy_lock:
+        _legacy_state.update(exists=True, rescan_soon=True)
+
+
+_cheap_cost: dict = {"seconds": None}
+_UNMEASURED_CHEAP_SECONDS = 0.002  # a conservative stand-in until the cheap hash has been measured (it takes about a millisecond)
+
+
+def cheap_verification_seconds() -> float:
+    """Seconds one verification of a current-format access token takes here: what a junk credential must appear to cost.
+
+    Measured once, off the request path (by the background thread at start-up); until then a
+    conservative constant. Never hashes, never reads the database.
+
+    Returns:
+        The measured cost, or ``_UNMEASURED_CHEAP_SECONDS`` while it is not known.
+    """
+    seconds = _cheap_cost["seconds"]
+    return float(seconds) if seconds else _UNMEASURED_CHEAP_SECONDS
+
+
+def _spend_a_verification(plaintext: object) -> None:
+    """Run the cheap dummy verification a failure with no row to verify against has not paid for, result discarded.
+
+    Only called when no real hash was verified; a mismatch against a real row already cost one
+    (of whatever class), so it never adds a dummy on top. The legacy cost is equalised by waiting.
+
+    Parameters:
+        plaintext: The presented secret (anything that is not a string is verified as empty).
+    """
+    secret = plaintext if isinstance(plaintext, str) else ""
+    check_password_hash(_DUMMY_CHEAP_HASH, secret)
+
+
+@dataclass(frozen=True)
+class TokenCandidate:
+    """The row :meth:`UserTokenRepository.lookup` found, detached from its session, for :meth:`UserTokenRepository.verify`."""
+
+    token_id: int
+    token_hash: str
+    expires_at: datetime
+    last_used_at: Optional[datetime]
+    looked_up_at: float = field(default_factory=time.monotonic)  # ``time.monotonic()`` when the row was read
+
+
+class TokenCheck(str, Enum):
+    """Outcome of :meth:`UserTokenRepository.authenticate`.
+
+    Truthy only for ``OK``, so callers that only need a yes/no keep working. The failure reasons
+    exist for the operator's audit trail and debug log (#244); they must never reach the client,
+    where "unknown token" versus "wrong secret" would tell a caller which accounts exist.
+    """
+
+    OK = "ok"
+    MALFORMED = "malformed"
+    UNKNOWN_USER = "unknown_user"  # no such account: the claimed username is caller-typed text
+    UNKNOWN = "unknown_token"  # the account exists but holds no token with the presented prefix
+    MISMATCH = "hash_mismatch"
+    EXPIRED = "expired"
+
+    def __bool__(self) -> bool:
+        """Whether the check succeeded.
+
+        Returns:
+            True only for ``TokenCheck.OK``.
+        """
+        return self is TokenCheck.OK
+
+    @property
+    def account_exists(self) -> bool:
+        """Whether the claimed username named a real account, so it is safe to record as typed.
+
+        False for an unknown account and for ``MALFORMED``, where no lookup happened: the text in
+        the username field of such a request may be anything, a pasted secret included.
+
+        Returns:
+            True when the account is real.
+        """
+        return self in (TokenCheck.UNKNOWN, TokenCheck.MISMATCH, TokenCheck.EXPIRED, TokenCheck.OK)
 
 
 @dataclass(frozen=True)
@@ -175,11 +552,67 @@ def _validate_expiry(expires_at: datetime, now: datetime) -> datetime:
     return expires_at
 
 
+_SCAN_FAILURE_LOG_WINDOW_SECONDS = 600.0
+_scan_failure_log: dict = {"last": None}
+
+
+def _log_scan_failure(error: BaseException) -> None:
+    """Log a failed legacy-secret scan: WARNING for the first, then one WARNING per window, DEBUG in between.
+
+    Until a scan succeeds, failed credentials are padded with a conservative cost, so an operator should hear about
+    a scan that keeps failing. Only the exception's class name is logged (its text can carry SQL parameters).
+
+    Parameters:
+        error: What the scan raised.
+    """
+    now = time.monotonic()
+    last = _scan_failure_log["last"]
+    if last is None or now - last >= _SCAN_FAILURE_LOG_WINDOW_SECONDS:
+        _scan_failure_log["last"] = now
+        logger.warning("Could not scan for legacy secrets (padding stays conservative until it succeeds): %s", type(error).__name__)
+    else:
+        logger.debug("Could not scan for legacy secrets: %s", type(error).__name__)
+
+
 class UserTokenRepository:
     """Reads and writes ``user_tokens``."""
 
     def __init__(self, session_maker):
         self._Session: Callable[..., Session] = session_maker
+
+    def refresh_legacy_state(self) -> bool:
+        """Scan for carried-over secrets and measure the slowest, off the request path.
+
+        Returns:
+            True if the scan ran; False if it failed (the previous answer stands).
+        """
+        try:
+            with self._Session(read_only=False) as session:
+                hashes = _read_legacy_hashes(session)
+            exists, cost = _measure_legacy_hashes(hashes)  # outside the session: hashing never holds a connection
+        except Exception as e:
+            _log_scan_failure(e)
+            return False
+        _scan_failure_log["last"] = None  # the next failure is a first one again
+        # Lock order: ``_refresher_lock`` then ``_legacy_lock``, held together so a repository that was
+        # replaced while it measured cannot write over the newer one's answer.
+        with _refresher_lock:
+            owner = _refresher["owner"]
+            if owner is None or owner() is not self:
+                # Replaced by a newer repository, or stopped and not yet replaced: no owner is not
+                # ownership, and a stopped scan must not write over what the next one will set.
+                return True
+            with _legacy_lock:
+                _legacy_state.update(exists=exists, cost=cost, checked=time.monotonic())
+        return True
+
+    def warm_legacy_flag(self) -> None:
+        """Make this repository the one that keeps the legacy-secret answer fresh, on a background thread.
+
+        Returns at once; nothing is scanned on the calling thread (except with an in-memory database: one inline scan, since only this thread sees it). There is one refresher per process (:func:`_start_refresher`): a later call replaces the
+        earlier one, and a replaced repository can no longer write the state.
+        """
+        _start_refresher(self)
 
     @staticmethod
     def _lock_user(session, username: str) -> SqlUser:
@@ -230,11 +663,14 @@ class UserTokenRepository:
             prefix, plaintext = generate_token()
             if session.query(SqlUserToken.id).filter(SqlUserToken.token_prefix == prefix).first() is not None:
                 continue
+            token_hash = generate_password_hash(plaintext, method=TOKEN_HASH_METHOD)
+            if _hash_kind(token_hash) == _LEGACY:
+                note_legacy_hash_written()  # not the case with the shipped method; keeps the flag honest if that changes
             row = SqlUserToken(
                 user_id=user.id,
                 name=name,
                 token_prefix=prefix,
-                token_hash=generate_password_hash(plaintext, method=TOKEN_HASH_METHOD),
+                token_hash=token_hash,
                 created_at=now,
                 created_by=created_by,
                 expires_at=expires_at,
@@ -330,33 +766,114 @@ class UserTokenRepository:
             return count
 
     def authenticate(self, username: str, plaintext: str) -> bool:
-        """Whether ``plaintext`` is a live token of ``username``.
+        """Whether ``plaintext`` is a live token of ``username``."""
+        return bool(self.check(username, plaintext))
+
+    def check(self, username: str, plaintext: str) -> TokenCheck:
+        """Whether ``plaintext`` is a live token of ``username``: ``TokenCheck.OK``, else why not.
+
+        The two stages in one call, for callers that are not the async basic-auth path: :meth:`lookup`
+        (one indexed query, session closed) and then :meth:`verify` (one hash). A credential that
+        matched no account or prefix spends the cheap dummy verification here so its cost still
+        resembles a real one; the async path pads with a timer instead (nothing is hashed for junk).
+
+        Parameters:
+            username: The normalised username.
+            plaintext: The presented secret.
+
+        Returns:
+            ``TokenCheck.OK`` or the reason it failed.
+        """
+        found = self.lookup(username, plaintext)
+        if isinstance(found, TokenCheck):
+            _spend_a_verification(plaintext)
+            return found
+        return self.verify(found, plaintext)
+
+    def lookup(self, username: str, plaintext: str) -> "Union[TokenCheck, TokenCandidate]":
+        """Stage one of verifying an access token: find the row to verify against, hashing nothing.
 
         One indexed lookup — by prefix, or for a carried-over secret by being the user's one
-        prefix-less row — then one constant-time hash verification. The prefix is not secret, so
-        an early return for an unknown one leaks nothing an attacker could not read off a token
-        they hold. Whether the account may authenticate at all (``active``) is decided by the
-        caller, on the profile it reads anyway.
+        prefix-less row. The prefix is not secret, so an early return for an unknown one leaks
+        nothing the holder of a token cannot already read off it. The session is closed before this
+        returns, so no hashing ever holds a connection, and a credential that matches nothing
+        (junk) costs this one cheap query and no hash. Whether the account may authenticate at all
+        (``active``) is decided by the caller, on the profile it reads anyway.
+
+        Parameters:
+            username: The normalised username.
+            plaintext: The presented secret.
+
+        Returns:
+            ``TokenCheck.MALFORMED``, ``UNKNOWN_USER`` or ``UNKNOWN`` when there is nothing to verify
+            against; otherwise a :class:`TokenCandidate` for :meth:`verify`.
         """
         if not isinstance(plaintext, str) or not plaintext:
-            return False
+            return TokenCheck.MALFORMED  # no lookup is needed to reject this, so no session is opened
         username = normalize_username(username)
         prefix = parse_prefix(plaintext)
-        now = _now()
         with self._Session(read_only=False) as session:
-            query = session.query(SqlUserToken).join(SqlUser, SqlUser.id == SqlUserToken.user_id).filter(SqlUser.username == username)
+            # One statement, outer-joined from the user: "no such account" and "an account with no
+            # such token" come out of the same lookup, so the audit trail can tell them apart
+            # without a query the success path does not already make.
             if prefix is not None:
-                query = query.filter(SqlUserToken.token_prefix == prefix)
+                on_token = and_(SqlUserToken.user_id == SqlUser.id, SqlUserToken.token_prefix == prefix)
             else:
-                query = query.filter(SqlUserToken.token_prefix.is_(None))
-            row = query.order_by(SqlUserToken.id).first()
+                on_token = and_(SqlUserToken.user_id == SqlUser.id, SqlUserToken.token_prefix.is_(None))
+            found = (
+                session.query(SqlUser.id, SqlUserToken)
+                .select_from(SqlUser)
+                .outerjoin(SqlUserToken, on_token)
+                .filter(SqlUser.username == username)
+                .order_by(SqlUserToken.id)
+                .first()
+            )
+            if found is None:
+                return TokenCheck.UNKNOWN_USER
+            row = found[1]
             if row is None:
-                return False
-            if not check_password_hash(row.token_hash, plaintext):
-                return False
-            if row.expires_at <= now:
-                return False
-            if row.last_used_at is None or (now - row.last_used_at).total_seconds() >= LAST_USED_RESOLUTION_SECONDS:
-                row.last_used_at = now
-                session.flush()
-            return True
+                return TokenCheck.UNKNOWN
+            return TokenCandidate(token_id=row.id, token_hash=row.token_hash, expires_at=row.expires_at, last_used_at=row.last_used_at)
+
+    def verify(self, candidate: "TokenCandidate", plaintext: str) -> TokenCheck:
+        """Stage two: verify ``plaintext`` against the candidate's hash (outside any session), then record the use.
+
+        When ``last_used_at`` is stale the write is matched on the id and the hash, so a token revoked or replaced since
+        the lookup is refused. When it is fresh and more than ``STALE_LOOKUP_SECONDS`` passed since the lookup (a queue wait),
+        one read-only ``SELECT`` on the id and the hash runs instead, and the token is refused if no row is found. This is a
+        deliberate exception to the statement budget, approved by the maintainer on 2026-12-06 in the review of #529: a 4th statement only on basic-auth requests that
+        queued for more than a second, which the unqueued perf gate does not measure. Otherwise nothing is read or written.
+
+        Parameters:
+            candidate: What :meth:`lookup` found.
+            plaintext: The presented secret.
+
+        Returns:
+            ``OK``, ``MISMATCH`` or ``EXPIRED``.
+        """
+        now = _now()
+        if not check_password_hash(candidate.token_hash, plaintext):
+            return TokenCheck.MISMATCH
+        if candidate.expires_at <= now:
+            return TokenCheck.EXPIRED
+        if candidate.last_used_at is None or (now - candidate.last_used_at).total_seconds() >= LAST_USED_RESOLUTION_SECONDS:
+            with self._Session(read_only=False) as session:
+                # Matched on the hash as well as the id: a token revoked or replaced since the lookup
+                # (rotation deletes the row and writes a new one) updates nothing, and is refused.
+                updated = (
+                    session.query(SqlUserToken)
+                    .filter(SqlUserToken.id == candidate.token_id, SqlUserToken.token_hash == candidate.token_hash)
+                    .update({SqlUserToken.last_used_at: now}, synchronize_session=False)
+                )
+            if not updated:
+                return TokenCheck.UNKNOWN
+        elif time.monotonic() - candidate.looked_up_at > STALE_LOOKUP_SECONDS:
+            # A long wait since the lookup: the use is not due to be written, but the row is read again, so a token
+            # revoked in the meantime is refused. A read only; writes stay at most once per LAST_USED_RESOLUTION_SECONDS.
+            with self._Session(read_only=True) as session:
+                still_there = (
+                    session.query(SqlUserToken.id).filter(SqlUserToken.id == candidate.token_id, SqlUserToken.token_hash == candidate.token_hash).first()
+                )
+            if still_there is None:
+                return TokenCheck.UNKNOWN
+        return TokenCheck.OK

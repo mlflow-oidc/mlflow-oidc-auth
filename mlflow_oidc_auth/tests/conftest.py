@@ -2,6 +2,7 @@
 
 import os
 import sys
+import threading
 
 import dotenv
 import pytest
@@ -137,3 +138,85 @@ def _enforce_response_contract(monkeypatch):
 
     monkeypatch.setattr(TestClient, "request", request)
     yield
+
+
+def _reset_auth_process_state():
+    """Everything the authentication path keeps in the process: windows, logs, counters and caches."""
+    from mlflow_oidc_auth import auth as _auth
+    from mlflow_oidc_auth import basic_auth_pool as _pool
+    from mlflow_oidc_auth.middleware import auth_middleware as _mw
+    from mlflow_oidc_auth import auth_pools as _pools
+
+    _auth._jwks_flights.clear()
+    _auth._jwks_history.clear()
+    _auth._fetch_fault_log.clear()
+    _auth._source_ledger.clear()
+    _auth._bad_signature_log.clear()
+    _auth._jwks_cache.clear()
+    _auth._provider_jwks_cache.clear()
+    _auth._unknown_kid_log.clear()
+    _auth._bearer_pending = 0
+    _pool._pending = 0
+    for pool in (_mw._AUTH_DB_POOL, _mw._PROVISION_POOL):
+        pool._pending = 0
+    with _pools._refusal_log_lock:
+        _pools.refusal_log.clear()
+    from mlflow_oidc_auth.utils.bearer_identity_cache import GUARD as _bearer_guard
+
+    _bearer_guard.reset()
+    _mw._denial_audit_seen.clear()
+    _mw._NOT_PROVISIONABLE.clear()
+    _mw._PROVISIONING.clear()
+    _mw._plugin_alive = 0
+    _mw._plugin_waiters.clear()
+    _mw._plugin_inflight.clear()
+    _mw._provisioning_lock = threading.Lock()
+    _auth._jwks_validation_origin.set(None)  # the default: no test inherits another's origin
+    from mlflow_oidc_auth.repository import user_token as _user_token
+
+    _user_token._unmeasurable_warned.clear()
+    _mw._bad_credentials_state.update(known=_mw._new_bad_credentials_state(), unknown=_mw._new_bad_credentials_state())
+
+
+@pytest.fixture(autouse=True)
+def _reset_jwks_fetch_state():
+    """Windows, fault logs, refusal logs, bad-credential budgets and pool counters are process-wide; no test may depend on another's."""
+    _reset_auth_process_state()
+    yield
+    _reset_auth_process_state()
+
+
+@pytest.fixture(autouse=True)
+def _no_background_legacy_scan(request):
+    """No test has the legacy-token scan thread racing its measurements (the perf gate counts statements).
+
+    Ownership of the state is still recorded, so a direct ``refresh_legacy_state()`` works; only the
+    thread is not started. Tests of the scan itself are marked ``legacy_refresher``.
+    """
+    from mlflow_oidc_auth.repository import user_token as _user_token
+
+    enabled = request.node.get_closest_marker("legacy_refresher") is not None
+    previous = _user_token._refresher_autostart
+    _user_token._refresher_autostart = enabled
+    yield
+    _user_token._refresher_autostart = previous
+
+
+def _reset_legacy_state(user_token):
+    user_token.stop_legacy_refresher()
+    user_token._legacy_state.update(exists=None, checked=0.0, cost=0.0, rescan_soon=False)
+    user_token._default_cost["seconds"] = None
+    user_token._cheap_cost["seconds"] = None
+    user_token._unmeasurable_warned.clear()
+    user_token._scan_failure_log["last"] = None
+    user_token._refresher_closed = False
+
+
+@pytest.fixture(autouse=True)
+def _reset_legacy_secret_flag():
+    """The "legacy secrets exist" flag, the measured costs and the rescan thread are process-wide; each test gets its own database."""
+    from mlflow_oidc_auth.repository import user_token as _user_token
+
+    _reset_legacy_state(_user_token)
+    yield
+    _reset_legacy_state(_user_token)

@@ -57,6 +57,122 @@ Two units are reported:
 Bearer measurements exclude the JWKS network fetch, matching steady state in production where the
 key set is cached for `OIDC_JWKS_CACHE_TTL_SECONDS`. Signature verification is real.
 
+A token whose keys are cached is validated inline on the event loop (CPU only, no file or network
+access), so a slow or hung IdP never delays it. A request that finds the keys' fetch already in
+flight awaits it asynchronously, holding no thread, then validates inline against what it cached.
+Only the request that has to *start* a fetch (the first, claimed on the loop so a burst cannot all
+dispatch) runs on a dedicated pool of 8 threads (`mlflow-oidc-bearer-auth`), keeping the
+synchronous HTTP off the loop (#244). That is at most one validation per key, so the pool is
+rarely busy. A token that could not be judged because its keys could not be had (the pool and
+its queue of 64 are full, the fetch failed or timed out, or a wait for another caller's fetch ran
+out) gets a retryable `503 TEMPORARILY_UNAVAILABLE` with `Retry-After`, not a 401, and is never
+admitted unvalidated; bad, expired and tampered tokens stay 401. A cluster's CA and service-account token are read only when a fetch
+actually happens, not on a cache hit.
+On a miss the fetch is single-flight per key: one IdP request however many requests miss at once.
+A refresh after a bad signature or an unknown `kid` only accepts keys from a fetch that began after
+it asked, a burst of them shares one fetch, and at most one refresh fetch per key starts every 5
+seconds, so a token with a valid issuer and a bad signature (or an invented `kid`) cannot make the
+server hit the IdP on every request. The cached keys stay in place until a fetch replaces them. The
+window starts with any refresh fetch, successful or failed.
+
+One rule decides a signature failure: **a token is a 401 only when a key set fetched after the
+request began still rejects it, or when it provably was not signed by a key rotated since the held keys
+were fetched.** Inside the window the refresh is suppressed and the held keys may predate a rotation, so a
+token they reject is answered with the retryable `503 TEMPORARILY_UNAVAILABLE` and `Retry-After`
+(nothing is granted) only if its `iat` or `nbf` is within 60 seconds (clock skew) of the key fetch or later, or its `kid`
+is unknown to them and it has no readable `iat`/`nbf`. A token whose time claims are all more than 60
+seconds before the fetch (an unknown `kid` is then a retired key), or a known `kid` with no
+`iat`/`nbf` at all, is a 401 at once. Once the window allows a refresh, a
+key set fetched after the request rejecting the token is the verdict, a 401. Fetches stay bounded at
+one per key per window.
+
+The trade-off is that a rotation within 5 seconds after a previous refresh waits at most 5 seconds
+before tokens signed with the new key validate. A refresh fetch that this request itself triggers and
+that fails (a connection error or timeout) is not a verdict on the token either: that request gets
+the same 503. After a failed fetch, callers fail fast with its error for up to 5 seconds (capped by
+`OIDC_HTTP_TIMEOUT_SECONDS`) rather than each starting another fetch against an IdP that is down. All
+waiting is bounded by `2 * OIDC_HTTP_TIMEOUT_SECONDS + 5` seconds in total, after which the request
+is denied. `AuthMiddleware` is the only place a bearer token is validated, through
+`validate_token_async`; the FastAPI dependencies validate nothing and are identity-only (they read what
+the middleware established, or the session). The database lookups in the bearer path
+(`_bearer_identity`, `_get_user_auth_facts`, provisioning, the Kubernetes service-account lookup) run
+in a bounded pool of up to 8 threads (`mlflow-oidc-auth-db`; 5 with the default database pool, see `docs/configuration.md`), in a copy of the request's context, off
+the event loop. Which pool does what, and what bounds its queue (`0`, the default, is unbounded for each):
+
+| Pool | Threads | Work | Queue bound |
+|---|---|---|---|
+| `mlflow-oidc-basic-lookup` | 2 | the one cheap query behind a basic-auth credential (30-second deadline: 503) | `BASIC_AUTH_MAX_QUEUED` |
+| basic-auth verifier | 1 | the password hash of a credential whose account and prefix matched (30-second deadline: 503) | `BASIC_AUTH_MAX_QUEUED` |
+| `mlflow-oidc-auth-db` | up to 8 | bearer and facts lookups: identity binding read, the user's auth facts, service-account checks; the lock-free already-bound steady state | `AUTH_DB_MAX_QUEUED` |
+| `mlflow-oidc-auth-provision` | 2 | first-use provisioning, first-use adoption of an unbound account, the first binding of an external service account | `AUTH_PROVISION_MAX_QUEUED` |
+
+All authentication pools run daemon threads and are stopped, without waiting for a call in progress, when the application shuts down (the lifespan end and `atexit`): a worker stuck in a database or identity-provider call never keeps the process from exiting.
+
+The provisioning pool is the only one that takes the per-username stripe lock (one lock family serializes provisioning and
+its identity link, adoption and external-service-account binding for a username), because a group-detection
+plugin can hold it for a long time; a request waits at most 30 seconds for it and then gets the retryable 503, and the worker itself stops waiting for the lock after the same 30 seconds (a queued task whose caller has gone is dropped before it starts). The lookups on `mlflow-oidc-auth-db` have the same 30-second deadline. The group-detection plugin (`OIDC_GROUP_DETECTION_PLUGIN`) never runs on a pool worker or under that lock: each call has its own daemon thread (one call is shared by the concurrent first requests of one account, and none is made when the account exists or policy would decline the token regardless of groups: an under-scoped token, a provider that does not provision just in time), the request waits for it at most 30 seconds and is then answered with the retryable 503 (nothing remembered), and at most 8 such calls may be alive at once; past that a request waits for a free slot within the same 30-second deadline and is refused with the same 503 only if none frees up, and the abandonment is logged at ERROR once a minute. Policy declining to provision an account is remembered for 30 seconds, like a refusal. A hung
+plugin therefore never parks the lock-free lookup threads. They never write the request's context variables (`_BEARER_IDENTITY`,
+`_WORKLOAD_BEARER`): those are set on the loop from what the lookups return. Overflow of the pool's
+queue is unbounded by default; the opt-in `AUTH_DB_MAX_QUEUED` makes its overflow the same retryable 503. First-use provisioning, adoption and external binding run on a separate 2-thread pool, with an unbounded queue by default (opt-in bound `AUTH_PROVISION_MAX_QUEUED`). An account that policy refused, or that another identity owns, is remembered for 30 seconds; a provisioning that did not finish (a plugin raised, a write failed) is refused for that request only and remembered by nothing. These lookups add no statement to the budget above.
+
+A failed access-token credential is made to cost the same time whichever way it fails, but only while
+the timing difference exists. Carried-over legacy secrets (the rows the token migration left behind,
+which have no `token_prefix`; they are found by that, not by how their hash looks) keep whatever
+hash they were written with, and it can be far slower than the pbkdf2 of current tokens, so an
+unknown account or a wrong secret on a cheap row returns measurably sooner than one on a legacy row.
+A junk credential (no such account, no such prefix, an empty secret) is never hashed: it costs one cheap
+query on a small lookup pool (the session closed at once) and a `asyncio.sleep` of the measured cost of one
+current-format verification, which holds no thread and no connection. While any legacy row remains, a failed response is also padded,
+in the async layer, with `asyncio.sleep` up to the measured cost of the slowest legacy hash actually
+present (one sample per distinct hash method, so a `pbkdf2:sha256:600000` row is measured as that and
+not as a fixed scrypt). The padding is counted from when the verification began on its thread, so
+time spent queued never eats into it.
+
+Whether legacy rows exist, and their cost, are found by a scan at start-up and then every hour on a
+background thread, whatever the answer was (a restored or imported table can bring one back). Nothing on the request path scans or measures: a failed
+credential adds no statement for it, and an empty secret opens no session at all. While no legacy row
+exists nothing is padded. Before the first scan has succeeded (it runs on the background thread,
+started by `init_db`, which returns without scanning or measuring, and is retried every 30 seconds
+after a failure) failures **are** padded, with the cost of werkzeug's default hash method: failing
+safe costs a timer, not a gap in the equalisation.
+
+A scan that keeps failing on a persistent database keeps the conservative padding (fail-safe, never off) and logs a WARNING once per 10-minute
+window naming only the exception class. With an in-memory SQLite database there is no thread: `init_db` runs one scan inline on the thread that
+can see the database, so the padding reflects what is there (none, for a fresh in-memory database).
+
+The padding costs no CPU per junk request (a timer, not a hash) and holds no thread, so it cannot
+be switched off by keeping workers busy and a valid verification never queues behind it. Run the
+token migration (re-issue or delete the carried-over secrets) to remove the timing difference
+altogether.
+
+One residual remains: under verifier load, a prefix-less password for a username that holds a legacy
+secret waits on the verifier queue (it is hashed there), while one for a username without it does
+not, so latency can reveal that a legacy secret exists. Migrating to tokens removes it.
+
+A basic-auth request that waited more than 1 second between its lookup and its verification issues
+one extra read-only `SELECT ... WHERE id = :id AND token_hash = :hash` (the revocation re-check, no UPDATE),
+and is refused if no row is found. This is a deliberate exception to the statement budget, approved by the maintainer on 2026-12-06 in the review of #529:
+a 4th statement only on basic-auth requests that queued for more than a second. The budget above is measured
+on unqueued requests, which the perf gate covers; they issue no such statement. When `last_used_at` is stale
+the write that records the use matches the token's id and hash instead, so a token revoked or replaced before
+that write is refused.
+
+The verification queue is unbounded by default. `BASIC_AUTH_MAX_QUEUED` (default `0`) is an opt-in bound; past it a request gets the retryable 503,
+never a 401. There is no per-client limit. The cost of a flood: junk credentials cost one cheap query plus
+a sleep that holds no thread; a guessed username with a matching prefix costs one hash on the single
+verification thread, bounded by `BASIC_AUTH_MAX_QUEUED` if set.
+
+While a prefix-less legacy secret exists for a username, **any** prefix-less password presented for that username costs one legacy
+hash on the verification thread, whether or not it is the right one. A flood naming such an account can therefore occupy the verifier with
+the slowest hashes. Set `BASIC_AUTH_MAX_QUEUED` (for example `512`) so a flood gets the retryable 503 instead of an unbounded queue, and
+migrate those users to access tokens (re-issue or delete the carried-over secrets), which removes the cost.
+
+The limit: the padding brings every failure up to the slowest legacy hash, so a row cheaper than that
+but dearer than the cheap dummy is still equalised only up to the padding.
+
+A rejected basic-auth credential adds no statements: the reason (`TokenCheck`) comes from the
+lookup that already runs, and is only logged and audited (`auth.denied_bad_credentials`).
+
 ## Baseline
 
 Measured 2026-08-09 on `d1d44ef`, Apple M-series / macOS, Python 3.14, SQLAlchemy 2.0.46,
@@ -69,7 +185,7 @@ Identical in all 72 cells (2 databases x {1, 50, 500} users x {0, 20, 200} group
 | Scenario | Statements per request | Where they go |
 |---|---:|---|
 | `unprotected` | **0** | `_is_unprotected_route` returns before any store access |
-| `session` | **2** | `_get_user_admin_status` -> `get_profile`: one `load_only` select on `users`, one `selectinload` on `groups` |
+| `session` | **2** | `_get_user_auth_facts` -> `get_profile`: one `load_only` select on `users`, one `selectinload` on `groups` |
 | `bearer` | **2** | same; token validation itself touches no database |
 | `basic` | **3** | one select in `UserTokenRepository.authenticate` to load the matching token row (by prefix, or by being the user's one prefix-less carried-over token), then the 2 above |
 
@@ -116,7 +232,7 @@ these understate a production round trip; they are recorded for orientation, not
 
 **The 2-query claim is confirmed, with one correction to its scope.**
 
-Issue #305 stated that `_get_user_admin_status` "runs on every authenticated request and issues
+Issue #305 stated that the admin-status check (since folded into `_get_user_auth_facts`) "runs on every authenticated request and issues
 2 uncached queries via `get_profile`". Measured:
 
 - **2 queries: confirmed.** `UserRepository.get_profile` emits exactly two statements — a

@@ -113,7 +113,10 @@ permission check.
   measured at **2 statements** (3 for basic auth, 0 for unprotected prefixes). That is a budget,
   not a description: see [`docs/performance-baseline.md`](docs/performance-baseline.md), enforced
   by `mlflow_oidc_auth/tests/perf/test_auth_path_baseline.py`. Adding a query to that path is a
-  real regression — fit new per-request data into the existing statements, or cache it.
+  real regression — fit new per-request data into the existing statements, or cache it. One
+  exception (approved by the maintainer on 2026-12-06 in the review of #529): a basic-auth request that queued more than 1s between lookup and
+  verification adds one read-only revocation `SELECT`; the unqueued budget is unchanged and is what
+  the perf gate enforces.
 
 ---
 

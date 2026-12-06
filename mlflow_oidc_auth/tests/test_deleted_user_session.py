@@ -277,30 +277,44 @@ class TestDenialAuditIsThrottled:
         assert auth_middleware_module._denial_audit_seen.maxsize <= 4096
 
 
-class TestAdminStatusShim:
-    def test_an_inactive_admin_is_not_reported_as_admin(self, store):
-        """A method named "is this an admin" must not answer True for an account being turned
-        away — these are exactly the deprovisioned admins #311 exists to shut out."""
+class TestAuthFactsForDeactivatedAndDeletedAdmins:
+    """What ``_get_user_admin_status`` covered before it was removed, against ``_get_user_auth_facts`` on a real store."""
+
+    def test_an_active_admin_is_an_active_admin(self, store):
+        middleware = AuthMiddleware.__new__(AuthMiddleware)
+        store.create_user("adm@example.com", "Adm", is_admin=True)
+        is_admin, is_active, reason, _ = middleware._get_user_auth_facts("adm@example.com")
+        assert (is_admin, is_active, reason) == (True, True, "")
+
+    def test_an_inactive_admin_is_never_admin_and_active(self, store):
+        """An account being turned away must never read as an active admin: these are the deprovisioned admins #311 shuts out."""
         from sqlalchemy import text
 
         middleware = AuthMiddleware.__new__(AuthMiddleware)
         store.create_user("adm@example.com", "Adm", is_admin=True)
         store.create_user("keeper@example.com", "Keeper", is_admin=True)
-        assert middleware._get_user_admin_status("adm@example.com") is True
+        assert middleware._get_user_auth_facts("adm@example.com")[:2] == (True, True)
 
         with store.engine.begin() as conn:
             conn.execute(text("UPDATE users SET active = 0 WHERE username = 'adm@example.com'"))
 
-        assert middleware._get_user_admin_status("adm@example.com") is False
+        is_admin, is_active, reason, _ = middleware._get_user_auth_facts("adm@example.com")
+        assert is_active is False and reason == auth_middleware_module.DENIAL_INACTIVE
+        assert not (is_admin and is_active)
 
-    def test_a_deleted_admin_is_not_reported_as_admin(self, store):
+    def test_a_deleted_admin_is_denied_as_unknown(self, store):
         middleware = AuthMiddleware.__new__(AuthMiddleware)
         store.create_user("adm@example.com", "Adm", is_admin=True)
         store.create_user("keeper@example.com", "Keeper", is_admin=True)
 
         store.delete_user("adm@example.com")
 
-        assert middleware._get_user_admin_status("adm@example.com") is False
+        is_admin, is_active, reason, _ = middleware._get_user_auth_facts("adm@example.com")
+        assert (is_admin, is_active, reason) == (False, False, auth_middleware_module.DENIAL_UNKNOWN_USER)
+
+    def test_a_user_that_never_existed_is_denied_as_unknown(self, store):
+        middleware = AuthMiddleware.__new__(AuthMiddleware)
+        assert middleware._get_user_auth_facts("nobody@example.com")[:3] == (False, False, auth_middleware_module.DENIAL_UNKNOWN_USER)
 
 
 class TestDenialIsReportedAsDeletion:

@@ -1,6 +1,6 @@
 import functools
 from datetime import datetime
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 import sqlalchemy
 from mlflow.store.db.utils import (
@@ -85,6 +85,7 @@ from mlflow_oidc_auth.repository.workspace_group_regex_permission import (
     WorkspaceGroupRegexPermissionRepository,
 )
 from mlflow_oidc_auth.repository.workspace_rule import WorkspaceGroupRuleRepository
+from mlflow_oidc_auth.repository.user_token import TokenCandidate, TokenCheck
 
 
 class SqlAlchemyStore:
@@ -149,6 +150,9 @@ class SqlAlchemyStore:
         self.workspace_regex_permission_repo = WorkspaceRegexPermissionRepository(self.ManagedSessionMaker)
         self.workspace_group_regex_permission_repo = WorkspaceGroupRegexPermissionRepository(self.ManagedSessionMaker)
         self.workspace_group_rule_repo = WorkspaceGroupRuleRepository(self.ManagedSessionMaker)
+
+        # Outside any request: the failed-credential path then finds the answer already cached.
+        self.user_token_repo.warm_legacy_flag()
 
     @staticmethod
     def _create_engine(db_uri):
@@ -441,6 +445,50 @@ class SqlAlchemyStore:
     def authenticate_user(self, username: str, password: str) -> bool:
         """Whether ``password`` is a live access token of ``username`` (issue #189)."""
         return self.user_token_repo.authenticate(username, password)
+
+    def check_user_token(self, username: str, password: str) -> TokenCheck:
+        """Like :meth:`authenticate_user`, but says why a credential failed (#244).
+
+        Parameters:
+            username: The normalised username.
+            password: The presented access token.
+
+        Returns:
+            ``TokenCheck.OK`` (truthy) when valid, otherwise the failure reason. The reason is for
+            the operator's audit trail and must never reach the client.
+        """
+        return self.user_token_repo.check(username, password)
+
+    def lookup_user_token(self, username: str, password: str) -> Union[TokenCheck, TokenCandidate]:
+        """Stage one of :meth:`check_user_token`: the query, with nothing hashed.
+
+        Parameters:
+            username: The normalised username.
+            password: The presented access token (never logged).
+
+        Returns:
+            ``TokenCheck.MALFORMED``, ``UNKNOWN_USER`` or ``UNKNOWN`` when there is nothing to verify
+            against; otherwise a :class:`TokenCandidate` for :meth:`verify_user_token`.
+
+        Raises:
+            MlflowException: The store could not be read (the managed session wraps database errors).
+        """
+        return self.user_token_repo.lookup(username, password)
+
+    def verify_user_token(self, candidate: TokenCandidate, password: str) -> TokenCheck:
+        """Stage two of :meth:`check_user_token`: the hash verification of what :meth:`lookup_user_token` found.
+
+        Parameters:
+            candidate: What :meth:`lookup_user_token` returned.
+            password: The presented access token (never logged).
+
+        Returns:
+            ``TokenCheck.OK``, or ``MISMATCH``, ``EXPIRED`` or ``UNKNOWN`` (revoked since the lookup).
+
+        Raises:
+            MlflowException: The store could not be written while recording the use.
+        """
+        return self.user_token_repo.verify(candidate, password)
 
     def create_user_token(self, username: str, name: str, expires_at: datetime, created_by: Optional[str]):
         """Issue a named access token. Returns ``(record, plaintext)``; the plaintext is not stored."""
