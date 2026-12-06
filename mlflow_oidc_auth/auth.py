@@ -187,7 +187,7 @@ def _get_oidc_jwks(force_refresh: bool = False) -> dict:
 
     Results are cached for ``OIDC_JWKS_CACHE_TTL_SECONDS`` (default 300s) to
     avoid hitting the OIDC provider on every token validation. ``force_refresh`` is used on
-    ``BadSignatureError`` to handle key rotation; see :func:`_load_jwks` for what it guarantees.
+    ``BadSignatureError`` or an unknown ``kid`` to handle key rotation (at most one refresh fetch per key per window; inside it the cached keys are used, and an unknown ``kid`` is then answered 503); see :func:`_load_jwks` for what it guarantees.
 
     Parameters:
         force_refresh: If True, return keys from a fetch that began after this call, unless a
@@ -1068,8 +1068,8 @@ async def validate_token_async(token: str, validator: Optional[Callable[[str], A
        bounded pool. That is at most one per key at a time; when the pool and its queue are full
        the token is refused with :class:`BearerAuthSaturated`.
 
-    The single place both the auth middleware and the FastAPI dependencies go through, so neither
-    can call :func:`validate_token` synchronously on the loop.
+    ``AuthMiddleware`` is the only caller: the FastAPI dependencies validate nothing (they are
+    identity-only), so no synchronous validation can reach the loop from there.
 
     Parameters:
         token: The raw bearer token.

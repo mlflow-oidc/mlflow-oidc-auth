@@ -69,33 +69,48 @@ out) gets a retryable `503 TEMPORARILY_UNAVAILABLE` with `Retry-After`, not a 40
 admitted unvalidated; bad, expired and forged tokens stay 401. A cluster's CA and service-account token are read only when a fetch
 actually happens, not on a cache hit.
 On a miss the fetch is single-flight per key: one IdP request however many requests miss at once.
-A refresh after a bad signature only accepts keys from a fetch that began after it asked, a burst
-of them shares one fetch, and at most one refresh fetch per key starts every 5 seconds, so a
-token with a valid issuer and a bad signature cannot make the server hit the IdP on every request
-(it is rejected against the keys fetched moments ago). The window starts with any refresh fetch,
-successful or failed, so a stream of bad-signature tokens cannot keep an IdP that is down busy
-either. Inside it a token with a bad signature is a plain 401 against the keys held; the trade-off
-is that a key rotation within 5 seconds after a previous refresh waits at most 5 seconds before
-tokens signed with the new key validate. A refresh fetch that this request itself triggers and that
-fails (a connection error or timeout) is not a verdict on the token: that request gets the
-retryable 503. After a failed fetch, callers fail fast with its error for up to 5 seconds
-(capped by `OIDC_HTTP_TIMEOUT_SECONDS`) rather than each starting another fetch against an IdP that
-is down. All waiting is bounded by `2 * OIDC_HTTP_TIMEOUT_SECONDS + 5` seconds in total, after
-which the request is denied. The FastAPI bearer dependency uses the same helper,
-`validate_token_async`. The database lookups in the bearer path
+A refresh after a bad signature or an unknown `kid` only accepts keys from a fetch that began after
+it asked, a burst of them shares one fetch, and at most one refresh fetch per key starts every 5
+seconds, so a token with a valid issuer and a bad signature (or an invented `kid`) cannot make the
+server hit the IdP on every request. The cached keys stay in place until a fetch replaces them. The
+window starts with any refresh fetch, successful or failed. Inside it:
+
+- a token whose `kid` is **unknown** in the cached set is answered with the retryable
+  `503 TEMPORARILY_UNAVAILABLE` and `Retry-After`: it is likely a key rotation seen before the next
+  refresh may run, so it is not judged (nothing is granted);
+- a token whose `kid` is **known** and whose signature is wrong stays a plain 401: the key is held and
+  the signature is simply wrong.
+
+The trade-off is that a rotation within 5 seconds after a previous refresh waits at most 5 seconds
+before tokens signed with the new key validate. A refresh fetch that this request itself triggers and
+that fails (a connection error or timeout) is not a verdict on the token either: that request gets
+the same 503. After a failed fetch, callers fail fast with its error for up to 5 seconds (capped by
+`OIDC_HTTP_TIMEOUT_SECONDS`) rather than each starting another fetch against an IdP that is down. All
+waiting is bounded by `2 * OIDC_HTTP_TIMEOUT_SECONDS + 5` seconds in total, after which the request
+is denied. `AuthMiddleware` is the only place a bearer token is validated, through
+`validate_token_async`; the FastAPI dependencies validate nothing and are identity-only (they read what
+the middleware established, or the session). The database lookups in the bearer path
 (`_bearer_identity`, `_get_user_auth_facts`, provisioning) deliberately stay on the loop: they
 share the request task's context variables (`_BEARER_IDENTITY`, `_WORKLOAD_BEARER`), which a
 worker thread cannot write back, and the statement budget above is unchanged.
 
 A failed access-token credential is made to cost the same time whichever way it fails, but only while
-the timing difference exists. Carried-over legacy secrets keep werkzeug's default scrypt hash, which
-is far slower than the pbkdf2 of current tokens, so an unknown account or a wrong secret on a cheap
-row returns measurably sooner than one on a legacy row. The cheap pbkdf2 dummy always runs. While any
-legacy hash remains, a failed response is also padded, in the async layer, with `asyncio.sleep` up to
-the measured cost of one legacy verification (measured once, when legacy secrets are first seen).
-Whether any legacy hash remains is one lookup, taken at start-up and re-taken every hour whatever
-the answer was (no code path writes a legacy hash any more, but a restored or imported table could
-bring one back); while it is false nothing is padded.
+the timing difference exists. Carried-over legacy secrets (the rows the token migration left behind,
+which have no `token_prefix`; they are found by that, not by how their hash looks) keep whatever
+hash they were written with, and it can be far slower than the pbkdf2 of current tokens, so an
+unknown account or a wrong secret on a cheap row returns measurably sooner than one on a legacy row.
+The cheap pbkdf2 dummy always runs. While any legacy row remains, a failed response is also padded,
+in the async layer, with `asyncio.sleep` up to the measured cost of the slowest legacy hash actually
+present (one sample per distinct hash method, so a `pbkdf2:sha256:600000` row is measured as that and
+not as a fixed scrypt). The padding is counted from when the verification began on its thread, so
+time spent queued never eats into it.
+
+Whether legacy rows exist, and their cost, are found by a scan at start-up and then every hour on a
+background thread, whatever the answer was (no code path writes a legacy row any more, but a restored
+or imported table could bring one back). Nothing on the request path scans or measures: a failed
+credential adds no statement for it, and an empty secret opens no session at all. While no legacy row
+exists nothing is padded. Until the first scan has succeeded (it is retried every 30 seconds) nothing
+is padded either.
 
 The padding costs no CPU per junk request (a timer, not a hash) and holds no thread, so it cannot
 be switched off by keeping workers busy and a valid verification never queues behind it. Run the
@@ -103,9 +118,12 @@ token migration (re-issue or delete the carried-over secrets) to remove the timi
 altogether.
 
 The verification queue itself is bounded by `BASIC_AUTH_MAX_QUEUED` (default 512, `0` for unbounded
-as before). Past the bound a request gets the retryable 503, never a 401.
+as before; a negative value is refused at start-up). Past the bound a request gets the retryable 503,
+never a 401. There is no per-client limit: what a flood of bad credentials costs the server is
+unchanged from before (one verification thread, now with a bounded queue).
 
-The limit: a row hashed with other parameters than these two still costs what it costs.
+The limit: the padding brings every failure up to the slowest legacy hash, so a row cheaper than that
+but dearer than the cheap dummy is still equalised only up to the padding.
 
 A rejected basic-auth credential adds no statements: the reason (`TokenCheck`) comes from the
 lookup that already runs, and is only logged and audited (`auth.denied_bad_credentials`).

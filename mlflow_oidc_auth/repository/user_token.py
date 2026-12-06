@@ -19,6 +19,7 @@ The plaintext is returned exactly once, from :meth:`create` and :meth:`replace`,
 
 import secrets
 import threading
+import weakref
 import time
 from enum import Enum
 from dataclasses import dataclass
@@ -127,90 +128,77 @@ def parse_prefix(plaintext: str) -> Optional[str]:
 # spends both. Without this an unknown account returned measurably sooner than a wrong secret, and a
 # wrong secret on a cheap row sooner than on a legacy one, which tells a caller which it guessed.
 #
-# The legacy (scrypt) cost is not spent on a dummy: that would put CPU in the hands of anyone who can
-# send a junk request, and a cap on it could be kept busy to switch the equalisation off. Instead,
-# while a legacy secret exists, the async layer *waits* (``asyncio.sleep``, no thread, no CPU) until a
-# failed response has taken as long as one legacy verification (``legacy_padding_seconds``).
-#  * ``_legacy_secrets_exist``: no code path writes a legacy hash any more, so once none remains no
-#    padding is applied. The answer is taken at start-up and re-taken every hour, whatever it was (a
-#    restored or imported table could bring one back). Run the token migration (re-issue or delete
-#    the carried-over secrets) to get there.
-#  * the cost is measured once, when the flag is first seen true (start-up, normally).
+# The legacy cost is not spent on a dummy: that would put CPU in the hands of anyone who can send a
+# junk request, and a cap on it could be kept busy to switch the equalisation off. Instead, while a
+# legacy secret exists, the async layer *waits* (``asyncio.sleep``, no thread, no CPU) until a failed
+# response has taken as long as the slowest legacy verification present (``legacy_padding_seconds``).
+#  * A legacy row is what the token migration left behind: a carried-over secret, which has no
+#    ``token_prefix`` (every token issued since carries one). It is detected by that, never by what
+#    its hash looks like, so a carried-over secret hashed with any method or iteration count counts.
+#  * ``refresh_legacy_state`` finds those rows and measures the slowest hash actually present, once per
+#    distinct method string. It runs at start-up and then hourly on a background thread, never on a
+#    request: the failure path issues no statement for it, and only reads the cached answer.
 #
-# Remaining limit: rows hashed with other parameters than these two still cost what they cost.
+# Remaining limit: the cheap dummy covers the pbkdf2 of current tokens; the padding covers the
+# slowest legacy row. A row between the two still costs what it costs, up to the padding.
 _DUMMY_CHEAP_HASH = generate_password_hash("not-a-token", method=TOKEN_HASH_METHOD)
-_DUMMY_LEGACY_HASH = generate_password_hash("not-a-token")  # werkzeug's default, as legacy rows were written
 _CHEAP, _LEGACY = "cheap", "legacy"
 LEGACY_FLAG_TTL_SECONDS = 3600.0
+LEGACY_RETRY_SECONDS = 30.0
 _legacy_state: dict = {"exists": None, "checked": 0.0, "cost": 0.0}
 _legacy_lock = threading.Lock()
 
 
 def _hash_kind(token_hash: str) -> str:
-    """Which cost class a stored hash belongs to: the cheap pbkdf2 of new tokens, or anything else (legacy)."""
+    """Which cost class a stored hash belongs to for the cheap dummy: the cheap pbkdf2 of new tokens, or anything else."""
     return _CHEAP if isinstance(token_hash, str) and token_hash.startswith("pbkdf2:") else _LEGACY
 
 
-def _legacy_secrets_exist(session: Session) -> bool:
-    """Whether any token still carries a legacy (non-pbkdf2) hash. Cached for ``LEGACY_FLAG_TTL_SECONDS``.
-
-    One ``EXISTS``-style lookup, made at start-up and then at most once per TTL, only on a failed
-    credential and never on the success path the statement budget measures. The answer is
-    re-taken whatever it was, so a False is not trusted for the life of the process.
-
-    Parameters:
-        session: An open session to run the lookup in.
-
-    Returns:
-        True while a legacy hash may remain; False when none was found.
-    """
-    now = time.monotonic()
-    with _legacy_lock:
-        exists = _legacy_state["exists"]
-        if exists is not None and now - _legacy_state["checked"] < LEGACY_FLAG_TTL_SECONDS:
-            return bool(exists)
-    found = session.query(SqlUserToken.id).filter(~SqlUserToken.token_hash.startswith("pbkdf2:")).first() is not None
-    cost = _measure_legacy_cost() if found and not _legacy_state.get("cost") else None
-    with _legacy_lock:
-        _legacy_state.update(exists=found, checked=now)
-        if cost is not None:
-            _legacy_state["cost"] = cost
-    return found
-
-
-def _measure_legacy_cost() -> float:
-    """Seconds one legacy (scrypt) verification takes here: the faster of two runs, so a busy moment does not inflate it."""
+def _measure_hash_cost(token_hash: str) -> float:
+    """Seconds verifying a wrong secret against ``token_hash`` takes here: the faster of two runs, so a busy moment does not inflate it."""
     best = float("inf")
     for _ in range(2):
         started = time.perf_counter()
-        check_password_hash(_DUMMY_LEGACY_HASH, "not-a-token")
+        check_password_hash(token_hash, "not-a-token")
         best = min(best, time.perf_counter() - started)
     return best
 
 
-def legacy_padding_seconds() -> float:
-    """How long a failed basic-auth response must take at least, so it costs what a legacy verification does.
+def _scan_legacy_rows(session: Session) -> Tuple[bool, float]:
+    """Whether carried-over (prefix-less) secrets exist, and the cost of the slowest hash among them.
 
-    Reads only the cached state (no database access, no hashing): zero unless a legacy secret was
-    seen to exist.
+    Parameters:
+        session: An open session. This is the only place the legacy table is read.
 
     Returns:
-        The measured cost of one legacy verification while legacy secrets exist, else 0.0.
+        ``(exists, cost)``; ``cost`` is the slowest verification among the distinct hash methods present.
+    """
+    hashes = [h for (h,) in session.query(SqlUserToken.token_hash).filter(SqlUserToken.token_prefix.is_(None)).all()]
+    if not hashes:
+        return False, 0.0
+    one_per_method: dict = {}
+    for token_hash in hashes:
+        one_per_method.setdefault(str(token_hash).split("$", 1)[0], token_hash)
+    return True, max(_measure_hash_cost(h) for h in one_per_method.values())
+
+
+def legacy_padding_seconds() -> float:
+    """How long a failed basic-auth response must take at least, so it costs what the slowest legacy verification does.
+
+    Reads only the cached state (no database access, no hashing): zero unless a legacy secret was
+    seen to exist by the last scan.
+
+    Returns:
+        The measured cost while legacy secrets exist, else 0.0.
     """
     with _legacy_lock:
         return float(_legacy_state.get("cost") or 0.0) if _legacy_state.get("exists") else 0.0
 
 
-def _legacy_flag_is_fresh() -> bool:
-    """Whether the cached "do legacy secrets exist?" answer can still be used without a lookup."""
-    with _legacy_lock:
-        return _legacy_state["exists"] is not None and time.monotonic() - _legacy_state["checked"] < LEGACY_FLAG_TTL_SECONDS
-
-
 def note_legacy_hash_written() -> None:
-    """Forget the cached "no legacy secrets" answer: something wrote a hash that is not the cheap kind."""
+    """Record that a legacy-style row may now exist: pad with the last measured cost until the next scan says otherwise."""
     with _legacy_lock:
-        _legacy_state.update(exists=None, checked=0.0)
+        _legacy_state.update(exists=True)
 
 
 def _spend_a_verification(plaintext: object, already_spent: Optional[str]) -> None:
@@ -320,16 +308,47 @@ class UserTokenRepository:
     def __init__(self, session_maker):
         self._Session: Callable[..., Session] = session_maker
 
-    def warm_legacy_flag(self) -> None:
-        """Answer "do legacy secrets exist?" once at start-up, so no request pays for the lookup.
+    def refresh_legacy_state(self) -> bool:
+        """Scan for carried-over secrets and measure the slowest, off the request path.
 
-        Best effort: a failure here only means the first failed credential makes the lookup instead.
+        Returns:
+            True if the scan ran; False if it failed (the previous answer stands).
         """
         try:
             with self._Session(read_only=False) as session:
-                _legacy_secrets_exist(session)
+                exists, cost = _scan_legacy_rows(session)
         except Exception as e:
-            logger.debug("Could not read the legacy-secret flag at start-up: %s", type(e).__name__)
+            logger.debug("Could not scan for legacy secrets: %s", type(e).__name__)
+            return False
+        with _legacy_lock:
+            _legacy_state.update(exists=exists, cost=cost, checked=time.monotonic())
+        return True
+
+    def warm_legacy_flag(self) -> None:
+        """Scan once at start-up, then keep the answer fresh on a daemon thread; no request ever pays for it.
+
+        A failed scan is retried every ``LEGACY_RETRY_SECONDS``; a good one is repeated every
+        ``LEGACY_FLAG_TTL_SECONDS`` whatever it found (a restored or imported table could bring a
+        legacy secret back).
+        """
+        self.refresh_legacy_state()
+        if getattr(self, "_legacy_refresher", None) is not None:
+            return
+        reference = weakref.ref(self)
+        stop = threading.Event()
+
+        def loop() -> None:
+            wait = LEGACY_FLAG_TTL_SECONDS
+            while not stop.wait(wait):
+                repo = reference()
+                if repo is None:
+                    return
+                wait = LEGACY_FLAG_TTL_SECONDS if repo.refresh_legacy_state() else LEGACY_RETRY_SECONDS
+                del repo
+
+        thread = threading.Thread(target=loop, name="mlflow-oidc-legacy-token-scan", daemon=True)
+        self._legacy_refresher = thread
+        thread.start()
 
     @staticmethod
     def _lock_user(session, username: str) -> SqlUser:
@@ -496,11 +515,7 @@ class UserTokenRepository:
         caller, on the profile it reads anyway.
         """
         if not isinstance(plaintext, str) or not plaintext:
-            # No lookup is needed to reject this, so no session is opened while the flag is cached;
-            # it is opened only for the hourly refresh of the flag the padding reads.
-            if not _legacy_flag_is_fresh():
-                with self._Session(read_only=False) as session:
-                    _legacy_secrets_exist(session)
+            # No lookup is needed to reject this, so no session is opened.
             _spend_a_verification(plaintext, None)
             return TokenCheck.MALFORMED
         username = normalize_username(username)
@@ -523,18 +538,14 @@ class UserTokenRepository:
                 .first()
             )
             if found is None:
-                _legacy_secrets_exist(session)  # refreshes the flag the padding reads
                 _spend_a_verification(plaintext, None)
                 return TokenCheck.UNKNOWN_USER
             row = found[1]
             if row is None:
-                _legacy_secrets_exist(session)  # refreshes the flag the padding reads
                 _spend_a_verification(plaintext, None)
                 return TokenCheck.UNKNOWN
             if not check_password_hash(row.token_hash, plaintext):
                 kind = _hash_kind(row.token_hash)
-                if kind != _LEGACY:
-                    _legacy_secrets_exist(session)
                 _spend_a_verification(plaintext, kind)
                 return TokenCheck.MISMATCH
             if row.expires_at <= now:

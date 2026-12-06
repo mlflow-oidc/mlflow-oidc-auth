@@ -1,23 +1,26 @@
-"""The one place basic-auth credential verification runs, shared by the middleware and the FastAPI dependencies.
+"""The one place basic-auth credential verification runs: ``AuthMiddleware`` is the only authenticator.
+
+The FastAPI dependencies (``utils/request_helpers_fastapi.py``) verify nothing: they are identity-only,
+and read what the middleware established (or the session).
 
 Verifying an access token is a database read and a password hash, so it stays off the event loop and
 on a single thread (an unauthenticated caller must not be able to fan out verifications and exhaust
-the database pool). A single thread with an unbounded queue, though, lets a flood of bad credentials
-sit in front of valid ones indefinitely, so the queue is bounded: past the bound a request is told
+the database pool). Main had that one thread with an unbounded queue; the queue is now bounded by
+``BASIC_AUTH_MAX_QUEUED`` (default 512, 0 for unbounded as before): past the bound a request is told
 the service is busy (a retryable 503 through :class:`BasicAuthSaturated`), never that its
-credentials are wrong.
+credentials are wrong. There is no per-client limit: what a flood costs the server is unchanged from main.
 
-Equalising a failure's cost with a legacy verification takes no CPU and no thread: while legacy
-secrets exist, a failed verification is padded in the async layer with ``asyncio.sleep`` up to the
-measured cost of one legacy verify. Nothing can switch that off by keeping workers busy, and a junk
-request costs the server a timer, not a hash.
+Equalising a failure's cost with the slowest legacy verification takes no CPU and no thread: while
+legacy secrets exist, a failed verification is padded in the async layer with ``asyncio.sleep``,
+counted from when the verification began on its thread (not from when it queued). Nothing can switch
+that off by keeping workers busy, and a junk request costs the server a timer, not a hash.
 """
 
 import asyncio
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import Any, Callable
+from typing import Any, Callable, Tuple
 
 from mlflow_oidc_auth.auth import AuthUnavailable
 from mlflow_oidc_auth.config import config
@@ -32,6 +35,17 @@ _pending_lock = threading.Lock()
 
 class BasicAuthSaturated(AuthUnavailable):
     """The basic-auth verification queue is full; the request is not judged (fail closed, retryable)."""
+
+
+def _timed(check: Callable[[str, str], Any], username: str, password: str) -> Tuple[Any, float]:
+    """Run ``check`` and report when it began, measured on the verification thread.
+
+    The padding is counted from here, not from when the request queued, so a wait for the single
+    verification thread never eats into it (a failure answered after queueing must still cost as
+    much as the slowest legacy verification).
+    """
+    began = time.perf_counter()
+    return check(username, password), began
 
 
 async def _run_on_verifier(fn: Callable[..., Any], *args: Any) -> Any:
@@ -71,10 +85,9 @@ async def verify_basic_credential(check: Callable[[str, str], Any], username: st
     Raises:
         BasicAuthSaturated: The verification queue is full.
     """
-    started = time.perf_counter()
-    outcome = await _run_on_verifier(check, username, password)
+    outcome, began = await _run_on_verifier(_timed, check, username, password)
     if not outcome:
-        remaining = legacy_padding_seconds() - (time.perf_counter() - started)
+        remaining = legacy_padding_seconds() - (time.perf_counter() - began)
         if remaining > 0:
             await asyncio.sleep(remaining)
     return outcome

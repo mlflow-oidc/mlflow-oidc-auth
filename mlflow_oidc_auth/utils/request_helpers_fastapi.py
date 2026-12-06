@@ -200,7 +200,9 @@ async def get_username(request: Request) -> str:
     """
     try:
         return await get_authenticated_username(
-            request=request, basic_username=await get_username_from_basic_auth(None), bearer_username=await get_username_from_bearer_token(None)
+            request=request,
+            basic_username=await get_username_from_basic_auth(None, request),
+            bearer_username=await get_username_from_bearer_token(None, request),
         )
     except HTTPException as e:
         # Convert FastAPI exception to MLflow exception for backward compatibility
@@ -241,7 +243,9 @@ async def is_authenticated(request: Request) -> bool:
     """
     try:
         username = await get_authenticated_username(
-            request=request, basic_username=await get_username_from_basic_auth(None), bearer_username=await get_username_from_bearer_token(None)
+            request=request,
+            basic_username=await get_username_from_basic_auth(None, request),
+            bearer_username=await get_username_from_bearer_token(None, request),
         )
         return bool(username)
     except HTTPException:

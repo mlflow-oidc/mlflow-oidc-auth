@@ -413,6 +413,17 @@ class TestUnprotectedPrefixesAreNotAnAuthenticationPath:
 
         asyncio.run(run())
 
+    def test_get_username_and_is_authenticated_return_the_middleware_identity(self):
+        from mlflow_oidc_auth.utils.request_helpers_fastapi import get_username, is_authenticated
+
+        async def run():
+            request = MagicMock(spec=Request)
+            request.state = MagicMock(username="established@example.com")
+            assert await get_username(request) == "established@example.com"
+            assert await is_authenticated(request) is True
+
+        asyncio.run(run())
+
     def test_a_valid_session_still_authenticates(self):
         from fastapi.testclient import TestClient
 

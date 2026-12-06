@@ -65,8 +65,8 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 
 # Basic auth used to run synchronously on the ASGI event loop, which limited each worker to one
 # database/hash verification at a time while also blocking every unrelated request (issue #244).
-# Verification now runs on the one bounded thread shared with the FastAPI dependencies
-# (``basic_auth_pool``): one at a time, a bounded queue, and a retryable 503 when it is full.
+# Verification now runs on the one bounded thread in ``basic_auth_pool``: one at a time, a bounded
+# queue, and a retryable 503 when it is full. The FastAPI dependencies verify nothing (identity-only).
 _BASIC_AUTH_EXECUTOR = basic_auth_pool._BASIC_AUTH_EXECUTOR  # kept under its old name for the tests that inspect it
 
 

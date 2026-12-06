@@ -453,6 +453,25 @@ class TestBasicAuthVerificationIsBoundedAndNeverStarvedByDummies:
             await asyncio.gather(*failures, return_exceptions=True)
 
     @pytest.mark.asyncio
+    async def test_queue_delay_does_not_eat_the_padding(self):
+        from mlflow_oidc_auth import basic_auth_pool
+
+        sleeps = []
+
+        async def fake_sleep(seconds):
+            sleeps.append(seconds)
+
+        release = threading.Event()
+        blocker = asyncio.get_running_loop().run_in_executor(basic_auth_pool._BASIC_AUTH_EXECUTOR, release.wait, 10)
+        with patch.object(basic_auth_pool.asyncio, "sleep", fake_sleep), patch.object(basic_auth_pool, "legacy_padding_seconds", return_value=0.5):
+            waiting = asyncio.ensure_future(basic_auth_pool.verify_basic_credential(lambda u, p: TokenCheck.MISMATCH, "a", "b"))
+            await asyncio.get_running_loop().run_in_executor(None, time.sleep, 0.3)  # it sits in the queue for 0.3s
+            release.set()
+            await blocker
+            await waiting
+        assert len(sleeps) == 1 and sleeps[0] > 0.4, f"the 0.3s queue wait must not be subtracted: {sleeps}"
+
+    @pytest.mark.asyncio
     async def test_the_cap_is_a_setting_and_zero_never_sheds(self):
         from mlflow_oidc_auth import basic_auth_pool
 
@@ -505,3 +524,13 @@ class TestUnknownAccountRecordCarriesNoHash:
         recorded = mw._claimed_for_record(name, False)
         assert recorded == f"redacted(len={bucket})"
         assert "sha256" not in recorded and name not in recorded
+
+
+def test_a_negative_queue_cap_is_rejected_at_start_up():
+    from mlflow_oidc_auth.config import AppConfig
+
+    with patch.dict("os.environ", {"BASIC_AUTH_MAX_QUEUED": "-1"}):
+        with pytest.raises(ValueError, match="BASIC_AUTH_MAX_QUEUED"):
+            AppConfig()
+    with patch.dict("os.environ", {"BASIC_AUTH_MAX_QUEUED": "0"}):
+        assert AppConfig().BASIC_AUTH_MAX_QUEUED == 0

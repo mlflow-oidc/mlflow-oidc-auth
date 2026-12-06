@@ -422,10 +422,8 @@ def _write_scrypt_secret(store, username: str, secret: str, reset_flag: bool = T
     from mlflow_oidc_auth.db.models import SqlUser, SqlUserToken
     from mlflow_oidc_auth.repository import user_token
 
-    # The row is there before the server starts, as in a deployment that still holds one: the
-    # start-up answer is "yes". (Inserted after init_db here, so say so.)
     if reset_flag:
-        user_token._legacy_state.update(exists=None, checked=0.0)
+        user_token._legacy_state.update(exists=None, checked=0.0, cost=0.0)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     with store.engine.begin() as conn:
         user_id = conn.execute(SqlUser.__table__.select().where(SqlUser.__table__.c.username == username)).fetchone().id
@@ -477,15 +475,10 @@ class TestEveryFailurePathCostsTheSame:
                 assert store.user_token_repo.check(*ok)
             assert verify.call_count == 1
 
-    def test_the_dummy_for_legacy_secrets_is_werkzeugs_default_scheme(self):
-        from werkzeug.security import generate_password_hash
-
+    def test_the_cheap_dummy_is_the_cheap_scheme(self):
         from mlflow_oidc_auth.repository import user_token
 
-        default_method = generate_password_hash("x").split("$")[0]
-        assert user_token._DUMMY_LEGACY_HASH.split("$")[0] == default_method
         assert user_token._DUMMY_CHEAP_HASH.startswith("pbkdf2:sha256:1000$")
-        assert user_token._hash_kind(user_token._DUMMY_LEGACY_HASH) == "legacy"
 
 
 class TestLegacyPaddingOnlyWhileLegacySecretsExist:
@@ -498,6 +491,7 @@ class TestLegacyPaddingOnlyWhileLegacySecretsExist:
         from mlflow_oidc_auth.repository import user_token
 
         _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
+        store.user_token_repo.warm_legacy_flag()
         real = user_token.check_password_hash
         for user, secret in (
             (ALICE, good[:-1] + "A" if good[-1] != "A" else good[:-1] + "B"),
@@ -532,51 +526,83 @@ class TestLegacyPaddingOnlyWhileLegacySecretsExist:
         assert user_token._legacy_state["exists"] is True
         assert user_token.legacy_padding_seconds() > 0
 
-    def test_the_answer_is_retaken_after_the_ttl_whatever_it_was(self, store):
+    def test_the_scan_is_retaken_in_the_background_whatever_it_found(self, store):
         from mlflow_oidc_auth.repository import user_token
 
-        _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
-        assert not store.user_token_repo.check("nobody@example.com", good)
+        store.user_token_repo.warm_legacy_flag()
         assert user_token._legacy_state["exists"] is False
         _write_scrypt_secret(store, BOB, LEGACY_SECRET, reset_flag=False)  # an imported or restored table
-        assert not store.user_token_repo.check("nobody@example.com", good)
-        assert user_token._legacy_state["exists"] is False, "within the TTL the cached answer stands"
-        user_token._legacy_state["checked"] -= user_token.LEGACY_FLAG_TTL_SECONDS + 1
-        assert not store.user_token_repo.check("nobody@example.com", good)
-        assert user_token._legacy_state["exists"] is True, "a False is not trusted for the life of the process"
+        assert user_token._legacy_state["exists"] is False, "nothing on the request path rescans"
+        assert store.user_token_repo.refresh_legacy_state()  # what the hourly thread runs
+        assert user_token._legacy_state["exists"] is True and user_token.legacy_padding_seconds() > 0
         assert user_token.LEGACY_FLAG_TTL_SECONDS >= 3600
+        assert store.user_token_repo._legacy_refresher.daemon
 
-    def test_writing_a_non_pbkdf2_hash_forgets_the_cached_answer(self):
+    def test_a_failure_after_the_ttl_expires_issues_no_extra_statement(self, store):
+        from sqlalchemy import event
+
         from mlflow_oidc_auth.repository import user_token
 
-        user_token._legacy_state.update(exists=False, checked=1e12)
-        user_token.note_legacy_hash_written()
-        assert user_token._legacy_state["exists"] is None
+        _write_scrypt_secret(store, BOB, LEGACY_SECRET)
+        store.user_token_repo.warm_legacy_flag()
+        statements = []
+        event.listen(
+            store.engine,
+            "before_cursor_execute",
+            lambda *a: statements.append(a[2]) if a[2].lstrip().upper().startswith(("SELECT", "INSERT", "UPDATE")) else None,
+        )
+        store.user_token_repo.check("nobody@example.com", "x")
+        first = len(statements)
+        user_token._legacy_state["checked"] -= user_token.LEGACY_FLAG_TTL_SECONDS + 1  # expired
+        store.user_token_repo.check("nobody@example.com", "x")
+        assert len(statements) - first == first == 1, statements
+        statements.clear()
+        store.user_token_repo.check(ALICE, "")
+        assert statements == [], "an empty secret needs no statement at all"
 
-    def test_an_empty_secret_opens_no_session_while_the_flag_is_cached(self, store):
+    def test_noting_a_written_legacy_row_pads_until_the_next_scan(self):
+        from mlflow_oidc_auth.repository import user_token
+
+        user_token._legacy_state.update(exists=False, cost=0.25)
+        user_token.note_legacy_hash_written()
+        assert user_token.legacy_padding_seconds() == 0.25
+
+    def test_an_empty_secret_opens_no_session(self, store):
         from unittest.mock import patch
 
         from mlflow_oidc_auth.repository import user_token
 
-        store.user_token_repo.warm_legacy_flag()
-        assert user_token._legacy_flag_is_fresh()
         with patch.object(store.user_token_repo, "_Session", side_effect=AssertionError("a session was opened")):
             assert store.user_token_repo.check(ALICE, "") is user_token.TokenCheck.MALFORMED
             assert store.user_token_repo.check(ALICE, None) is user_token.TokenCheck.MALFORMED
-        user_token._legacy_state["checked"] -= user_token.LEGACY_FLAG_TTL_SECONDS + 1
-        assert store.user_token_repo.check(ALICE, "") is user_token.TokenCheck.MALFORMED  # the hourly refresh may open one
-        assert user_token._legacy_flag_is_fresh()
 
-    def test_the_lookup_is_cached_between_failures(self, store):
-        _write_scrypt_secret(store, BOB, LEGACY_SECRET)
-        statements = []
-        from sqlalchemy import event
+    def test_a_slow_pbkdf2_legacy_row_is_detected_by_what_it_is_and_measured(self, store):
+        from datetime import datetime, timezone
 
-        event.listen(store.engine, "before_cursor_execute", lambda *a: statements.append(a[2]))
-        store.user_token_repo.check("nobody@example.com", "x")
-        first = len(statements)
-        store.user_token_repo.check("nobody@example.com", "x")
-        assert len(statements) - first == first - 1, "the second failure repeats the lookup but not the flag query"
+        from werkzeug.security import generate_password_hash
+
+        from mlflow_oidc_auth.db.models import SqlUser, SqlUserToken
+        from mlflow_oidc_auth.repository import user_token
+
+        slow = generate_password_hash(LEGACY_SECRET, method="pbkdf2:sha256:600000")
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        with store.engine.begin() as conn:
+            user_id = conn.execute(SqlUser.__table__.select().where(SqlUser.__table__.c.username == BOB)).fetchone().id
+            conn.execute(
+                SqlUserToken.__table__.insert().values(
+                    user_id=user_id,
+                    name="default",
+                    token_prefix=None,
+                    token_hash=slow,
+                    created_at=now,
+                    created_by=BOB,
+                    expires_at=now.replace(year=now.year + 1),
+                )
+            )
+        assert user_token._hash_kind(slow) == "cheap", "its hash looks cheap by prefix; it must still be found"
+        assert store.user_token_repo.refresh_legacy_state()
+        assert user_token._legacy_state["exists"] is True
+        assert user_token.legacy_padding_seconds() >= user_token._measure_hash_cost(slow) * 0.5 > 0.02, "the slow pbkdf2 cost, not a fixed scrypt"
 
 
 def test_the_flag_is_warmed_at_start_up_so_a_failed_credential_adds_no_statement(tmp_path):
@@ -587,7 +613,7 @@ def test_the_flag_is_warmed_at_start_up_so_a_failed_credential_adds_no_statement
 
     fresh = SqlAlchemyStore()
     fresh.init_db(f"sqlite:///{tmp_path / 'warm.db'}")
-    assert user_token._legacy_state["exists"] is False  # decided during init_db
+    assert user_token._legacy_state["exists"] is False  # scanned during init_db
     statements = []
     event.listen(fresh.engine, "before_cursor_execute", lambda *a: statements.append(a[2]))
     assert not fresh.user_token_repo.check("nobody@example.com", "mlf_00000000_" + "x" * 43)
