@@ -3791,3 +3791,75 @@ class TestPass46:
                     pass
             assert seen["thread"] is not threading.main_thread()
         assert "could not be initialised at startup" in caplog.text
+
+
+class TestPass47:
+    @pytest.mark.asyncio
+    async def test_an_anonymous_request_never_touches_the_pool(self):
+
+        from mlflow_oidc_auth.routers import auth as auth_router
+        from mlflow_oidc_auth.routers import ui as ui_router
+        from mlflow_oidc_auth.utils import request_helpers_fastapi as helpers
+
+        request = MagicMock()
+        request.session = {}
+        request.state = MagicMock(spec=[])  # no username or is_admin
+        with patch.object(mw._AUTH_DB_POOL, "run", side_effect=AssertionError("the pool was used")):
+            assert await ui_router._authenticated_for_bootstrap(request) is False
+            assert await helpers.get_username_from_session(request) is None
+            assert await auth_router.resolve_session_row("") is None
+            assert await auth_router.resolve_session_row(None) is None
+            assert await auth_router._logout_context(request, None) == (auth_router.DEFAULT_PROVIDER_ID, None)
+            status = await auth_router.auth_status(request)
+        assert b'"authenticated":false' in status.body.replace(b" ", b"")
+
+    @pytest.mark.asyncio
+    async def test_get_is_admin_uses_the_middlewares_answer_and_does_no_second_lookup(self):
+        from mlflow_oidc_auth.utils import request_helpers_fastapi as helpers
+
+        for flag in (True, False):
+            request = MagicMock()
+            request.state = MagicMock(username="a@x", is_admin=flag)
+            with patch.object(mw._AUTH_DB_POOL, "run", side_effect=AssertionError("second lookup")):
+                assert await helpers.get_is_admin(request) is flag
+        # not a bool, or another user's flag: the lookup is made
+        calls = []
+
+        async def run(fn, *args, timeout=None):
+            calls.append(args)
+            return MagicMock(is_admin=True)
+
+        for state in (MagicMock(username="a@x", is_admin="yes"), MagicMock(username="other@x", is_admin=False)):
+            request = MagicMock()
+            request.state = state
+            with patch.object(helpers, "get_username", AsyncMock(return_value="a@x")), patch.object(mw._AUTH_DB_POOL, "run", run):
+                assert await helpers.get_is_admin(request) is True
+        assert len(calls) == 2
+
+    @pytest.mark.asyncio
+    async def test_scim_store_failure_is_a_503_not_counted_and_a_bad_token_stays_401(self):
+        from fastapi import HTTPException
+        from sqlalchemy import exc as sa_exc
+
+        from mlflow_oidc_auth import dependencies
+
+        request = MagicMock()
+        request.headers = {"authorization": "Bearer tok"}
+        request.scope = {}
+        request.state = MagicMock()
+        fake_store = MagicMock()
+        fake_store.authenticate_scim_token.side_effect = sa_exc.OperationalError("SELECT", {}, Exception("connection refused"))
+        with (
+            patch("mlflow_oidc_auth.store.store", fake_store),
+            patch.object(dependencies.scim_auth_failure_limiter, "allow", side_effect=AssertionError("counted")),
+            patch.object(dependencies.scim_auth_failure_audit, "record", side_effect=AssertionError("audited")),
+        ):
+            with pytest.raises(HTTPException) as caught:
+                await dependencies.require_scim_token(request)
+        assert caught.value.status_code == 503 and "Retry-After" in caught.value.headers
+        fake_store.authenticate_scim_token.side_effect = None
+        fake_store.authenticate_scim_token.return_value = None
+        with patch("mlflow_oidc_auth.store.store", fake_store):
+            with pytest.raises(HTTPException) as caught:
+                await dependencies.require_scim_token(request)
+        assert caught.value.status_code == 401

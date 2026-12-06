@@ -255,12 +255,14 @@ async def resolve_session_row(session_id: str):
         session_id: The opaque server-side session id.
 
     Returns:
-        The resolved session, or None.
+        The resolved session, or None (also, without touching the pool, for an empty ``session_id``).
 
     Raises:
         AuthUnavailable: The pool is saturated or shut down, or the lookup did not finish in time.
         Exception: Whatever the store raised.
     """
+    if not session_id:
+        return None  # no session to look up: never a hop to the pool
     from mlflow_oidc_auth.middleware.auth_middleware import _AUTH_DB_POOL, PROVISION_WAIT_SECONDS
 
     return await _AUTH_DB_POOL.run(lambda sid: store.resolve_auth_session(sid), session_id, timeout=PROVISION_WAIT_SECONDS)

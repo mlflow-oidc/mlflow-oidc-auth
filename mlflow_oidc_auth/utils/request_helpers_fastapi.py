@@ -78,11 +78,15 @@ async def get_username_from_session(request: Request) -> Optional[str]:
         from mlflow_oidc_auth.store import store
 
         session = request.session
+        session_id = session.get("session_id", "")
+        if not session_id:
+            logger.debug("No username found in request state or session")
+            return None  # an anonymous request: no hop to the pool
         # Off the event loop, on the pool of the other auth-path lookups; a failure is not a session (fail closed).
         from mlflow_oidc_auth.middleware.auth_middleware import _AUTH_DB_POOL, PROVISION_WAIT_SECONDS
 
         # The attribute is resolved in the worker: on a lazy store, reading it here would initialise the store on the loop.
-        resolved = await _AUTH_DB_POOL.run(lambda sid: store.resolve_auth_session(sid), session.get("session_id", ""), timeout=PROVISION_WAIT_SECONDS)
+        resolved = await _AUTH_DB_POOL.run(lambda sid: store.resolve_auth_session(sid), session_id, timeout=PROVISION_WAIT_SECONDS)
         # ``resolve`` reports the account's active flag rather than filtering on it, so the
         # middleware can tell "no session" from "deactivated user" and audit the latter. This
         # helper has no such need and must not treat a deactivated user as authenticated —
@@ -182,6 +186,12 @@ async def get_is_admin(request: Request) -> bool:
     """
 
     username = await get_username(request=request)
+    # The middleware's own, freshly read answer for this request (set only after it authenticated the caller; nothing a
+    # client sends reaches it): no second lookup. Anything but a real bool, or a different user, is not it.
+    state = getattr(request, "state", None)
+    state_admin = getattr(state, "is_admin", None)
+    if isinstance(state_admin, bool) and getattr(state, "username", None) == username:
+        return state_admin
     from mlflow_oidc_auth.middleware.auth_middleware import _AUTH_DB_POOL, PROVISION_WAIT_SECONDS
 
     def lookup(name: str):

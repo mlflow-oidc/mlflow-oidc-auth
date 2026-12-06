@@ -627,7 +627,8 @@ async def require_scim_token(request: Request):
 
     Raises:
         HTTPException: 401 with ``WWW-Authenticate: Bearer`` when the token is missing, unknown,
-            revoked or expired; 429 when the token has exhausted its rate budget.
+            revoked or expired; 429 when the token has exhausted its rate budget; 503 with ``Retry-After`` when the
+            store could not be read (not counted as a failed authentication).
     """
     import asyncio
 
@@ -641,7 +642,10 @@ async def require_scim_token(request: Request):
         try:
             # Hash verification and a database round trip: off the event loop.
             record = await asyncio.get_running_loop().run_in_executor(None, store.authenticate_scim_token, presented.strip())
-        except Exception:
+        except Exception as e:
+            # A store that cannot answer is not a verdict on the token: a retryable 503, and not counted as a failed
+            # authentication. Raised before the limiter below.
+            raise_503_if_not_judged(e)
             # Fail closed. Nothing about the failure is returned to the caller.
             record = None
     if record is None:
