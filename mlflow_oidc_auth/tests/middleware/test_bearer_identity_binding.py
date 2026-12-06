@@ -1000,3 +1000,61 @@ class TestDefaultProviderBinding:
             patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
         ):
             assert "could not be checked" in _external_binding_denial("svc@x", MagicMock(id="p1"), "s", False)
+
+
+class TestAdoptionIsSerialized:
+    def test_two_identities_racing_for_one_unbound_account_bind_exactly_one(self):
+        import threading
+        import time as _time
+
+        rows = []
+        rows_lock = threading.Lock()
+
+        class Repo:
+            def list_identities_for_username(self, name):
+                with rows_lock:
+                    return list(rows)
+
+            def link(self, provider_id, subject, name, allow_additional_provider=False):
+                _time.sleep(0.1)  # a slow write: without the stripe lock both pass the "unbound" check first
+                with rows_lock:
+                    rows.append((provider_id, subject))
+
+            def providers_in_email_domain(self, domain, exclude_username=None):
+                return []
+
+        provider_a = MagicMock(id="a", bearer_adopts_unbound_accounts=True)
+        provider_b = MagicMock(id="b", bearer_adopts_unbound_accounts=True)
+        outcomes = {}
+        fake_store = MagicMock(user_identity_repo=Repo(), has_user=MagicMock(return_value=True))
+
+        decision = MagicMock()
+        decision.resolution = auth_middleware_resolution_create()
+        with (
+            patch.object(auth_middleware, "store", fake_store),
+            patch.object(auth_middleware, "_unbound_person", return_value=True),
+            patch.object(auth_middleware, "_is_service_account", return_value=False),
+            patch("mlflow_oidc_auth.identity_resolution.resolve_identity", return_value=decision),
+            patch.object(auth_middleware, "emit_audit_event"),
+            patch("mlflow_oidc_auth.provisioning_policy._squats_a_domain", return_value=None),
+        ):
+            threads = [
+                threading.Thread(
+                    target=lambda p=p, s=s: outcomes.__setitem__(p.id, auth_middleware._resolve_bearer_identity(p, s, {"sub": s}, "someone@example.com"))
+                )
+                for p, s in ((provider_a, "sub-a"), (provider_b, "sub-b"))
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(10)
+        assert len(rows) == 1, rows
+        winners = [pid for pid, (name, creating) in outcomes.items() if name == "someone@example.com"]
+        losers = [pid for pid, (name, creating) in outcomes.items() if name is None]
+        assert len(winners) == 1 and len(losers) == 1, outcomes
+
+
+def auth_middleware_resolution_create():
+    from mlflow_oidc_auth.identity_resolution import Resolution
+
+    return Resolution.CREATE

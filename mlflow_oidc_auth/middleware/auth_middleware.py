@@ -165,6 +165,8 @@ _BINDING_LOCKS = [threading.Lock() for _ in range(64)]
 
 
 # Misconfiguration or a missing schema: waiting does not fix it, so it is a 401 logged at ERROR.
+# Operational errors that are routine under load: answered 503 without the ERROR line unclassified ones get.
+_KNOWN_TRANSIENT_STORE_MARKERS = ("database is locked", "database table is locked", "busy")
 _PERMANENT_STORE_MARKERS = (
     "password authentication failed",
     "authentication failed",
@@ -265,6 +267,8 @@ def _is_unavailable_one(error: BaseException) -> bool:
     text = str(original if original is not None else error).lower()
     if any(marker in text for marker in _PERMANENT_STORE_MARKERS):
         return False
+    if any(marker in text for marker in _KNOWN_TRANSIENT_STORE_MARKERS):
+        return True  # known and routine (a busy SQLite file, a lock wait): a 503 with no ERROR line
     # An operational error with no code and no explicit credential or setup fault is the database
     # being unwell, not the caller being wrong: transient. Only the markers above are permanent. It is
     # logged (parameter-free) so an operator can add a marker for it, once per window.
@@ -903,8 +907,14 @@ def _resolve_bearer_identity(provider, subject: str, payload, username: str) -> 
             if adoptable and _adoptable_by(provider, username):
                 # The provider opted in: bind the account to this identity on first use (for one
                 # its bearer provisioning created before identities were bound), so afterwards
-                # only this identity reaches it.
-                store.user_identity_repo.link(provider.id, subject, username, allow_additional_provider=True)
+                # only this identity reaches it. Serialized per username, and checked again inside the
+                # lock: of two identities racing for one unbound account exactly one binds it. An
+                # account already bound never gets here, so the bound steady state takes no lock.
+                with _BINDING_LOCKS[hash(username) % len(_BINDING_LOCKS)]:
+                    if not _adoptable_by(provider, username):
+                        logger.warning("Refusing a bearer token from provider '%s': the account was bound to another identity first", provider.id)
+                        return None, False  # a genuine decision: cached by the caller
+                    store.user_identity_repo.link(provider.id, subject, username, allow_additional_provider=True)
                 logger.info("Bound an unbound account to provider '%s' on its first bearer use", provider.id)
                 emit_audit_event(
                     "auth.identity_adopted", actor=username, resource_type="user", resource_id=username, detail={"provider": provider.id, "method": "bearer"}

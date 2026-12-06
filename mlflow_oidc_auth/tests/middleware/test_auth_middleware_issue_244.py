@@ -1751,3 +1751,14 @@ class TestUnclassifiedOperationalErrors:
         records = [r for r in caplog.records if "Unrecognised database operational error" in r.getMessage()]
         assert [r.levelno for r in records] == [logging.ERROR, logging.DEBUG, logging.DEBUG, logging.DEBUG]
         assert "topsecret" not in caplog.text and "SELECT" not in caplog.text and "OperationalError (Exception)" in caplog.text
+
+
+class TestRoutineBusyErrorsAreQuiet:
+    @pytest.mark.parametrize("text", ["database is locked", "database table is locked", "database is busy"])
+    def test_known_transient_errors_are_503_without_an_error_line(self, text, caplog):
+        from sqlalchemy.exc import OperationalError
+
+        mw._refusal_log.clear()
+        with caplog.at_level(logging.DEBUG, logger=mw.logger.name):
+            assert mw._is_store_unavailable(OperationalError("s", {}, Exception(text)))
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
