@@ -79,9 +79,9 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 def _auth_db_workers() -> int:
     """Threads for the auth-facts pool: at most 8, and never more than the database pool can serve.
 
-    Each worker holds a connection while it queries, and the 2 provisioning threads and the basic-auth
-    thread need theirs, so the workers get the SQLAlchemy pool's capacity (``size + max_overflow``,
-    SQLAlchemy's own defaults of 5 and 10 where a setting is 0) less those 3, and at least 1. A
+    Each worker holds a connection while it queries, and the 2 provisioning threads, the 2 basic-auth
+    lookup threads and the verification thread need theirs, so the workers get the SQLAlchemy pool's capacity (``size + max_overflow``,
+    SQLAlchemy's own defaults of 5 and 10 where a setting is 0) less those 5, and at least 1. A
     thread without a connection waits for ``pool_timeout`` and then fails as a 503. SQLite uses the
     same arithmetic; its connections are cheap.
 
@@ -90,7 +90,7 @@ def _auth_db_workers() -> int:
     """
     size = int(getattr(config, "DB_POOL_SIZE", 0) or 0) or 5
     overflow = int(getattr(config, "DB_POOL_MAX_OVERFLOW", 0) or 0) or 10
-    return max(1, min(8, size + overflow - 3))
+    return max(1, min(8, size + overflow - 5))
 
 
 _AUTH_DB_POOL = BoundedPool(workers=_auth_db_workers(), name="mlflow-oidc-auth-db", max_queued=lambda: config.AUTH_DB_MAX_QUEUED)
@@ -289,6 +289,31 @@ def _authenticate_basic_auth_sync(username: str, password: str) -> Union[TokenCh
     if callable(check):
         return check(username, password)
     return bool(store.authenticate_user(username, password))
+
+
+def _real_store():
+    """The real :class:`SqlAlchemyStore` behind the lazy proxy, or None for any other store (a test double, an older store).
+
+    Called on a worker thread: resolving the lazy store can initialise it.
+
+    Returns:
+        The store that has the two-stage access-token check, or None.
+    """
+    from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
+
+    instance = store._get_instance() if hasattr(type(store), "_get_instance") else store
+    return instance if isinstance(instance, SqlAlchemyStore) else None
+
+
+def _basic_lookup_sync(username: str, password: str):
+    """Stage one of a basic-auth check: the query. Returns a ``TokenCheck`` for junk, a candidate, or ``RUN_UNSPLIT``."""
+    real = _real_store()
+    return basic_auth_pool.RUN_UNSPLIT if real is None else real.lookup_user_token(username, password)
+
+
+def _basic_verify_sync(candidate, password: str):
+    """Stage two of a basic-auth check: the hash verification of what stage one found."""
+    return _real_store().verify_user_token(candidate, password)
 
 
 #: Set while authenticating when a bearer token came from a non-interactive provider (a Kubernetes
@@ -888,7 +913,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
             # Store initialization, SQLAlchemy, and password verification are synchronous. Keep
             # them off the ASGI event loop; the dedicated executor preserves the previous
             # one-verification-per-process bound.
-            outcome = await basic_auth_pool.verify_basic_credential(_authenticate_basic_auth_sync, username.lower(), password)
+            outcome = await basic_auth_pool.verify_basic_credential_staged(
+                _basic_lookup_sync, _basic_verify_sync, _authenticate_basic_auth_sync, username.lower(), password
+            )
         except AuthUnavailable as e:
             # The verification queue is full: the credential was not judged. Retryable, not a 401.
             _log_refusal("basic", "Basic auth refused, verification queue full: %s" % type(e).__name__)
@@ -1869,3 +1896,25 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # send `application/json` or `*/*`; navigations send `text/html,...`.
         accept = request.headers.get("accept", "").lower()
         return "text/html" in accept
+
+
+def _reset_after_fork() -> None:
+    """In a forked child: fresh locks, no provisioning in flight, empty windows' locks, fresh pools.
+
+    A lock another thread held at ``fork`` stays held forever in the child, and the parent's worker
+    threads are gone, so everything process-wide that a thread could be holding is replaced.
+    """
+    global _provisioning_lock, _refusal_log_lock, _denial_audit_lock, _bad_credentials_lock
+    _provisioning_lock = threading.Lock()
+    _PROVISIONING.clear()
+    _PROVISION_LOCKS[:] = [threading.Lock() for _ in range(len(_PROVISION_LOCKS))]
+    _BINDING_LOCKS[:] = [threading.Lock() for _ in range(len(_BINDING_LOCKS))]
+    _refusal_log_lock = threading.Lock()
+    _denial_audit_lock = threading.Lock()
+    _bad_credentials_lock = threading.Lock()
+    _AUTH_DB_POOL.reset_after_fork()
+    _PROVISION_POOL.reset_after_fork()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_after_fork)

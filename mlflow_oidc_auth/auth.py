@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import threading
+import os
 import re
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -1542,3 +1543,27 @@ async def _validate_token_attempts(token: str, validator: Callable[[str], Any]) 
             if again.lead is not None:
                 _abandon_flight(again.lead)
             raise JwksUnavailable("identity provider keys not available yet") from again
+
+
+def _reset_after_fork() -> None:
+    """In a forked child: fresh locks, no in-flight fetches, no pending counts, a fresh executor.
+
+    Threads do not survive a fork, so a flight the parent was running would never finish and a lock
+    another thread held would stay held. The cached keys and the windows are kept (they are data).
+    """
+    global _jwks_cache_lock, _provider_jwks_lock, _jwks_flights_lock, _fetch_fault_log_lock, _unknown_kid_log_lock
+    global _bad_signature_log_lock, _bearer_pending_lock, _bearer_pending, _BEARER_AUTH_EXECUTOR
+    _jwks_cache_lock = threading.Lock()
+    _provider_jwks_lock = threading.Lock()
+    _jwks_flights_lock = threading.Lock()
+    _fetch_fault_log_lock = threading.Lock()
+    _unknown_kid_log_lock = threading.Lock()
+    _bad_signature_log_lock = threading.Lock()
+    _bearer_pending_lock = threading.Lock()
+    _bearer_pending = 0
+    _jwks_flights.clear()
+    _BEARER_AUTH_EXECUTOR = ThreadPoolExecutor(max_workers=_BEARER_AUTH_WORKERS, thread_name_prefix="mlflow-oidc-bearer-auth")
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_after_fork)

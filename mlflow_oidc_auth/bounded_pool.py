@@ -35,8 +35,20 @@ class BoundedPool:
 
     def __init__(self, workers: int, name: str, max_queued: Callable[[], int] = lambda: 0) -> None:
         self._workers = workers
+        self._name = name
         self._max_queued = max_queued
         self._executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix=name)
+        self._pending = 0
+        self._lock = threading.Lock()
+
+    def reset_after_fork(self) -> None:
+        """Forget the parent's threads, queue and counters, in a child process right after ``fork``.
+
+        Threads do not survive a fork and a lock another thread held stays held, so the executor, the
+        lock and the pending count are replaced by fresh ones; the new executor starts its threads on
+        first use.
+        """
+        self._executor = ThreadPoolExecutor(max_workers=self._workers, thread_name_prefix=self._name)
         self._pending = 0
         self._lock = threading.Lock()
 

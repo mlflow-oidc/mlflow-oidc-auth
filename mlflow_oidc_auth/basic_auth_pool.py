@@ -10,6 +10,12 @@ the database pool). Main had that one thread with an unbounded queue; the queue 
 the service is busy (a retryable 503 through :class:`BasicAuthSaturated`), never that its
 credentials are wrong. There is no per-client limit: what a flood costs the server is unchanged from main.
 
+A junk credential (no such account, no such prefix, or empty) never reaches the verification thread:
+its one cheap query runs on a small lookup pool (the session closed before anything else happens), and
+its timing is matched to a real verification with ``asyncio.sleep``, which holds no thread and no
+connection. Only a credential whose account and prefix match pays a real hash on the verification
+thread, bounded by ``BASIC_AUTH_MAX_QUEUED`` when that is set. On main the same hash blocked the event loop.
+
 Equalising a failure's cost with the slowest legacy verification takes no CPU and no thread: while
 legacy secrets exist, a failed verification is padded in the async layer with ``asyncio.sleep``,
 counted from when the verification began on its thread (not from when it queued). Nothing can switch
@@ -17,6 +23,7 @@ that off by keeping workers busy, and a junk request costs the server a timer, n
 """
 
 import asyncio
+import os
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -24,13 +31,18 @@ from typing import Any, Callable, Tuple
 
 from mlflow_oidc_auth.auth import AuthUnavailable
 from mlflow_oidc_auth.config import config
-from mlflow_oidc_auth.repository.user_token import legacy_padding_seconds
+from mlflow_oidc_auth.bounded_pool import BoundedPool
+from mlflow_oidc_auth.repository.user_token import TokenCheck, cheap_verification_seconds, legacy_padding_seconds
 
 # One verification at a time; at most ``config.BASIC_AUTH_MAX_QUEUED`` more may wait (0: unbounded).
 # Beyond it: 503, never 401.
 _BASIC_AUTH_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlflow-oidc-basic-auth")
 _pending = 0
 _pending_lock = threading.Lock()
+# The cheap lookup stage of a staged verification (see :func:`verify_basic_credential_staged`): junk is answered from here.
+_LOOKUP_POOL = BoundedPool(workers=2, name="mlflow-oidc-basic-lookup", max_queued=lambda: config.BASIC_AUTH_MAX_QUEUED)
+#: Returned by a lookup stage that cannot split (a store without the two stages): the caller verifies in one piece on the verification thread.
+RUN_UNSPLIT = object()
 
 
 class BasicAuthSaturated(AuthUnavailable):
@@ -102,3 +114,69 @@ async def verify_basic_credential(check: Callable[[str, str], Any], username: st
         if remaining > 0:
             await asyncio.sleep(remaining)
     return outcome
+
+
+def _timed_seconds(fn: Callable[..., Any], *args: Any) -> Tuple[Any, float]:
+    """Run ``fn(*args)`` and report how long it took, measured on the worker thread.
+
+    Parameters:
+        fn: The stage to run.
+        args: Its arguments.
+
+    Returns:
+        ``(result, seconds)``.
+    """
+    began = time.perf_counter()
+    return fn(*args), time.perf_counter() - began
+
+
+async def verify_basic_credential_staged(
+    lookup: Callable[[str, str], Any], verify: Callable[[Any, str], Any], unsplit: Callable[[str, str], Any], username: str, password: str
+) -> Any:
+    """Verify a basic-auth credential in two stages so that junk never takes the verification thread.
+
+    Parameters:
+        lookup: ``lookup(username, password)``: the query. Returns a :class:`TokenCheck` when there is
+            nothing to verify against (junk), :data:`RUN_UNSPLIT` when it cannot split, else a candidate.
+        verify: ``verify(candidate, password)``: the hash verification, run on the verification thread.
+        unsplit: The one-piece check, used when ``lookup`` answers :data:`RUN_UNSPLIT`.
+        username: The normalised username.
+        password: The presented secret (never logged).
+
+    Returns:
+        The outcome (truthy only when valid).
+
+    Raises:
+        BasicAuthSaturated: The verification queue (or the lookup queue) is full.
+    """
+    found, looked_up = await _LOOKUP_POOL.run(_timed_seconds, lookup, username, password)
+    if found is RUN_UNSPLIT:
+        return await verify_basic_credential(unsplit, username, password)
+    if isinstance(found, TokenCheck):
+        # Junk: nothing to hash. Look like one real verification with a timer (no thread, no connection),
+        # then pad to the legacy cost like any other failure.
+        cost = cheap_verification_seconds()
+        await asyncio.sleep(cost)
+        remaining = legacy_padding_seconds() - (looked_up + cost)
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+        return found
+    outcome, verified = await _run_on_verifier(_timed_seconds, verify, found, password)
+    if not outcome:
+        remaining = legacy_padding_seconds() - (looked_up + verified)
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+    return outcome
+
+
+def _reset_after_fork() -> None:
+    """In a forked child: fresh lock, counter and executors (threads do not survive a fork; the new ones start on first use)."""
+    global _BASIC_AUTH_EXECUTOR, _pending, _pending_lock
+    _BASIC_AUTH_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlflow-oidc-basic-auth")
+    _pending = 0
+    _pending_lock = threading.Lock()
+    _LOOKUP_POOL.reset_after_fork()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_after_fork)

@@ -459,6 +459,14 @@ class SqlAlchemyStore:
         """
         return self.user_token_repo.check(username, password)
 
+    def lookup_user_token(self, username: str, password: str):
+        """Stage one of :meth:`check_user_token`: the query, with nothing hashed (see ``UserTokenRepository.lookup``)."""
+        return self.user_token_repo.lookup(username, password)
+
+    def verify_user_token(self, candidate, password: str) -> TokenCheck:
+        """Stage two of :meth:`check_user_token`: the hash verification of what :meth:`lookup_user_token` found."""
+        return self.user_token_repo.verify(candidate, password)
+
     def create_user_token(self, username: str, name: str, expires_at: datetime, created_by: Optional[str]):
         """Issue a named access token. Returns ``(record, plaintext)``; the plaintext is not stored."""
         return self.user_token_repo.create(username, name, expires_at, created_by)

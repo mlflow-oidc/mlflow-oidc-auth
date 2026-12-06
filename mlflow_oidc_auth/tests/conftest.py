@@ -188,6 +188,7 @@ def _reset_legacy_state(user_token):
     user_token.stop_legacy_refresher()
     user_token._legacy_state.update(exists=None, checked=0.0, cost=0.0, rescan_soon=False)
     user_token._default_cost["seconds"] = None
+    user_token._cheap_cost["seconds"] = None
     user_token._unmeasurable_warned.clear()
 
 

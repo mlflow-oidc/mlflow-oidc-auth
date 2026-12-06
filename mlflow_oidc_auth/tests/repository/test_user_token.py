@@ -887,3 +887,56 @@ def test_the_refresher_is_restarted_on_first_use_after_a_fork(tmp_path):
     user_token.legacy_padding_seconds()
     assert user_token._refresher["thread"] is not first and user_token._refresher["pid"] == os.getpid()
     assert user_token._refresher["thread"].is_alive()
+
+
+class TestTwoStageCheck:
+    def test_lookup_hashes_nothing_for_junk_and_returns_a_detached_candidate_otherwise(self, store):
+        _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
+        with patch.object(user_token_module, "check_password_hash", side_effect=AssertionError("lookup must not hash")):
+            assert store.user_token_repo.lookup("nobody@example.com", good) is user_token_module.TokenCheck.UNKNOWN_USER
+            assert store.user_token_repo.lookup(ALICE, "mlf_00000000_" + "x" * 43) is user_token_module.TokenCheck.UNKNOWN
+            assert store.user_token_repo.lookup(ALICE, "") is user_token_module.TokenCheck.MALFORMED
+            candidate = store.user_token_repo.lookup(ALICE, good)
+        assert isinstance(candidate, user_token_module.TokenCandidate)
+        assert store.user_token_repo.verify(candidate, good) is user_token_module.TokenCheck.OK
+        assert store.user_token_repo.verify(candidate, good[:-1] + ("a" if good[-1] != "a" else "b")) is user_token_module.TokenCheck.MISMATCH
+
+    def test_no_hash_is_ever_computed_while_a_session_is_open(self, store):
+        _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
+        repo = store.user_token_repo
+        real_session = repo._Session
+        open_sessions = []
+
+        class Tracked:
+            def __init__(self, *a, **k):
+                self._inner = real_session(*a, **k)
+
+            def __enter__(self):
+                open_sessions.append(1)
+                return self._inner.__enter__()
+
+            def __exit__(self, *exc):
+                try:
+                    return self._inner.__exit__(*exc)
+                finally:
+                    open_sessions.pop()
+
+        real_hash = user_token_module.check_password_hash
+
+        def guarded(*a):
+            assert not open_sessions, "a hash was computed inside a session"
+            return real_hash(*a)
+
+        with patch.object(repo, "_Session", Tracked), patch.object(user_token_module, "check_password_hash", guarded):
+            assert repo.check(ALICE, good)
+            assert not repo.check(ALICE, "mlf_00000000_" + "x" * 43)
+            assert not repo.check("nobody@example.com", good)
+
+    def test_the_cheap_cost_is_a_constant_until_measured(self):
+        user_token_module._cheap_cost["seconds"] = None
+        assert user_token_module.cheap_verification_seconds() == user_token_module._UNMEASURED_CHEAP_SECONDS
+        user_token_module._cheap_cost["seconds"] = 0.01
+        try:
+            assert user_token_module.cheap_verification_seconds() == 0.01
+        finally:
+            user_token_module._cheap_cost["seconds"] = None

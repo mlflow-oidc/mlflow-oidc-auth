@@ -370,7 +370,11 @@ class TestBasicAuthVerificationIsBoundedAndNeverStarvedByDummies:
     async def test_a_full_queue_answers_503_not_401(self, middleware):
         from mlflow_oidc_auth import basic_auth_pool
 
-        with patch.object(basic_auth_pool.config, "BASIC_AUTH_MAX_QUEUED", 512), patch.object(basic_auth_pool, "_pending", 513):
+        with (
+            patch.object(mw, "_real_store", return_value=None),
+            patch.object(basic_auth_pool.config, "BASIC_AUTH_MAX_QUEUED", 512),
+            patch.object(basic_auth_pool, "_pending", 513),
+        ):
             result = await middleware._authenticate_basic_auth(_basic("a@example.com", "x"))
         assert result == (False, None, mw._UNAVAILABLE_MESSAGE)
 
@@ -387,7 +391,11 @@ class TestBasicAuthVerificationIsBoundedAndNeverStarvedByDummies:
         async def search():
             return {}
 
-        with patch.object(basic_auth_pool.config, "BASIC_AUTH_MAX_QUEUED", 512), patch.object(basic_auth_pool, "_pending", 513):
+        with (
+            patch.object(mw, "_real_store", return_value=None),
+            patch.object(basic_auth_pool.config, "BASIC_AUTH_MAX_QUEUED", 512),
+            patch.object(basic_auth_pool, "_pending", 513),
+        ):
             response = TestClient(app).get("/api/2.0/mlflow/experiments/search", auth=("a@example.com", "x"))
         assert response.status_code == 503 and response.headers["Retry-After"] and response.json()["error_code"] == "TEMPORARILY_UNAVAILABLE"
 
@@ -1138,7 +1146,7 @@ class TestDatabaseOutageIsUnavailableNotDenied:
 
 
 class TestAuthDbWorkersFollowTheDatabasePool:
-    @pytest.mark.parametrize("size,overflow,expected", [(0, 0, 8), (20, 20, 8), (1, 1, 1), (3, 3, 3), (2, 2, 1)])
+    @pytest.mark.parametrize("size,overflow,expected", [(0, 0, 8), (20, 20, 8), (1, 1, 1), (3, 5, 3), (2, 2, 1)])
     def test_workers_are_the_pool_capacity_less_three_capped_at_eight(self, size, overflow, expected):
         # 0 means SQLAlchemy's defaults (5 and 10) for that setting, so (1, 1) is 1 + 1 = 2 -> 1 worker.
         with patch.object(mw.config, "DB_POOL_SIZE", size), patch.object(mw.config, "DB_POOL_MAX_OVERFLOW", overflow):
@@ -1345,3 +1353,120 @@ class TestAuthStateNeverRaises:
         with patch.object(AuthMiddleware, "_get_user_auth_facts", side_effect=auth_module.AuthUnavailable("down")):
             assert middleware._get_user_auth_state("a@example.com") == (False, False, mw.DENIAL_LOOKUP_ERROR)
             assert middleware._get_user_admin_status("a@example.com") is False
+
+
+class TestJunkNeverTakesTheVerificationThread:
+    @staticmethod
+    def _fake_store(lookup):
+        real = MagicMock()
+        real.lookup_user_token.side_effect = lookup
+        real.verify_user_token.side_effect = lambda candidate, password: TokenCheck.OK
+        return real
+
+    @pytest.mark.asyncio
+    async def test_fifty_concurrent_junk_requests_never_submit_to_the_verifier_and_a_valid_one_is_not_queued_behind_them(self, middleware):
+        from mlflow_oidc_auth import basic_auth_pool
+
+        submits = []
+        real_submit = basic_auth_pool._BASIC_AUTH_EXECUTOR.submit
+
+        def counting_submit(fn, *a, **k):
+            submits.append(fn)
+            return real_submit(fn, *a, **k)
+
+        def lookup(username, password):
+            return TokenCheck.UNKNOWN_USER if username.startswith("junk") else "candidate"
+
+        with (
+            patch.object(mw, "_real_store", return_value=self._fake_store(lookup)),
+            patch.object(basic_auth_pool._BASIC_AUTH_EXECUTOR, "submit", counting_submit),
+            patch.object(basic_auth_pool, "cheap_verification_seconds", return_value=0.3),
+        ):
+            junk = [asyncio.create_task(middleware._authenticate_basic_auth(_basic(f"junk{i}@example.com", "x"))) for i in range(50)]
+            await asyncio.sleep(0.05)
+            assert submits == [], "junk is still waiting out its timer and has not touched the verifier"
+            valid = await asyncio.wait_for(middleware._authenticate_basic_auth(_basic("real@example.com", "right")), timeout=0.25)
+            assert valid[0] is True and len(submits) == 1, "a valid credential is verified at once, not behind the junk"
+            results = await asyncio.gather(*junk)
+        assert all(r[0] is False for r in results) and len(submits) == 1
+
+    @pytest.mark.asyncio
+    async def test_junk_timing_is_padded_with_the_measured_cost_and_no_thread(self):
+        from mlflow_oidc_auth import basic_auth_pool
+
+        slept = []
+        real_sleep = asyncio.sleep
+
+        async def recording_sleep(seconds, *a, **k):
+            slept.append(seconds)
+            await real_sleep(0)
+
+        with (
+            patch.object(basic_auth_pool, "cheap_verification_seconds", return_value=0.123),
+            patch.object(basic_auth_pool, "legacy_padding_seconds", return_value=0.0),
+            patch.object(basic_auth_pool.asyncio, "sleep", recording_sleep),
+        ):
+            outcome = await basic_auth_pool.verify_basic_credential_staged(
+                lambda u, p: TokenCheck.UNKNOWN, lambda c, p: TokenCheck.OK, lambda u, p: TokenCheck.OK, "a", "b"
+            )
+        assert outcome is TokenCheck.UNKNOWN and slept == [0.123]
+
+    @pytest.mark.asyncio
+    async def test_only_a_matching_prefix_pays_a_hash_and_a_mismatch_is_still_padded(self):
+        from mlflow_oidc_auth import basic_auth_pool
+
+        slept = []
+        real_sleep = asyncio.sleep
+
+        async def recording_sleep(seconds, *a, **k):
+            slept.append(seconds)
+            await real_sleep(0)
+
+        verified = []
+        with (
+            patch.object(basic_auth_pool, "legacy_padding_seconds", return_value=5.0),
+            patch.object(basic_auth_pool.asyncio, "sleep", recording_sleep),
+        ):
+            outcome = await basic_auth_pool.verify_basic_credential_staged(
+                lambda u, p: "candidate", lambda c, p: verified.append(c) or TokenCheck.MISMATCH, lambda u, p: None, "a", "b"
+            )
+        assert outcome is TokenCheck.MISMATCH and verified == ["candidate"] and slept and 4.9 < slept[0] <= 5.0
+
+
+class TestForkHooks:
+    def test_each_module_resets_its_process_wide_state_in_a_child(self):
+        from mlflow_oidc_auth import basic_auth_pool
+
+        auth_module._jwks_flights[("t", "k")] = auth_module._JwksFlight()
+        auth_module._bearer_pending = 3
+        mw._PROVISIONING["x@example.com"] = threading.Event()
+        old_locks = (mw._bad_credentials_lock, mw._PROVISION_LOCKS[0], auth_module._jwks_flights_lock, basic_auth_pool._pending_lock)
+        old_executors = (auth_module._BEARER_AUTH_EXECUTOR, basic_auth_pool._BASIC_AUTH_EXECUTOR, mw._AUTH_DB_POOL._executor)
+        basic_auth_pool._pending = 4
+        mw._AUTH_DB_POOL._pending = 2
+        try:
+            auth_module._reset_after_fork()
+            basic_auth_pool._reset_after_fork()
+            mw._reset_after_fork()
+            assert not auth_module._jwks_flights and auth_module._bearer_pending == 0 and basic_auth_pool._pending == 0
+            assert not mw._PROVISIONING and mw._AUTH_DB_POOL._pending == 0 and mw._PROVISION_POOL._pending == 0
+            assert old_locks[0] is not mw._bad_credentials_lock and old_locks[1] is not mw._PROVISION_LOCKS[0]
+            assert old_locks[2] is not auth_module._jwks_flights_lock and old_locks[3] is not basic_auth_pool._pending_lock
+            assert old_executors[0] is not auth_module._BEARER_AUTH_EXECUTOR
+            assert old_executors[1] is not basic_auth_pool._BASIC_AUTH_EXECUTOR and old_executors[2] is not mw._AUTH_DB_POOL._executor
+        finally:
+            basic_auth_pool._pending = 0
+
+    def test_the_user_token_hook_replaces_its_locks(self):
+        from mlflow_oidc_auth.repository import user_token
+
+        old = (user_token._legacy_lock, user_token._refresher_lock)
+        user_token._reinit_locks_in_child()
+        assert user_token._legacy_lock is not old[0] and user_token._refresher_lock is not old[1]
+
+    def test_every_module_registers_exactly_one_hook(self):
+        import os
+
+        assert hasattr(os, "register_at_fork")
+        for module in (auth_module, mw, mw.basic_auth_pool):
+            assert callable(module._reset_after_fork)

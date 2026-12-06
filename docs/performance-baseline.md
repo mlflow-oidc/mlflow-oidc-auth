@@ -76,12 +76,14 @@ server hit the IdP on every request. The cached keys stay in place until a fetch
 window starts with any refresh fetch, successful or failed.
 
 One rule decides a signature failure: **a token is a 401 only when a key set fetched after the
-request began still rejects it.** Inside the window the refresh is suppressed and the held keys may
-predate a rotation (an unknown `kid`, the same `kid` re-keyed, a single unlabelled key replaced), so
-a token that fails against them, whatever its `kid`, is answered with the retryable
-`503 TEMPORARILY_UNAVAILABLE` and `Retry-After` and nothing is granted. Once the window allows a
-refresh, a key set fetched after the request rejecting the token is the verdict, a 401. Fetches stay
-bounded at one per key per window.
+request began still rejects it, or when it provably was not signed by a key rotated since the held keys
+were fetched.** Inside the window the refresh is suppressed and the held keys may predate a rotation, so a
+token they reject is answered with the retryable `503 TEMPORARILY_UNAVAILABLE` and `Retry-After`
+(nothing is granted) only if its `kid` is unknown to them, or its `iat` or `nbf` is within 60 seconds
+(clock skew) of the key fetch or later, or it carries no time claim. A token with a known `kid` and an
+`iat`/`nbf` more than 60 seconds before the fetch is a 401 at once. Once the window allows a refresh, a
+key set fetched after the request rejecting the token is the verdict, a 401. Fetches stay bounded at
+one per key per window.
 
 The trade-off is that a rotation within 5 seconds after a previous refresh waits at most 5 seconds
 before tokens signed with the new key validate. A refresh fetch that this request itself triggers and
@@ -104,7 +106,9 @@ the timing difference exists. Carried-over legacy secrets (the rows the token mi
 which have no `token_prefix`; they are found by that, not by how their hash looks) keep whatever
 hash they were written with, and it can be far slower than the pbkdf2 of current tokens, so an
 unknown account or a wrong secret on a cheap row returns measurably sooner than one on a legacy row.
-The cheap pbkdf2 dummy always runs. While any legacy row remains, a failed response is also padded,
+A junk credential (no such account, no such prefix, an empty secret) is never hashed: it costs one cheap
+query on a small lookup pool (the session closed at once) and a `asyncio.sleep` of the measured cost of one
+current-format verification, which holds no thread and no connection. While any legacy row remains, a failed response is also padded,
 in the async layer, with `asyncio.sleep` up to the measured cost of the slowest legacy hash actually
 present (one sample per distinct hash method, so a `pbkdf2:sha256:600000` row is measured as that and
 not as a fixed scrypt). The padding is counted from when the verification began on its thread, so
@@ -125,8 +129,9 @@ token migration (re-issue or delete the carried-over secrets) to remove the timi
 altogether.
 
 The verification queue is unbounded by default, as before. `BASIC_AUTH_MAX_QUEUED` (default `0`) is an opt-in bound; past it a request gets the retryable 503,
-never a 401. There is no per-client limit: what a flood of bad credentials costs the server is
-unchanged from before (one verification thread, now with a bounded queue).
+never a 401. There is no per-client limit. The cost of a flood: junk credentials cost one cheap query plus
+a sleep that holds no thread; a guessed username with a matching prefix costs one hash on the single
+verification thread, bounded by `BASIC_AUTH_MAX_QUEUED` if set. On main that hash blocked the event loop.
 
 The limit: the padding brings every failure up to the slowest legacy hash, so a row cheaper than that
 but dearer than the cheap dummy is still equalised only up to the padding.

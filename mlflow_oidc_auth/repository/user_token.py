@@ -25,7 +25,7 @@ import time
 from enum import Enum
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple, Union
 
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import INTERNAL_ERROR, INVALID_PARAMETER_VALUE, INVALID_STATE, RESOURCE_ALREADY_EXISTS, RESOURCE_DOES_NOT_EXIST
@@ -245,6 +245,10 @@ def _start_refresher(repo: "UserTokenRepository") -> None:
 
     def loop() -> None:
         try:
+            _cheap_cost["seconds"] = _measure_hash_cost(_DUMMY_CHEAP_HASH)
+        except Exception as e:
+            logger.debug("Could not measure the cheap hash cost: %s", type(e).__name__)
+        try:
             default_method_cost()  # the conservative stand-in
         except Exception as e:
             logger.debug("Could not measure the default hash cost: %s", type(e).__name__)
@@ -357,6 +361,23 @@ def note_legacy_hash_written() -> None:
             _legacy_state["cost"] = cost
 
 
+_cheap_cost: dict = {"seconds": None}
+_UNMEASURED_CHEAP_SECONDS = 0.002  # a conservative stand-in until the cheap hash has been measured (it takes about a millisecond)
+
+
+def cheap_verification_seconds() -> float:
+    """Seconds one verification of a current-format access token takes here: what a junk credential must appear to cost.
+
+    Measured once, off the request path (by the background thread at start-up); until then a
+    conservative constant. Never hashes, never reads the database.
+
+    Returns:
+        The measured cost, or ``_UNMEASURED_CHEAP_SECONDS`` while it is not known.
+    """
+    seconds = _cheap_cost["seconds"]
+    return float(seconds) if seconds else _UNMEASURED_CHEAP_SECONDS
+
+
 def _spend_a_verification(plaintext: object) -> None:
     """Run the cheap dummy verification a failure with no row to verify against has not paid for, result discarded.
 
@@ -368,6 +389,16 @@ def _spend_a_verification(plaintext: object) -> None:
     """
     secret = plaintext if isinstance(plaintext, str) else ""
     check_password_hash(_DUMMY_CHEAP_HASH, secret)
+
+
+@dataclass(frozen=True)
+class TokenCandidate:
+    """The row :meth:`UserTokenRepository.lookup` found, detached from its session, for :meth:`UserTokenRepository.verify`."""
+
+    token_id: int
+    token_hash: str
+    expires_at: datetime
+    last_used_at: Optional[datetime]
 
 
 class TokenCheck(str, Enum):
@@ -655,19 +686,46 @@ class UserTokenRepository:
     def check(self, username: str, plaintext: str) -> TokenCheck:
         """Whether ``plaintext`` is a live token of ``username``: ``TokenCheck.OK``, else why not.
 
+        The two stages in one call, for callers that are not the async basic-auth path: :meth:`lookup`
+        (one indexed query, session closed) and then :meth:`verify` (one hash). A credential that
+        matched no account or prefix spends the cheap dummy verification here so its cost still
+        resembles a real one; the async path pads with a timer instead (nothing is hashed for junk).
+
+        Parameters:
+            username: The normalised username.
+            plaintext: The presented secret.
+
+        Returns:
+            ``TokenCheck.OK`` or the reason it failed.
+        """
+        found = self.lookup(username, plaintext)
+        if isinstance(found, TokenCheck):
+            _spend_a_verification(plaintext)
+            return found
+        return self.verify(found, plaintext)
+
+    def lookup(self, username: str, plaintext: str) -> "Union[TokenCheck, TokenCandidate]":
+        """Stage one of verifying an access token: find the row to verify against, hashing nothing.
+
         One indexed lookup — by prefix, or for a carried-over secret by being the user's one
-        prefix-less row — then one constant-time hash verification. The prefix is not secret, so
-        an early return for an unknown one leaks nothing an attacker could not read off a token
-        they hold. Whether the account may authenticate at all (``active``) is decided by the
-        caller, on the profile it reads anyway.
+        prefix-less row. The prefix is not secret, so an early return for an unknown one leaks
+        nothing an attacker could not read off a token they hold. The session is closed before this
+        returns, so no hashing ever holds a connection, and a credential that matches nothing
+        (junk) costs this one cheap query and no hash. Whether the account may authenticate at all
+        (``active``) is decided by the caller, on the profile it reads anyway.
+
+        Parameters:
+            username: The normalised username.
+            plaintext: The presented secret.
+
+        Returns:
+            ``TokenCheck.MALFORMED``, ``UNKNOWN_USER`` or ``UNKNOWN`` when there is nothing to verify
+            against; otherwise a :class:`TokenCandidate` for :meth:`verify`.
         """
         if not isinstance(plaintext, str) or not plaintext:
-            # No lookup is needed to reject this, so no session is opened.
-            _spend_a_verification(plaintext)
-            return TokenCheck.MALFORMED
+            return TokenCheck.MALFORMED  # no lookup is needed to reject this, so no session is opened
         username = normalize_username(username)
         prefix = parse_prefix(plaintext)
-        now = _now()
         with self._Session(read_only=False) as session:
             # One statement, outer-joined from the user: "no such account" and "an account with no
             # such token" come out of the same lookup, so the audit trail can tell them apart
@@ -685,17 +743,28 @@ class UserTokenRepository:
                 .first()
             )
             if found is None:
-                _spend_a_verification(plaintext)
                 return TokenCheck.UNKNOWN_USER
             row = found[1]
             if row is None:
-                _spend_a_verification(plaintext)
                 return TokenCheck.UNKNOWN
-            if not check_password_hash(row.token_hash, plaintext):
-                return TokenCheck.MISMATCH
-            if row.expires_at <= now:
-                return TokenCheck.EXPIRED
-            if row.last_used_at is None or (now - row.last_used_at).total_seconds() >= LAST_USED_RESOLUTION_SECONDS:
-                row.last_used_at = now
-                session.flush()
-            return TokenCheck.OK
+            return TokenCandidate(token_id=row.id, token_hash=row.token_hash, expires_at=row.expires_at, last_used_at=row.last_used_at)
+
+    def verify(self, candidate: "TokenCandidate", plaintext: str) -> TokenCheck:
+        """Stage two: verify ``plaintext`` against the candidate's hash (outside any session), then record the use.
+
+        Parameters:
+            candidate: What :meth:`lookup` found.
+            plaintext: The presented secret.
+
+        Returns:
+            ``OK``, ``MISMATCH`` or ``EXPIRED``.
+        """
+        now = _now()
+        if not check_password_hash(candidate.token_hash, plaintext):
+            return TokenCheck.MISMATCH
+        if candidate.expires_at <= now:
+            return TokenCheck.EXPIRED
+        if candidate.last_used_at is None or (now - candidate.last_used_at).total_seconds() >= LAST_USED_RESOLUTION_SECONDS:
+            with self._Session(read_only=False) as session:
+                session.query(SqlUserToken).filter(SqlUserToken.id == candidate.token_id).update({SqlUserToken.last_used_at: now})
+        return TokenCheck.OK
