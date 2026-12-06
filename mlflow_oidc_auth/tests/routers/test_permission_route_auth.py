@@ -118,6 +118,7 @@ GROUP_ROUTES = {
     ("GET", ""): SIGNED_IN,
     ("POST", ""): ADMIN,
     ("GET", "/details"): ADMIN,
+    ("DELETE", G): ADMIN,
     ("GET", G + "/users"): ADMIN,
     ("GET", G + "/experiments"): FILTERED,
     ("POST", G + "/experiments/{experiment_id}"): EXPERIMENT,

@@ -87,12 +87,14 @@ def test_non_admin_is_forbidden_and_nothing_is_deleted(client, members, bound_st
 def test_unauthenticated_is_rejected(client, bound_store):
     _seed(bound_store)
 
-    assert client.delete(f"{GROUPS}/eng").status_code in (401, 403)
+    response = client.delete(f"{GROUPS}/eng")
+    assert response.status_code in (401, 403)
     assert bound_store.get_group_detail("eng") is not None
 
 
 def test_unknown_group_is_404(client, admin):
-    assert client.delete(f"{GROUPS}/nope", headers=admin).status_code == 404
+    response = client.delete(f"{GROUPS}/nope", headers=admin)
+    assert response.status_code == 404
 
 
 def test_scim_owned_membership_is_refused_under_enforce(client, admin, bound_store, enforce, audit_events):
@@ -171,7 +173,8 @@ def test_other_invalid_parameter_errors_are_not_a_conflict(client, admin, bound_
 
     monkeypatch.setattr(bound_store, "delete_directory_group", boom)
 
-    assert client.delete(f"{GROUPS}/eng", headers=admin).status_code == 500
+    response = client.delete(f"{GROUPS}/eng", headers=admin)
+    assert response.status_code == 500
 
 
 def _broken(*args, **kwargs):
