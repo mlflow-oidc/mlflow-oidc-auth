@@ -853,3 +853,27 @@ class TestTheInWorkspaceLookupIsMemoizedPerExperiment:
         ):
             resolve_experiment_permission_from_context(ctx, "1", "e", None)
         served_lookup.assert_not_called()  # the list gate's question is only for a header-less request
+
+
+def test_two_contexts_of_one_request_share_the_in_workspace_lookup():
+    """The caller's context and a target user's context in one request ask MLflow once per experiment."""
+    from mlflow_oidc_auth.bridge.user import clear_auth_context, set_auth_context
+    from mlflow_oidc_auth.entities.auth_context import AuthContext
+    from mlflow_oidc_auth.permissions import READ
+
+    token = set_auth_context(AuthContext(username="testuser", is_admin=False, workspace=None))
+    try:
+        with (
+            _config(default="EDIT", workspaces=True),
+            patch("mlflow_oidc_auth.bridge.user.get_authorization_workspace", return_value=None),
+            patch("mlflow_oidc_auth.utils.workspace_cache.get_workspace_permission_cached", return_value=READ),
+            patch("mlflow_oidc_auth.utils.permissions._experiment_in_request_workspace", return_value=True) as lookup,
+        ):
+            with _context() as (first, _):
+                resolve_experiment_permission_from_context(first, "1", "e")
+            with _context() as (second, _):
+                resolve_experiment_permission_from_context(second, "1", "e")
+                resolve_experiment_permission_from_context(second, "2", "e")
+        assert lookup.call_count == 2  # "1" once for both contexts, "2" once
+    finally:
+        clear_auth_context(token)

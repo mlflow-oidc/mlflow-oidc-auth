@@ -610,7 +610,7 @@ class GrantContext:
         self._workspace_permissions: Dict[str, Optional[Permission]] = {}
         self._experiment_names: Dict[str, str] = {}
         self._experiment_hints: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
-        self._in_served_workspace: Dict[str, bool] = {}
+        self._in_served_workspace: Dict[Any, bool] = {}
         self._decisions: Dict[Tuple[str, str, Optional[str], Optional[str]], PermissionResult] = {}
         self._generation: Any = _UNREAD
         self.oldest_read: Optional[float] = None
@@ -687,7 +687,14 @@ class GrantContext:
         return self._workspace_permissions[workspace]
 
     def can_read_workspace(self, workspace: str) -> bool:
-        """Whether the user holds at least ``READ`` on ``workspace`` (the one workspace-access test)."""
+        """Whether the user holds at least ``READ`` on ``workspace`` (the one workspace-access test).
+
+        Parameters:
+            workspace: The workspace to test.
+
+        Returns:
+            True when the user's permission on it grants read access.
+        """
         return grants_read(self.workspace_permission(workspace))
 
     def served_workspace(self) -> str:
@@ -706,28 +713,55 @@ class GrantContext:
         """
         return self.grant_workspace
 
+    def _in_workspace_memo(self) -> Dict[Any, bool]:
+        """The memo of in-workspace answers: the request's, so every context of one request shares it.
+
+        Kept on the request's ``AuthContext`` object (one per request, set by the middleware), which
+        is where a request's identity already travels; outside a request, this context's own.
+        """
+        try:
+            from mlflow_oidc_auth.bridge.user import get_auth_context
+
+            auth = get_auth_context()
+        except Exception:
+            return self._in_served_workspace
+        memo = getattr(auth, "_in_served_workspace", None)
+        if memo is None:
+            memo = {}
+            object.__setattr__(auth, "_in_served_workspace", memo)  # the dataclass is frozen; the memo is not part of its value
+        return memo
+
     def experiment_in_served_workspace(self, experiment_id: str, lookup: Callable[[str], bool]) -> bool:
-        """Whether MLflow finds the experiment in the served workspace, asked once per experiment id.
+        """Whether MLflow finds the experiment in the served workspace, asked once per request and id.
 
         Parameters:
             experiment_id: The experiment to look for.
             lookup: Asks MLflow whether it finds an experiment id in the request's workspace.
 
         Returns:
-            The answer, memoized for this context.
+            The answer, memoized per request (shared by every grant context of the request).
         """
-        key = str(experiment_id)
-        if key not in self._in_served_workspace:
-            self._in_served_workspace[key] = bool(lookup(key))
-        return self._in_served_workspace[key]
+        memo = self._in_workspace_memo()
+        key = (self.served_workspace(), str(experiment_id))
+        if key not in memo:
+            memo[key] = bool(lookup(str(experiment_id)))
+        return memo[key]
 
     def served_workspace_permission(self) -> Optional[Permission]:
-        """The user's permission on :meth:`served_workspace`."""
+        """The user's permission on :meth:`served_workspace`.
+
+        Returns:
+            The permission, or None when the user holds none there.
+        """
         return self.workspace_permission(self.served_workspace())
 
     @property
     def names_no_workspace(self) -> bool:
-        """Whether workspaces are on and the request names none: no workspace fallback applies."""
+        """Whether workspaces are on and the request names none: no workspace fallback applies.
+
+        Returns:
+            True for a header-less request with workspaces enabled (a blank name counts as none).
+        """
         return bool(config.MLFLOW_ENABLE_WORKSPACES) and not self.request_workspace
 
     def served_scope_denied(self) -> bool:
