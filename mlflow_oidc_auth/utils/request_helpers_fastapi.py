@@ -1,16 +1,11 @@
 from typing import Optional
 
 from fastapi import Depends, HTTPException, Request, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBasic, HTTPBasicCredentials, HTTPBearer
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE, UNAUTHENTICATED
 
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.store import store
-
-# Initialize security schemes
-basic_security = HTTPBasic(auto_error=False)
-bearer_security = HTTPBearer(auto_error=False)
 
 logger = get_logger()
 
@@ -80,10 +75,7 @@ def _identity_from_middleware(request: Optional[Request]) -> Optional[str]:
     return username if isinstance(username, str) and username else None
 
 
-async def get_username_from_basic_auth(
-    credentials: Optional[HTTPBasicCredentials] = Depends(basic_security),
-    request: Request = None,  # type: ignore[assignment]
-) -> Optional[str]:
+async def get_username_from_basic_auth(request: Request) -> Optional[str]:
     """
     The username ``AuthMiddleware`` authenticated from basic auth for this request, if any.
 
@@ -94,9 +86,7 @@ async def get_username_from_basic_auth(
 
     Parameters:
     -----------
-    credentials : Optional[HTTPBasicCredentials]
-        The parsed basic auth credentials; deliberately not used to authenticate.
-    request : Optional[Request]
+    request : Request
         The request, to read the identity the middleware established.
 
     Returns:
@@ -107,10 +97,7 @@ async def get_username_from_basic_auth(
     return _identity_from_middleware(request)
 
 
-async def get_username_from_bearer_token(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_security),
-    request: Request = None,  # type: ignore[assignment]
-) -> Optional[str]:
+async def get_username_from_bearer_token(request: Request) -> Optional[str]:
     """
     The username ``AuthMiddleware`` authenticated from a bearer token for this request, if any.
 
@@ -119,9 +106,7 @@ async def get_username_from_bearer_token(
 
     Parameters:
     -----------
-    credentials : Optional[HTTPAuthorizationCredentials]
-        The parsed bearer token credentials; deliberately not used to authenticate.
-    request : Optional[Request]
+    request : Request
         The request, to read the identity the middleware established.
 
     Returns:
@@ -201,8 +186,8 @@ async def get_username(request: Request) -> str:
     try:
         return await get_authenticated_username(
             request=request,
-            basic_username=await get_username_from_basic_auth(None, request),
-            bearer_username=await get_username_from_bearer_token(None, request),
+            basic_username=await get_username_from_basic_auth(request),
+            bearer_username=await get_username_from_bearer_token(request),
         )
     except HTTPException as e:
         # Convert FastAPI exception to MLflow exception for backward compatibility
@@ -244,8 +229,8 @@ async def is_authenticated(request: Request) -> bool:
     try:
         username = await get_authenticated_username(
             request=request,
-            basic_username=await get_username_from_basic_auth(None, request),
-            bearer_username=await get_username_from_bearer_token(None, request),
+            basic_username=await get_username_from_basic_auth(request),
+            bearer_username=await get_username_from_bearer_token(request),
         )
         return bool(username)
     except HTTPException:

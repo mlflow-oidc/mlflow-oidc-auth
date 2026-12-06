@@ -534,3 +534,28 @@ def test_a_negative_queue_cap_is_rejected_at_start_up():
             AppConfig()
     with patch.dict("os.environ", {"BASIC_AUTH_MAX_QUEUED": "0"}):
         assert AppConfig().BASIC_AUTH_MAX_QUEUED == 0
+
+
+class TestStoreErrorIsUnavailableNotACredentialFailure:
+    @pytest.mark.asyncio
+    async def test_an_operational_error_is_503_and_audited_as_unavailable(self, middleware):
+        from sqlalchemy.exc import OperationalError
+
+        mw._refusal_log.clear()
+        mw._denial_audit_seen.clear()
+        store = MagicMock()
+        store.check_user_token.side_effect = OperationalError("select", {}, Exception("db down"))
+        with patch.object(mw, "store", store), patch.object(mw, "emit_audit_event") as emit:
+            result = await middleware._authenticate_basic_auth(_basic("a@example.com", "x"), "203.0.113.9")
+        assert result == (False, None, mw._UNAVAILABLE_MESSAGE)
+        assert emit.call_args.args[0] == "auth.unavailable_basic_store"
+        assert emit.call_args.kwargs["detail"]["error_type"] == "OperationalError"
+        assert "x" not in repr(emit.call_args.kwargs["detail"]).replace("OperationalError", "")
+
+    @pytest.mark.asyncio
+    async def test_real_credential_failures_and_malformed_headers_stay_401(self, middleware):
+        store = MagicMock()
+        store.check_user_token.return_value = TokenCheck.MISMATCH
+        with patch.object(mw, "store", store), patch.object(mw, "emit_audit_event"):
+            assert await middleware._authenticate_basic_auth(_basic("a@example.com", "x")) == (False, None, "Invalid basic auth credentials")
+        assert await middleware._authenticate_basic_auth("Basic !!!not-base64") == (False, None, "Invalid basic auth format")

@@ -966,6 +966,43 @@ _jwks_refresh_suppressed: contextvars.ContextVar[Optional[dict]] = contextvars.C
 _jwks_validation_started: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("jwks_validation_started", default=None)
 
 
+_unknown_kid_log = {"start": None, "suppressed": 0}
+_unknown_kid_log_lock = threading.Lock()
+_UNKNOWN_KID_LOG_WINDOW_SECONDS = 60.0
+
+
+def _log_signature_failure(provider, error: BaseException) -> None:
+    """Log why a signature could not be checked, by the type of the failure.
+
+    A bad signature keeps its ERROR line. An unknown signing key id is a different event (usually a
+    rotation, sometimes a probe) and is logged as a WARNING, once per window, with the rest at DEBUG.
+
+    Parameters:
+        provider: The provider whose keys were consulted.
+        error: The ``BadSignatureError`` or ``UnknownKeyId``.
+    """
+    if not isinstance(error, UnknownKeyId):
+        logger.error("Token validation failed with bad signature for provider %s: %s", provider.id, str(error))
+        return
+    now = time.monotonic()
+    with _unknown_kid_log_lock:
+        state = _unknown_kid_log
+        if state["start"] is None or now - state["start"] >= _UNKNOWN_KID_LOG_WINDOW_SECONDS:
+            held_back, state["start"], state["suppressed"] = state["suppressed"], now, 0
+            loud = True
+        else:
+            state["suppressed"] += 1
+            loud, held_back = False, 0
+    if loud:
+        logger.warning(
+            "Token names an unknown signing key id for provider %s%s",
+            provider.id,
+            f" ({held_back} similar events in the previous window logged at DEBUG)" if held_back else "",
+        )
+    else:
+        logger.debug("Token names an unknown signing key id for provider %s", provider.id)
+
+
 def validate_token(token: str):
     """Validate a bearer token against the provider that issued it.
 
@@ -1010,9 +1047,9 @@ def _validate_token(token: str):
         except JwksNeedsFetch:
             raise
         except Exception:
-            logger.error("Token validation failed with bad signature for provider %s: %s", provider.id, str(e))
+            _log_signature_failure(provider, e)
             raise
-        logger.error("Token validation failed with bad signature for provider %s: %s", provider.id, str(e))
+        _log_signature_failure(provider, e)
         try:
             payload = decoder.decode(token, jwks, claims_options=claims_options)
         except UnknownKeyId:

@@ -11,7 +11,6 @@ from unittest.mock import MagicMock, patch
 import asyncio
 
 from fastapi import HTTPException, Request
-from fastapi.security import HTTPBasicCredentials, HTTPAuthorizationCredentials
 from mlflow.exceptions import MlflowException
 
 from mlflow_oidc_auth.utils.request_helpers_fastapi import (
@@ -140,10 +139,10 @@ class TestRequestHelpersFastAPI(unittest.TestCase):
                 patch("mlflow_oidc_auth.auth.validate_token") as validate,
                 patch("mlflow_oidc_auth.auth.validate_token_async") as validate_async,
             ):
-                basic = await get_username_from_basic_auth(HTTPBasicCredentials(username="admin@corp", password="wrong"), request)
-                bearer = await get_username_from_bearer_token(HTTPAuthorizationCredentials(scheme="Bearer", credentials="t"), request)
-                none_basic = await get_username_from_basic_auth(None)
-                none_bearer = await get_username_from_bearer_token(None)
+                basic = await get_username_from_basic_auth(request)
+                bearer = await get_username_from_bearer_token(request)
+                none_basic = await get_username_from_basic_auth(request)
+                none_bearer = await get_username_from_bearer_token(request)
             assert basic is bearer is none_basic is none_bearer is None
             mock_store.get_user_profile.assert_not_called()
             mock_store.check_user_token.assert_not_called()
@@ -407,8 +406,8 @@ class TestUnprotectedPrefixesAreNotAnAuthenticationPath:
         async def run():
             request = MagicMock(spec=Request)
             request.state = MagicMock(username="established@example.com")
-            basic = await get_username_from_basic_auth(HTTPBasicCredentials(username="x", password="y"), request)
-            bearer = await get_username_from_bearer_token(HTTPAuthorizationCredentials(scheme="Bearer", credentials="t"), request)
+            basic = await get_username_from_basic_auth(request)
+            bearer = await get_username_from_bearer_token(request)
             assert basic == bearer == "established@example.com"
 
         asyncio.run(run())

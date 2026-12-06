@@ -536,7 +536,7 @@ class TestLegacyPaddingOnlyWhileLegacySecretsExist:
         assert store.user_token_repo.refresh_legacy_state()  # what the hourly thread runs
         assert user_token._legacy_state["exists"] is True and user_token.legacy_padding_seconds() > 0
         assert user_token.LEGACY_FLAG_TTL_SECONDS >= 3600
-        assert store.user_token_repo._legacy_refresher.daemon
+        assert user_token._refresher["thread"].daemon
 
     def test_a_failure_after_the_ttl_expires_issues_no_extra_statement(self, store):
         from sqlalchemy import event
@@ -619,3 +619,53 @@ def test_the_flag_is_warmed_at_start_up_so_a_failed_credential_adds_no_statement
     assert not fresh.user_token_repo.check("nobody@example.com", "mlf_00000000_" + "x" * 43)
     selects = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
     assert len(selects) == 1, selects  # just the one account lookup; the flag was answered at start-up
+
+
+def test_two_init_db_calls_leave_one_live_refresher_and_the_newest_owns_the_state(tmp_path):
+    import threading
+
+    from mlflow_oidc_auth.repository import user_token
+    from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
+
+    first = SqlAlchemyStore()
+    first.init_db(f"sqlite:///{tmp_path / 'a.db'}")
+    first_thread = user_token._refresher["thread"]
+    second = SqlAlchemyStore()
+    second.init_db(f"sqlite:///{tmp_path / 'b.db'}")
+    assert not first_thread.is_alive(), "the replaced refresher is stopped"
+    assert user_token._refresher["thread"].is_alive()
+    assert sum(t.name == "mlflow-oidc-legacy-token-scan" and t.is_alive() for t in threading.enumerate()) == 1
+    user_token._legacy_state.update(exists=False, cost=0.0)
+    first.user_token_repo.refresh_legacy_state()  # a stale repository must not write the state
+    assert user_token._legacy_state["exists"] is False
+    user_token.stop_legacy_refresher()
+    assert not any(t.name == "mlflow-oidc-legacy-token-scan" and t.is_alive() for t in threading.enumerate())
+
+
+def test_an_unverifiable_hash_method_falls_back_to_a_default_cost_and_warns_once(store, caplog):
+    import logging
+    from datetime import datetime, timezone
+
+    from mlflow_oidc_auth.db.models import SqlUser, SqlUserToken
+    from mlflow_oidc_auth.repository import user_token
+
+    user_token._unmeasurable_warned.clear()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    with store.engine.begin() as conn:
+        user_id = conn.execute(SqlUser.__table__.select().where(SqlUser.__table__.c.username == BOB)).fetchone().id
+        conn.execute(
+            SqlUserToken.__table__.insert().values(
+                user_id=user_id,
+                name="default",
+                token_prefix=None,
+                token_hash="argon2id$x$y",
+                created_at=now,
+                created_by=BOB,
+                expires_at=now.replace(year=now.year + 1),
+            )
+        )
+    with caplog.at_level(logging.WARNING):
+        assert store.user_token_repo.refresh_legacy_state()
+        assert store.user_token_repo.refresh_legacy_state()
+    assert user_token.legacy_padding_seconds() > 0, "padding stays on"
+    assert [r for r in caplog.records if "Cannot measure" in r.getMessage()].__len__() == 1

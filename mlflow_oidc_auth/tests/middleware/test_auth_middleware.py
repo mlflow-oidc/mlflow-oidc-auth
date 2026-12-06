@@ -240,7 +240,7 @@ class TestAuthMiddleware:
         assert verifying_threads[0] is not threading.current_thread()
         assert verifying_threads[0].name.startswith("mlflow-oidc-basic-auth")
         # max_workers=1 is the security bound: one credential verification per process at a time.
-        assert middleware_module._BASIC_AUTH_EXECUTOR._max_workers == 1
+        assert middleware_module.basic_auth_pool._BASIC_AUTH_EXECUTOR._max_workers == 1
 
     @pytest.mark.asyncio
     async def test_authenticate_basic_auth_malformed_header(self, auth_middleware, mock_store):
@@ -282,7 +282,7 @@ class TestAuthMiddleware:
 
             assert success is False
             assert username is None
-            assert error == "Invalid basic auth format"
+            assert error == middleware_module._UNAVAILABLE_MESSAGE  # not judged: retryable 503, not a 401
 
     @pytest.mark.asyncio
     async def test_authenticate_bearer_token_success(self, auth_middleware, mock_validate_token):

@@ -179,7 +179,68 @@ def _scan_legacy_rows(session: Session) -> Tuple[bool, float]:
     one_per_method: dict = {}
     for token_hash in hashes:
         one_per_method.setdefault(str(token_hash).split("$", 1)[0], token_hash)
-    return True, max(_measure_hash_cost(h) for h in one_per_method.values())
+    costs = []
+    for method, token_hash in one_per_method.items():
+        try:
+            costs.append(_measure_hash_cost(token_hash))
+        except Exception as e:
+            # A method this werkzeug cannot verify: assume the cost of werkzeug's default rather than
+            # none, so the padding stays on (that row can never verify here either, so this only
+            # sets how long a failure takes).
+            if method not in _unmeasurable_warned:
+                _unmeasurable_warned.add(method)
+                logger.warning("Cannot measure the cost of legacy token hash method %r (%s); padding with the default method's cost", method, type(e).__name__)
+            costs.append(_measure_hash_cost(generate_password_hash("not-a-token")))
+    return True, max(costs)
+
+
+_unmeasurable_warned: set = set()
+
+
+_refresher: dict = {"thread": None, "stop": None, "owner": None}
+_refresher_lock = threading.Lock()
+
+
+def _start_refresher(repo: "UserTokenRepository") -> None:
+    """Scan now, then rescan hourly (30s after a failure) on the process's one daemon thread.
+
+    Any earlier refresher is stopped and replaced, so two ``init_db`` calls leave one live thread and
+    the newest repository owns the state.
+
+    Parameters:
+        repo: The repository whose store the scan reads.
+    """
+    stop_legacy_refresher()
+    with _refresher_lock:
+        _refresher["owner"] = weakref.ref(repo)
+    repo.refresh_legacy_state()
+    stop = threading.Event()
+    owner = weakref.ref(repo)
+
+    def loop() -> None:
+        wait = LEGACY_FLAG_TTL_SECONDS
+        while not stop.wait(wait):
+            current = owner()
+            if current is None:
+                return
+            wait = LEGACY_FLAG_TTL_SECONDS if current.refresh_legacy_state() else LEGACY_RETRY_SECONDS
+            del current
+
+    thread = threading.Thread(target=loop, name="mlflow-oidc-legacy-token-scan", daemon=True)
+    with _refresher_lock:
+        _refresher.update(thread=thread, stop=stop)
+    thread.start()
+
+
+def stop_legacy_refresher() -> None:
+    """Stop the background scan, if one is running (shutdown, or before a replacement starts)."""
+    with _refresher_lock:
+        thread, stop = _refresher["thread"], _refresher["stop"]
+        _refresher.update(thread=None, stop=None, owner=None)
+    if stop is not None:
+        stop.set()
+    if thread is not None and thread is not threading.current_thread():
+        thread.join(timeout=5)
 
 
 def legacy_padding_seconds() -> float:
@@ -321,34 +382,18 @@ class UserTokenRepository:
             logger.debug("Could not scan for legacy secrets: %s", type(e).__name__)
             return False
         with _legacy_lock:
+            if _refresher["owner"] is not None and _refresher["owner"]() is not self:
+                return True  # replaced by a newer repository: its answer is the one that counts
             _legacy_state.update(exists=exists, cost=cost, checked=time.monotonic())
         return True
 
     def warm_legacy_flag(self) -> None:
-        """Scan once at start-up, then keep the answer fresh on a daemon thread; no request ever pays for it.
+        """Scan once at start-up and make this repository the one that keeps the answer fresh.
 
-        A failed scan is retried every ``LEGACY_RETRY_SECONDS``; a good one is repeated every
-        ``LEGACY_FLAG_TTL_SECONDS`` whatever it found (a restored or imported table could bring a
-        legacy secret back).
+        There is one refresher per process (:func:`_start_refresher`): a later call replaces the
+        earlier one, and a replaced repository can no longer write the state.
         """
-        self.refresh_legacy_state()
-        if getattr(self, "_legacy_refresher", None) is not None:
-            return
-        reference = weakref.ref(self)
-        stop = threading.Event()
-
-        def loop() -> None:
-            wait = LEGACY_FLAG_TTL_SECONDS
-            while not stop.wait(wait):
-                repo = reference()
-                if repo is None:
-                    return
-                wait = LEGACY_FLAG_TTL_SECONDS if repo.refresh_legacy_state() else LEGACY_RETRY_SECONDS
-                del repo
-
-        thread = threading.Thread(target=loop, name="mlflow-oidc-legacy-token-scan", daemon=True)
-        self._legacy_refresher = thread
-        thread.start()
+        _start_refresher(self)
 
     @staticmethod
     def _lock_user(session, username: str) -> SqlUser:

@@ -67,7 +67,6 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 # database/hash verification at a time while also blocking every unrelated request (issue #244).
 # Verification now runs on the one bounded thread in ``basic_auth_pool``: one at a time, a bounded
 # queue, and a retryable 503 when it is full. The FastAPI dependencies verify nothing (identity-only).
-_BASIC_AUTH_EXECUTOR = basic_auth_pool._BASIC_AUTH_EXECUTOR  # kept under its old name for the tests that inspect it
 
 
 def _authenticate_basic_auth_sync(username: str, password: str) -> Union[TokenCheck, bool]:
@@ -656,34 +655,50 @@ class AuthMiddleware(BaseHTTPMiddleware):
             Tuple of (success, username, error_message)
         """
         try:
-            # Extract credentials
             encoded_credentials = auth_header.split(" ", 1)[1]
             decoded_credentials = base64.b64decode(encoded_credentials).decode("utf-8")
             username, password = decoded_credentials.split(":", 1)
+        except Exception as e:  # a malformed header is a plain 401, as before
+            logger.warning("Basic auth error: %s: %s", type(e).__name__, e)
+            logger.debug("Basic auth error traceback", exc_info=True)
+            return False, None, "Invalid basic auth format"
 
+        try:
             # Store initialization, SQLAlchemy, and password verification are synchronous. Keep
             # them off the ASGI event loop; the dedicated executor preserves the previous
             # one-verification-per-process bound.
             outcome = await basic_auth_pool.verify_basic_credential(_authenticate_basic_auth_sync, username.lower(), password)
-            if outcome:
-                logger.debug(f"User {username} authenticated via basic auth")
-                return True, username.lower(), ""
-            else:
-                try:
-                    self._record_bad_credentials(username.lower(), outcome, client)
-                except Exception as audit_error:  # an audit failure must never change the answer
-                    logger.debug("Recording failed basic-auth credentials failed: %s", type(audit_error).__name__)
-                # The same generic answer whatever the reason: telling "no such token" from
-                # "wrong secret" from "expired" would let a caller enumerate accounts.
-                return False, None, "Invalid basic auth credentials"
         except AuthUnavailable as e:
             # The verification queue is full: the credential was not judged. Retryable, not a 401.
             _log_refusal("basic", "Basic auth refused, verification queue full: %s" % type(e).__name__)
             return False, None, _UNAVAILABLE_MESSAGE
         except Exception as e:
-            logger.warning("Basic auth error: %s: %s", type(e).__name__, e)
-            logger.debug("Basic auth error traceback", exc_info=True)
-            return False, None, "Invalid basic auth format"
+            # The store could not answer (database down, lock timeout...): the credential was not
+            # judged, so this is not a credential failure. Retryable 503, audited as unavailable.
+            _log_refusal("basic", "Basic auth could not be verified, store error: %s" % type(e).__name__)
+            try:
+                if _should_audit_denial("-", "basic_store_unavailable"):
+                    emit_audit_event(
+                        "auth.unavailable_basic_store",
+                        actor="anonymous",
+                        resource_type="user",
+                        detail={"method": AUTH_METHOD_BASIC, "error_type": type(e).__name__, **({"client": client} if client else {})},
+                        status="denied",
+                    )
+            except Exception as audit_error:
+                logger.debug("Recording the store error failed: %s", type(audit_error).__name__)
+            return False, None, _UNAVAILABLE_MESSAGE
+
+        if outcome:
+            logger.debug(f"User {username} authenticated via basic auth")
+            return True, username.lower(), ""
+        try:
+            self._record_bad_credentials(username.lower(), outcome, client)
+        except Exception as audit_error:  # an audit failure must never change the answer
+            logger.debug("Recording failed basic-auth credentials failed: %s", type(audit_error).__name__)
+        # The same generic answer whatever the reason: telling "no such token" from
+        # "wrong secret" from "expired" would let a caller enumerate accounts.
+        return False, None, "Invalid basic auth credentials"
 
     @staticmethod
     def _record_bad_credentials(username: str, outcome: object, client: Optional[str] = None) -> None:

@@ -912,3 +912,20 @@ class TestRotationByUnknownKidAndColdCache:
             for p in patches:
                 p.stop()
             auth._provider_jwks_cache.pop(key, None)
+
+
+class TestSignatureFailureLogLevels:
+    def test_unknown_kid_is_a_rate_limited_warning_and_a_bad_signature_stays_an_error(self, caplog):
+        import logging
+
+        from joserfc.errors import BadSignatureError
+
+        provider = MagicMock(id="p1")
+        auth._unknown_kid_log.update(start=None, suppressed=0)
+        with caplog.at_level(logging.DEBUG, logger=auth.logger.name):
+            for _ in range(3):
+                auth._log_signature_failure(provider, auth.UnknownKeyId("x"))
+            auth._log_signature_failure(provider, BadSignatureError("bad"))
+        unknown = [r.levelno for r in caplog.records if "unknown signing key id" in r.getMessage()]
+        assert unknown == [logging.WARNING, logging.DEBUG, logging.DEBUG]
+        assert [r.levelno for r in caplog.records if "bad signature" in r.getMessage()] == [logging.ERROR]
