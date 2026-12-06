@@ -164,16 +164,37 @@ def _measure_hash_cost(token_hash: str) -> float:
     return best
 
 
-def _scan_legacy_rows(session: Session) -> Tuple[bool, float]:
-    """Whether carried-over (prefix-less) secrets exist, and the cost of the slowest hash among them.
+_default_cost: dict = {"seconds": None}
+
+
+def default_method_cost() -> float:
+    """Seconds one verification with werkzeug's default hash method takes here; measured once, then cached.
+
+    Called at start-up and from the background scan, never from a request. It is the conservative
+    stand-in used when nothing better is known (the first scan has not succeeded, or a method cannot
+    be measured).
+    """
+    if _default_cost["seconds"] is None:
+        _default_cost["seconds"] = _measure_hash_cost(generate_password_hash("not-a-token"))
+    return float(_default_cost["seconds"])
+
+
+def _read_legacy_hashes(session: Session) -> List[str]:
+    """The stored hashes of carried-over (prefix-less) secrets. The only read of the legacy rows."""
+    return [h for (h,) in session.query(SqlUserToken.token_hash).filter(SqlUserToken.token_prefix.is_(None)).all()]
+
+
+def _measure_legacy_hashes(hashes: List[str]) -> Tuple[bool, float]:
+    """Whether any carried-over secret exists, and the cost of the slowest hash among them.
+
+    Pure computation on already-read hashes: no session is held while this hashes.
 
     Parameters:
-        session: An open session. This is the only place the legacy table is read.
+        hashes: The stored hashes of the carried-over secrets.
 
     Returns:
         ``(exists, cost)``; ``cost`` is the slowest verification among the distinct hash methods present.
     """
-    hashes = [h for (h,) in session.query(SqlUserToken.token_hash).filter(SqlUserToken.token_prefix.is_(None)).all()]
     if not hashes:
         return False, 0.0
     one_per_method: dict = {}
@@ -190,7 +211,7 @@ def _scan_legacy_rows(session: Session) -> Tuple[bool, float]:
             if method not in _unmeasurable_warned:
                 _unmeasurable_warned.add(method)
                 logger.warning("Cannot measure the cost of legacy token hash method %r (%s); padding with the default method's cost", method, type(e).__name__)
-            costs.append(_measure_hash_cost(generate_password_hash("not-a-token")))
+            costs.append(default_method_cost())
     return True, max(costs)
 
 
@@ -213,12 +234,18 @@ def _start_refresher(repo: "UserTokenRepository") -> None:
     stop_legacy_refresher()
     with _refresher_lock:
         _refresher["owner"] = weakref.ref(repo)
-    repo.refresh_legacy_state()
+    try:
+        default_method_cost()  # the conservative stand-in, measured here at start-up rather than on a request
+    except Exception as e:
+        logger.debug("Could not measure the default hash cost: %s", type(e).__name__)
+    first_scan_ok = repo.refresh_legacy_state()
     stop = threading.Event()
     owner = weakref.ref(repo)
 
     def loop() -> None:
-        wait = LEGACY_FLAG_TTL_SECONDS
+        # A failed first scan is retried soon, not after a whole TTL: until one succeeds, padding is
+        # conservative (see ``legacy_padding_seconds``).
+        wait = LEGACY_FLAG_TTL_SECONDS if first_scan_ok else LEGACY_RETRY_SECONDS
         while not stop.wait(wait):
             current = owner()
             if current is None:
@@ -246,14 +273,18 @@ def stop_legacy_refresher() -> None:
 def legacy_padding_seconds() -> float:
     """How long a failed basic-auth response must take at least, so it costs what the slowest legacy verification does.
 
-    Reads only the cached state (no database access, no hashing): zero unless a legacy secret was
-    seen to exist by the last scan.
+    Reads only the cached state (no database access, no hashing). Zero when the last scan found no
+    legacy secret. Until a first scan has succeeded it fails safe: werkzeug's default-method cost,
+    not zero.
 
     Returns:
-        The measured cost while legacy secrets exist, else 0.0.
+        The measured cost while legacy secrets exist; the default-method cost before the first scan; else 0.0.
     """
     with _legacy_lock:
-        return float(_legacy_state.get("cost") or 0.0) if _legacy_state.get("exists") else 0.0
+        exists = _legacy_state.get("exists")
+        if exists is None:
+            return float(_default_cost["seconds"] or 0.0)
+        return float(_legacy_state.get("cost") or 0.0) if exists else 0.0
 
 
 def note_legacy_hash_written() -> None:
@@ -262,17 +293,17 @@ def note_legacy_hash_written() -> None:
         _legacy_state.update(exists=True)
 
 
-def _spend_a_verification(plaintext: object, already_spent: Optional[str]) -> None:
-    """Run the cheap dummy verification a failure has not yet paid for, result discarded.
+def _spend_a_verification(plaintext: object) -> None:
+    """Run the cheap dummy verification a failure with no row to verify against has not paid for, result discarded.
+
+    Only called when no real hash was verified; a mismatch against a real row already cost one
+    (of whatever class), so it never adds a dummy on top. The legacy cost is equalised by waiting.
 
     Parameters:
         plaintext: The presented secret (anything that is not a string is verified as empty).
-        already_spent: ``"cheap"`` or ``"legacy"`` when a real verification of that cost class just
-            ran; None when none did. The legacy cost is equalised by waiting, not by hashing.
     """
     secret = plaintext if isinstance(plaintext, str) else ""
-    if already_spent != _CHEAP:
-        check_password_hash(_DUMMY_CHEAP_HASH, secret)
+    check_password_hash(_DUMMY_CHEAP_HASH, secret)
 
 
 class TokenCheck(str, Enum):
@@ -377,14 +408,19 @@ class UserTokenRepository:
         """
         try:
             with self._Session(read_only=False) as session:
-                exists, cost = _scan_legacy_rows(session)
+                hashes = _read_legacy_hashes(session)
+            exists, cost = _measure_legacy_hashes(hashes)  # outside the session: hashing never holds a connection
         except Exception as e:
             logger.debug("Could not scan for legacy secrets: %s", type(e).__name__)
             return False
-        with _legacy_lock:
-            if _refresher["owner"] is not None and _refresher["owner"]() is not self:
+        # Lock order: ``_refresher_lock`` then ``_legacy_lock``, held together so a repository that was
+        # replaced while it measured cannot write over the newer one's answer.
+        with _refresher_lock:
+            owner = _refresher["owner"]
+            if owner is not None and owner() is not self:
                 return True  # replaced by a newer repository: its answer is the one that counts
-            _legacy_state.update(exists=exists, cost=cost, checked=time.monotonic())
+            with _legacy_lock:
+                _legacy_state.update(exists=exists, cost=cost, checked=time.monotonic())
         return True
 
     def warm_legacy_flag(self) -> None:
@@ -561,7 +597,7 @@ class UserTokenRepository:
         """
         if not isinstance(plaintext, str) or not plaintext:
             # No lookup is needed to reject this, so no session is opened.
-            _spend_a_verification(plaintext, None)
+            _spend_a_verification(plaintext)
             return TokenCheck.MALFORMED
         username = normalize_username(username)
         prefix = parse_prefix(plaintext)
@@ -583,15 +619,13 @@ class UserTokenRepository:
                 .first()
             )
             if found is None:
-                _spend_a_verification(plaintext, None)
+                _spend_a_verification(plaintext)
                 return TokenCheck.UNKNOWN_USER
             row = found[1]
             if row is None:
-                _spend_a_verification(plaintext, None)
+                _spend_a_verification(plaintext)
                 return TokenCheck.UNKNOWN
             if not check_password_hash(row.token_hash, plaintext):
-                kind = _hash_kind(row.token_hash)
-                _spend_a_verification(plaintext, kind)
                 return TokenCheck.MISMATCH
             if row.expires_at <= now:
                 return TokenCheck.EXPIRED

@@ -69,6 +69,24 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 # queue, and a retryable 503 when it is full. The FastAPI dependencies verify nothing (identity-only).
 
 
+def _is_store_unavailable(error: BaseException) -> bool:
+    """Whether ``error`` is the database being unreachable or too slow, as opposed to a fault of the credential.
+
+    Parameters:
+        error: What the verification raised.
+
+    Returns:
+        True for a connection-level or timeout failure (``OperationalError``, ``InterfaceError``, an
+        invalidated connection, a pool or built-in timeout); False for anything else, e.g. a
+        ``DataError`` from a NUL byte or a ``ValueError`` from a malformed stored hash.
+    """
+    from sqlalchemy import exc as sa_exc
+
+    if isinstance(error, (sa_exc.OperationalError, sa_exc.InterfaceError, sa_exc.TimeoutError, TimeoutError)):
+        return True
+    return isinstance(error, sa_exc.DBAPIError) and bool(error.connection_invalidated)
+
+
 def _authenticate_basic_auth_sync(username: str, password: str) -> Union[TokenCheck, bool]:
     """Resolve the lazy store and verify one basic-auth credential in a worker thread.
 
@@ -673,6 +691,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
             _log_refusal("basic", "Basic auth refused, verification queue full: %s" % type(e).__name__)
             return False, None, _UNAVAILABLE_MESSAGE
         except Exception as e:
+            if not _is_store_unavailable(e):
+                # Anything else (a NUL byte in the secret, a malformed stored hash) is what it always
+                # was: the credential does not authenticate.
+                logger.warning("Basic auth error: %s: %s", type(e).__name__, e)
+                logger.debug("Basic auth error traceback", exc_info=True)
+                return False, None, "Invalid basic auth format"
             # The store could not answer (database down, lock timeout...): the credential was not
             # judged, so this is not a credential failure. Retryable 503, audited as unavailable.
             _log_refusal("basic", "Basic auth could not be verified, store error: %s" % type(e).__name__)

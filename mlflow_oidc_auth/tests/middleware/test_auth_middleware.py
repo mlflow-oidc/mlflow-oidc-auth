@@ -282,7 +282,7 @@ class TestAuthMiddleware:
 
             assert success is False
             assert username is None
-            assert error == middleware_module._UNAVAILABLE_MESSAGE  # not judged: retryable 503, not a 401
+            assert error == "Invalid basic auth format"
 
     @pytest.mark.asyncio
     async def test_authenticate_bearer_token_success(self, auth_middleware, mock_validate_token):

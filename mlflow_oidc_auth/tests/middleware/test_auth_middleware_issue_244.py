@@ -559,3 +559,24 @@ class TestStoreErrorIsUnavailableNotACredentialFailure:
         with patch.object(mw, "store", store), patch.object(mw, "emit_audit_event"):
             assert await middleware._authenticate_basic_auth(_basic("a@example.com", "x")) == (False, None, "Invalid basic auth credentials")
         assert await middleware._authenticate_basic_auth("Basic !!!not-base64") == (False, None, "Invalid basic auth format")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [ValueError("malformed stored hash"), None])
+    async def test_a_data_error_or_a_bad_stored_hash_stays_a_401(self, middleware, error):
+        from sqlalchemy.exc import DataError
+
+        store = MagicMock()
+        store.check_user_token.side_effect = error or DataError("select", {}, Exception("NUL byte"))
+        with patch.object(mw, "store", store), patch.object(mw, "emit_audit_event") as emit:
+            result = await middleware._authenticate_basic_auth(_basic("a@example.com", "x"))
+        assert result == (False, None, "Invalid basic auth format")
+        emit.assert_not_called()
+
+    def test_only_infrastructure_errors_count_as_unavailable(self):
+        from sqlalchemy.exc import DataError, InterfaceError, OperationalError
+        from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+        for e in (OperationalError("s", {}, Exception()), InterfaceError("s", {}, Exception()), PoolTimeout("pool"), TimeoutError()):
+            assert mw._is_store_unavailable(e), e
+        for e in (DataError("s", {}, Exception()), ValueError("x"), RuntimeError("x")):
+            assert not mw._is_store_unavailable(e), e

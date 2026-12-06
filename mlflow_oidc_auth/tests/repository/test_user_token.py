@@ -466,9 +466,11 @@ class TestEveryFailurePathCostsTheSame:
             with patch.object(user_token, "check_password_hash", side_effect=real) as verify:
                 assert not store.user_token_repo.check(user, secret)
             kinds[name] = sorted(user_token._hash_kind(c.args[0]) for c in verify.call_args_list)
-        # No scrypt dummy is ever hashed: the legacy cost is equalised by waiting (basic_auth_pool).
-        assert kinds.pop("mismatch_legacy") == ["cheap", "legacy"]  # the real legacy verify plus the cheap dummy
-        assert all(k == ["cheap"] for k in kinds.values()), kinds
+        # No scrypt dummy is ever hashed (the legacy cost is equalised by waiting), and a mismatch
+        # against a real row is that one real verification and nothing on top of it.
+        assert kinds.pop("mismatch_legacy") == ["legacy"]
+        assert kinds.pop("mismatch_cheap") == ["cheap"]
+        assert all(k == ["cheap"] for k in kinds.values()), kinds  # the cheap dummy stands in where there is no row
         assert user_token.legacy_padding_seconds() > 0
         for ok in ((ALICE, good), (BOB, LEGACY_SECRET)):
             with patch.object(user_token, "check_password_hash", side_effect=real) as verify:
@@ -669,3 +671,65 @@ def test_an_unverifiable_hash_method_falls_back_to_a_default_cost_and_warns_once
         assert store.user_token_repo.refresh_legacy_state()
     assert user_token.legacy_padding_seconds() > 0, "padding stays on"
     assert [r for r in caplog.records if "Cannot measure" in r.getMessage()].__len__() == 1
+
+
+def test_a_failed_first_scan_retries_soon_and_pads_conservatively_meanwhile(tmp_path):
+    from unittest.mock import patch
+
+    from mlflow_oidc_auth.repository import user_token
+    from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
+
+    user_token.stop_legacy_refresher()
+    user_token._legacy_state.update(exists=None, cost=0.0, checked=0.0)
+    waits = []
+    RealEvent = user_token.threading.Event
+
+    class SpyEvent(RealEvent):
+        def wait(self, timeout=None):
+            if timeout in (user_token.LEGACY_RETRY_SECONDS, user_token.LEGACY_FLAG_TTL_SECONDS):
+                waits.append(timeout)
+                return True  # end the refresher loop after recording its first wait
+            return super().wait(timeout)
+
+    fresh = SqlAlchemyStore()
+    with patch.object(user_token.UserTokenRepository, "refresh_legacy_state", return_value=False):
+        with patch.object(user_token.threading, "Event", SpyEvent):
+            fresh.init_db(f"sqlite:///{tmp_path / 'fail.db'}")
+            user_token._refresher["thread"].join(timeout=5)
+    assert waits and waits[0] == user_token.LEGACY_RETRY_SECONDS, waits
+    assert user_token._legacy_state["exists"] is None
+    assert user_token.legacy_padding_seconds() == user_token.default_method_cost() > 0, "fail safe: pad, do not skip"
+    user_token.stop_legacy_refresher()
+
+
+def test_a_replaced_repository_cannot_overwrite_the_newer_state_even_mid_scan(tmp_path):
+    import threading
+    from unittest.mock import patch
+
+    from mlflow_oidc_auth.repository import user_token
+    from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
+
+    old = SqlAlchemyStore()
+    old.init_db(f"sqlite:///{tmp_path / 'old.db'}")
+    reading, proceed = threading.Event(), threading.Event()
+    real = user_token._read_legacy_hashes
+
+    def slow_read(session):
+        reading.set()
+        assert proceed.wait(10)
+        return real(session)
+
+    result = []
+    with patch.object(user_token, "_read_legacy_hashes", slow_read):
+        worker = threading.Thread(target=lambda: result.append(old.user_token_repo.refresh_legacy_state()))
+        worker.start()
+        assert reading.wait(10)
+        new = SqlAlchemyStore()
+        proceed.set()  # the stale scan finishes only after the replacement below has taken ownership
+        with patch.object(user_token, "_read_legacy_hashes", real):
+            new.init_db(f"sqlite:///{tmp_path / 'new.db'}")
+        worker.join(10)
+    user_token._legacy_state.update(exists=False, cost=0.0)
+    assert old.user_token_repo.refresh_legacy_state() is True
+    assert user_token._legacy_state["exists"] is False
+    user_token.stop_legacy_refresher()

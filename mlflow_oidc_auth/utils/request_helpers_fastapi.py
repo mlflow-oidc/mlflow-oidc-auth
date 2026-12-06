@@ -1,11 +1,18 @@
 from typing import Optional
 
 from fastapi import Depends, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBasic, HTTPBasicCredentials, HTTPBearer
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE, UNAUTHENTICATED
 
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.store import store
+
+# OpenAPI markers only: they put the Basic and Bearer schemes in the generated spec (and the /docs
+# Authorize button) as before. ``auto_error=False`` and nothing reads the parsed values, so they
+# validate and authenticate nothing.
+basic_security = HTTPBasic(auto_error=False)
+bearer_security = HTTPBearer(auto_error=False)
 
 logger = get_logger()
 
@@ -75,7 +82,10 @@ def _identity_from_middleware(request: Optional[Request]) -> Optional[str]:
     return username if isinstance(username, str) and username else None
 
 
-async def get_username_from_basic_auth(request: Request) -> Optional[str]:
+async def get_username_from_basic_auth(
+    request: Request,
+    _scheme: Optional[HTTPBasicCredentials] = Depends(basic_security),  # OpenAPI marker only; never read
+) -> Optional[str]:
     """
     The username ``AuthMiddleware`` authenticated from basic auth for this request, if any.
 
@@ -97,7 +107,10 @@ async def get_username_from_basic_auth(request: Request) -> Optional[str]:
     return _identity_from_middleware(request)
 
 
-async def get_username_from_bearer_token(request: Request) -> Optional[str]:
+async def get_username_from_bearer_token(
+    request: Request,
+    _scheme: Optional[HTTPAuthorizationCredentials] = Depends(bearer_security),  # OpenAPI marker only; never read
+) -> Optional[str]:
     """
     The username ``AuthMiddleware`` authenticated from a bearer token for this request, if any.
 
