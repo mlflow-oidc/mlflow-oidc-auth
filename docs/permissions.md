@@ -770,8 +770,11 @@ workspace. `RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS=true` (default `false`) closes 
   refusal is audited (`status: denied`).
 - The refusal text is the same whatever the reason (no access, a grantee that does not exist, or a
   lookup that failed) and names neither the grantee nor the workspace; the reason is in the server log and
-  in the audit event only. A non-admin therefore cannot use the answer to enumerate users and groups or another tenant's members. Admins are not restricted and still
-  get the `404`.
+  in the audit event only. A non-admin therefore cannot tell a principal that does not exist from one
+  outside the workspace, so the refusal does not enumerate users and groups. What remains is inherent to
+  the check: a grant that succeeds shows the grantee can read the workspace, so a `MANAGE` holder can test
+  whether a principal they name is a member of the workspace their resource is in (every attempt is
+  audited). Admins are not restricted and still get the `404`.
 - A create is refused for an outsider whatever the permission, `NO_PERMISSIONS` included, and looks exactly like
   a missing grantee. So a deny grant for an outsider can only be created by an admin.
 - An update (`PATCH`) that does not raise a grant (lowering it, keeping its level, or setting
