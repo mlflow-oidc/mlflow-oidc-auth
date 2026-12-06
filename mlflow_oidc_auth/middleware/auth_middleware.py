@@ -124,26 +124,6 @@ class _NeedsProvisioning(Exception):
 _PROVISION_LOCKS = [threading.Lock() for _ in range(64)]
 
 
-_TRANSIENT_STORE_MARKERS = (
-    "could not connect",
-    "connection refused",
-    "connection reset",
-    "connection timed out",
-    "connection to server",
-    "server closed the connection",
-    "terminating connection",
-    "lost connection",
-    "can't connect",
-    "too many clients",
-    "timeout",
-    "timed out",
-    "database is locked",
-    "could not translate host name",
-    "temporary failure in name resolution",
-    "the database system is starting up",
-    "is shutting down",
-    "server closed the connection unexpectedly",
-)
 # Misconfiguration or a missing schema: waiting does not fix it, so it is a 401 logged at ERROR.
 _PERMANENT_STORE_MARKERS = (
     "password authentication failed",
