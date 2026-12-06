@@ -1027,7 +1027,9 @@ class TestRevokedOrReplacedBetweenLookupAndVerify:
         statements = []
 
         def record(conn, cursor, statement, *a):
-            statements.append(statement.lstrip().split(None, 1)[0].upper())
+            word = statement.lstrip().split(None, 1)[0].upper()
+            if word != "PRAGMA":  # connection set-up, not a query
+                statements.append(word)
 
         event.listen(store.engine, "before_cursor_execute", record)
         try:

@@ -3625,7 +3625,7 @@ class TestAdminLookupLogoutAndOutageMarkers:
 
         seen = {}
 
-        def run(fn, *args, timeout=None):
+        async def run(fn, *args, timeout=None):
             seen["thread_arg"] = args
             return fn(*args)
 
