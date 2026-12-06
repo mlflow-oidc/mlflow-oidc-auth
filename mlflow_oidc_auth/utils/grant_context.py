@@ -698,7 +698,7 @@ class GrantContext:
     @property
     def names_no_workspace(self) -> bool:
         """Whether workspaces are on and the request names none: no workspace fallback applies."""
-        return bool(config.MLFLOW_ENABLE_WORKSPACES) and self.request_workspace is None
+        return bool(config.MLFLOW_ENABLE_WORKSPACES) and not self.request_workspace
 
     def served_scope_denied(self) -> bool:
         """Whether a header-less request's list is outside what the caller may read.

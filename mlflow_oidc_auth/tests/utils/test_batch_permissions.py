@@ -617,16 +617,37 @@ class TestApplyWorkspaceFallback:
         result, _ = self._resolve(request_workspace="restricted-ws", workspace_permission=None)
         assert (result.kind, result.permission.name) == ("workspace-deny", "NO_PERMISSIONS")
 
-    def test_returns_original_fallback_when_no_active_workspace(self):
+    def test_header_less_applies_the_lower_of_the_default_and_the_served_permission(self):
         from mlflow_oidc_auth.permissions import READ
 
         # Readable served workspace: no fallback of its own; the lower of the default and that permission.
         result, ws = self._resolve(request_workspace=None, workspace_permission=READ, default="EDIT")
         assert (result.kind, result.permission.name) == ("workspace", "READ")
+        ws.assert_called_once_with("testuser", "default")
         result, _ = self._resolve(request_workspace=None, workspace_permission=READ, default="NO_PERMISSIONS")
         assert (result.kind, result.permission.name) == ("fallback", "NO_PERMISSIONS")
-        result, ws = self._resolve(request_workspace=None, workspace_permission=READ, default="EDIT")
-        ws.assert_called_once_with("testuser", "default")
+
+    def test_a_blank_request_workspace_is_header_less(self):
+        from mlflow_oidc_auth.permissions import READ
+
+        result, _ = self._resolve(request_workspace="", workspace_permission=READ, default="EDIT")
+        assert (result.kind, result.permission.name) == ("workspace", "READ")
+
+    def test_a_denying_default_needs_no_lookup(self):
+        """A header-less fallback that cannot read is final: nothing is asked of the workspace or of MLflow."""
+        from mlflow_oidc_auth.permissions import READ
+
+        with (
+            _config(default="NO_PERMISSIONS", workspaces=True),
+            patch("mlflow_oidc_auth.bridge.user.get_authorization_workspace", return_value=None),
+            patch("mlflow_oidc_auth.utils.workspace_cache.get_workspace_permission_cached", return_value=READ) as ws,
+            patch("mlflow_oidc_auth.utils.permissions._experiment_in_request_workspace") as in_workspace,
+            _context() as (ctx, _),
+        ):
+            result = resolve_experiment_permission_from_context(ctx, "1", "e")
+        assert (result.kind, result.permission.name) == ("fallback", "NO_PERMISSIONS")
+        in_workspace.assert_not_called()
+        ws.assert_not_called()
 
     def test_header_less_without_read_on_the_served_workspace_is_denied(self):
         result, _ = self._resolve(request_workspace=None, workspace_permission=None, default="MANAGE")

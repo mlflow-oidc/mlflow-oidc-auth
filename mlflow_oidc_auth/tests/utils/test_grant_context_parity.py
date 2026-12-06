@@ -853,7 +853,7 @@ def test_header_less_list_is_the_lower_of_the_default_and_the_served_permission(
 
     for resource, (single, listed) in decisions.items():
         assert listed is expected, resource
-        assert not listed or single, resource  # never shows what the follow-up action refuses
+        assert not listed or single, resource  # a served-workspace row is never listed beyond the single check
 
 
 def test_header_less_list_shows_at_most_the_served_permission(world):

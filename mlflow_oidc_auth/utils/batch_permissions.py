@@ -14,14 +14,15 @@ from. Instead, the lists of such a request (experiments, models, prompts and the
 
 * held to what MLflow's own search of the workspace it serves them from allows, for what only
   ``DEFAULT_MLFLOW_PERMISSION`` decides: hidden without ``READ`` on that workspace, else capped at
-  the caller's permission there (the lower of the two), which is what these lists showed before
-  #480, so they are never wider than before. A caller's explicit grant (user, group, pattern) is
+  the caller's permission there (the lower of the two), so they are never wider than before. A caller's explicit grant (user, group, pattern) is
   not touched: resource grants are decided before the workspace fallback, and the single check
   allows them. With a raised default these lists are therefore intentionally narrower than the
-  single check, which a direct action would allow, but never show what the follow-up action refuses;
+  single check, which a direct action would allow. For rows of the served workspace they show no
+  more than the header-less single check allows;
 * for an experiment entity of another workspace, gated on ``READ`` of that workspace too and
   judged there as before: by its grants (that workspace's patterns) and the caller's permission on
-  it. A header-less single check cannot reach such an entity (MLflow serves the default workspace).
+  it. The header-less single check cannot reach such an entity (MLflow serves the default
+  workspace); its follow-up action succeeds when sent with that workspace's header.
 """
 
 from typing import Any, Callable, Dict, List, Optional
@@ -62,11 +63,12 @@ def _gated(ctx: GrantContext, result: PermissionResult, in_served_workspace: Opt
     """
     if result.kind != "fallback" or not ctx.names_no_workspace:
         return result
+    if not result.permission.can_read:
+        return result  # a default that denies stays denied: no lookup needed
     if ctx.served_scope_denied() or (in_served_workspace is not None and not in_served_workspace()):
         return _SCOPE_DENIED
     served = ctx.served_workspace_permission()
-    # NO_PERMISSIONS ranks above every grant numerically but is the lowest: a default that denies stays.
-    if result.permission.can_read and served.priority < result.permission.priority:
+    if served.priority < result.permission.priority:
         return PermissionResult(served, "workspace")
     return result
 
