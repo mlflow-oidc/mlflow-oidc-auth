@@ -627,7 +627,9 @@ class TestTheExperimentListAgreesWithTheSingleCheck:
 
         # The served workspace's experiment is what the single check allows; the team-b entity (which a header-less
         # single check cannot reach) is judged in its own workspace, where alice holds MANAGE, as it always was.
-        assert listed & {"42"} == self._single(None) & {"42"} == ({"42"} if default == "MANAGE" else set())
+        expected = {"42"} if default == "MANAGE" else set()
+        assert listed & {"42"} == expected
+        assert self._single(None) & {"42"} == expected
         assert "7" in listed
 
     @pytest.mark.parametrize("default", ["READ", "MANAGE"])

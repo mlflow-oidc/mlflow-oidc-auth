@@ -14,7 +14,10 @@ from. Instead, the lists of such a request (experiments, models, prompts and the
 
 * gated on ``READ`` of the workspace MLflow serves it from, as MLflow's own search is: without it a
   resource decided by ``DEFAULT_MLFLOW_PERMISSION`` is hidden, whatever the default is. A caller's
-  explicit grant (user, group, pattern) is not hidden: the single check allows it too;
+  explicit grant (user, group, pattern) is not hidden: the single check allows it too. With a raised
+  default and no ``READ`` there, these lists are intentionally narrower than the single check: they
+  follow MLflow's search scope, so a list never shows what the follow-up action refuses but may omit
+  what a direct action would allow;
 * for an experiment entity of another workspace, gated on ``READ`` of that workspace too and
   judged there as before: by its grants (that workspace's patterns) and the caller's permission on
   it. A header-less single check cannot reach such an entity (MLflow serves the default workspace).
@@ -50,7 +53,8 @@ def _gated(ctx: GrantContext, result: PermissionResult) -> PermissionResult:
     A list is never wider than MLflow's own search of the workspace (empty without ``READ`` there),
     and never narrower than the single check: a caller's explicit grant (user, group, pattern)
     stands, only the ``DEFAULT_MLFLOW_PERMISSION`` fallback is gated. A list resolves many resources
-    the caller did not name, so its fallbacks are not recorded (single checks record them).
+    the caller did not name, so its fallbacks do not count toward the default-permission fallback
+    counters and warnings (single checks do).
     """
     if result.kind == "fallback" and ctx.served_scope_denied():
         return _SCOPE_DENIED

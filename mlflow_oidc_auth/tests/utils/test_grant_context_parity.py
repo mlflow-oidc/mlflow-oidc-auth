@@ -795,10 +795,11 @@ def test_header_less_list_matches_single_check(world, default, granted, experime
         decisions = _manageable_both_ways("alice", experiment_id)
 
     for resource, (single, listed) in decisions.items():
-        # A list is never wider than MLflow's own search, which is empty without READ on the served workspace;
-        # with it, the list is what the single check allows.
+        # Without READ on the served workspace a list is narrower than the single check (it follows MLflow's
+        # own search); with it, the list is what the single check allows.
         assert listed == (single and granted), resource
-        # No workspace grant, on "default" or on the experiment's own workspace, is a fallback of a request that names no workspace: only the global default decides.
+        # No workspace grant, on "default" or on the experiment's own workspace, is a fallback of a
+        # request that names no workspace: only the global default decides.
         assert single == (default == "MANAGE"), resource
 
 
@@ -985,36 +986,30 @@ def test_header_less_list_keeps_explicit_grants_without_read_on_the_served_works
             assert listed, resource
 
 
-def test_a_list_does_not_count_default_permission_fallbacks(world):
+def test_a_list_does_not_count_default_permission_fallbacks(world, monkeypatch):
     """A list resolves resources the caller did not name: it records no fallback (single checks do)."""
     from mlflow_oidc_auth.utils import permissions
+    from mlflow_oidc_auth.utils.batch_permissions import filter_manageable_experiments, filter_manageable_gateway_endpoints, filter_manageable_models
 
     store, _ = world
     store.create_user("alice", "Alice")
     store.create_workspace_permission("default", "alice", "READ")
+    counts = {}
+    monkeypatch.setattr(permissions, "_FALLBACK_COUNTS", counts)
     with (
         patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
         patch.object(config, "DEFAULT_MLFLOW_PERMISSION", "MANAGE"),
         as_request("alice", None),
     ):
-        before = dict(permissions._FALLBACK_COUNTS)
-        decisions = _manageable_both_ways("alice", "3")
-        after_list = dict(permissions._FALLBACK_COUNTS)
-    assert all(listed for _, listed in decisions.values())
-    # The single checks of _manageable_both_ways record; compare with a list alone.
-    with (
-        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
-        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", "MANAGE"),
-        as_request("alice", None),
-    ):
-        from mlflow_oidc_auth.utils.batch_permissions import filter_manageable_experiments, filter_manageable_gateway_endpoints, filter_manageable_models
+        experiments = [SimpleNamespace(experiment_id="3", name="alpha-3", workspace="default")]
+        assert filter_manageable_experiments("alice", experiments)
+        assert filter_manageable_models("alice", [SimpleNamespace(name="alpha-1")])
+        assert filter_manageable_gateway_endpoints("alice", [{"name": "alpha-1"}])
+        assert counts == {}
 
-        permissions._FALLBACK_COUNTS.clear()
-        filter_manageable_experiments("alice", [SimpleNamespace(experiment_id="3", name="alpha-3", workspace="default")])
-        filter_manageable_models("alice", [SimpleNamespace(name="alpha-1")])
-        filter_manageable_gateway_endpoints("alice", [{"name": "alpha-1"}])
-        assert dict(permissions._FALLBACK_COUNTS) == {}
-    assert after_list != before  # the single checks do record
+        assert permissions.can_manage_experiment("3", "alice")
+        assert permissions.can_manage_registered_model("alpha-1", "alice")
+        assert counts == {"experiment": 1, "registered_model": 1}
 
 
 @pytest.mark.parametrize("workspace_permission", [None, "NO_PERMISSIONS", "READ"])

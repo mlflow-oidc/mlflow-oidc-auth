@@ -928,7 +928,7 @@ WARNING DEFAULT_MLFLOW_PERMISSION granted MANAGE on experiment=12 to alice
         because no explicit permission exists (1 such grants for experiment so far)
 ```
 
-Warnings are throttled (occurrences 1, 10, 100, 1000, …), so treat them as a signal to investigate, not a count. Enable `DEBUG` logging to see every occurrence with its resource and user.
+Warnings are throttled (occurrences 1, 10, 100, 1000, …), so treat them as a signal to investigate, not a count. Enable `DEBUG` logging to see every occurrence with its resource and user. Permission-management list requests (the lists of what a user can manage) do not count toward these counters or warnings, since they resolve many resources the caller did not name; single checks do.
 
 **2. Create the grants those users actually need.** For each resource that showed up, grant explicitly — to a user, a group, or a name-regex rule. Group and regex grants scale better than per-user ones:
 

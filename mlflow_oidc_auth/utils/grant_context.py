@@ -2,10 +2,10 @@
 
 Before this module, permission resolution was implemented three times: per resource in
 ``utils/permissions.py`` (one store round trip per source, per resource), in the FastAPI batch
-path (``utils/batch_permissions.py``, with its own source walk and its own workspace fallback),
-and for workspaces in ``utils/workspace_cache.py``. Every MLflow search filter used the
-per-resource path once per scanned row. This module is now the single implementation of the
-decision; the three call sites are thin wrappers over it.
+path (``utils/batch_permissions.py``), and for workspaces in ``utils/workspace_cache.py``. Every
+MLflow search filter used the per-resource path once per scanned row. This module is now the
+single implementation of the decision, and of the workspace it applies the fallback in (the one the
+request names, issue #480); the three call sites are thin wrappers over it.
 
 The model:
 
