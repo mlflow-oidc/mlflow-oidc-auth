@@ -251,6 +251,13 @@ _unmeasurable_warned: set = set()
 _refresher_autostart = True
 _refresher: dict = {"thread": None, "stop": None, "owner": None, "pid": None}
 _refresher_lock = threading.Lock()
+_refresher_closed = False  # set at shutdown: a warm-up still in flight must not start a scan after it
+
+
+def allow_legacy_refresher() -> None:
+    """Reopen the refresher after a shutdown (a new lifespan in the same process)."""
+    global _refresher_closed
+    _refresher_closed = False
 
 
 def _start_refresher(repo: "UserTokenRepository") -> None:
@@ -269,10 +276,16 @@ def _start_refresher(repo: "UserTokenRepository") -> None:
     """
     from mlflow_oidc_auth.inmemory_db import users_db_is_in_memory
 
+    if _refresher_closed:
+        return  # shut down: nothing may start a scan now
     if users_db_is_in_memory():
-        # A scan thread would see its own empty in-memory database and report no legacy secrets, switching the
-        # padding off. Nothing is scanned: the state stays unknown and failures are padded conservatively.
-        logger.debug("The user database is in memory: the legacy-secret scan is not started")
+        # A scan thread would see its own empty in-memory database. Inline is the contract there: one scan, here, on the
+        # thread that can see the database; no thread. An unreadable (still empty) database has no legacy rows to pad for.
+        with _refresher_lock:
+            _refresher.update(thread=None, stop=None, owner=weakref.ref(repo), pid=os.getpid())
+        if not repo.refresh_legacy_state():
+            with _legacy_lock:
+                _legacy_state.update(exists=False, cost=None, checked=time.monotonic())
         return
     stop = threading.Event()
     owner = weakref.ref(repo)
@@ -317,13 +330,17 @@ def _start_refresher(repo: "UserTokenRepository") -> None:
         thread.start()
 
 
-def stop_legacy_refresher(join: bool = False) -> None:
+def stop_legacy_refresher(join: bool = False, final: bool = False) -> None:
     """Tell the background scan to stop (shutdown, or before a replacement starts).
 
     Parameters:
         join: Wait for the thread to exit. Never used on the start-up path; tests and shutdown may.
+        final: Shutdown: also refuse any later start (a warm-up still in flight) until :func:`allow_legacy_refresher`.
     """
+    global _refresher_closed
     with _refresher_lock:
+        if final:
+            _refresher_closed = True
         thread, stop = _refresher["thread"], _refresher["stop"]
         _refresher.update(thread=None, stop=None, owner=None, pid=None)
     if stop is not None:
@@ -592,7 +609,7 @@ class UserTokenRepository:
     def warm_legacy_flag(self) -> None:
         """Make this repository the one that keeps the legacy-secret answer fresh, on a background thread.
 
-        Returns at once; nothing is scanned on the calling thread. There is one refresher per process (:func:`_start_refresher`): a later call replaces the
+        Returns at once; nothing is scanned on the calling thread (except with an in-memory database: one inline scan, since only this thread sees it). There is one refresher per process (:func:`_start_refresher`): a later call replaces the
         earlier one, and a replaced repository can no longer write the state.
         """
         _start_refresher(self)

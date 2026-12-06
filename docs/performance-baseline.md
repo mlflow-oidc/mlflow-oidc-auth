@@ -136,6 +136,10 @@ started by `init_db`, which returns without scanning or measuring, and is retrie
 after a failure) failures **are** padded, with the cost of werkzeug's default hash method: failing
 safe costs a timer, not a gap in the equalisation.
 
+A scan that keeps failing on a persistent database keeps the conservative padding (fail-safe, never off) and logs a WARNING once per 10-minute
+window naming only the exception class. With an in-memory SQLite database there is no thread: `init_db` runs one scan inline on the thread that
+can see the database, so the padding reflects what is there (none, for a fresh in-memory database).
+
 The padding costs no CPU per junk request (a timer, not a hash) and holds no thread, so it cannot
 be switched off by keeping workers busy and a valid verification never queues behind it. Run the
 token migration (re-issue or delete the carried-over secrets) to remove the timing difference

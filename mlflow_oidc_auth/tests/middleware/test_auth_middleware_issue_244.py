@@ -3311,9 +3311,11 @@ class TestAnInMemoryDatabaseIsOnlyVisibleToTheCallingThread:
         try:
             memory_store.user_token_repo.warm_legacy_flag()
             assert user_token._refresher["thread"] is None
-            assert user_token.legacy_padding_seconds() > 0  # unknown: padded conservatively
+            assert user_token.legacy_padding_seconds() == 0.0  # scanned inline: no legacy rows to pad for
         finally:
             user_token._refresher_autostart = previous
+            with user_token._legacy_lock:
+                user_token._legacy_state.update(exists=None, cost=0.0)
 
 
 def _row_visible(store) -> bool:
@@ -3992,3 +3994,118 @@ class TestPass48:
         await work
         assert await pool.drain(1.0) is True
         pool._executor.shutdown(wait=False)
+
+
+class TestPass49:
+    @pytest.mark.asyncio
+    async def test_a_slot_waiter_does_not_poll_and_proceeds_when_a_slot_frees(self):
+        import time as _time
+
+        wakeups = []
+        loop = asyncio.get_running_loop()
+        mw._plugin_alive = mw._PLUGIN_MAX_ALIVE  # every slot taken
+        real_sleep = asyncio.sleep
+
+        async def counting_sleep(*args, **kwargs):
+            wakeups.append(args)
+            return await real_sleep(*args, **kwargs)
+
+        began = _time.monotonic()
+        with patch.object(mw.asyncio, "sleep", counting_sleep):
+            waiter = asyncio.ensure_future(mw._take_plugin_slot(began))
+            await real_sleep(0.3)
+            assert not waiter.done()
+            threading.Thread(target=mw._release_plugin_slot).start()  # a plugin thread ends
+            await asyncio.wait_for(waiter, 2)
+        assert wakeups == []  # nothing polled
+        assert mw._plugin_alive == mw._PLUGIN_MAX_ALIVE and not mw._plugin_waiters
+        assert loop.is_running()
+        mw._plugin_alive = 0
+
+    @pytest.mark.asyncio
+    async def test_a_slot_waiter_is_refused_when_the_deadline_passes_and_leaves_no_waiter_behind(self):
+        import time as _time
+
+        mw._plugin_alive = mw._PLUGIN_MAX_ALIVE
+        with patch.object(mw, "PROVISION_WAIT_SECONDS", 0.2):
+            with pytest.raises(auth_module.AuthUnavailable):
+                await mw._take_plugin_slot(_time.monotonic())
+        assert not mw._plugin_waiters
+        mw._plugin_alive = 0
+
+    @pytest.mark.asyncio
+    async def test_the_bearer_log_names_the_class_and_message_and_claims_nothing_about_keys(self, caplog):
+        middleware = AuthMiddleware(MagicMock())
+
+        async def refuse(*a, **k):
+            raise auth_module.AuthUnavailable("the user store is unavailable")
+
+        with patch.object(mw, "validate_token_async", refuse), caplog.at_level(logging.WARNING):
+            result = await middleware._authenticate_bearer_token("Bearer tok")
+        assert result == (False, None, mw._UNAVAILABLE_MESSAGE)
+        assert "Bearer auth could not be judged: AuthUnavailable: the user store is unavailable" in caplog.text
+        assert "keys unavailable" not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_shutdown_collects_the_warmup_and_a_failing_step_does_not_skip_the_others(self):
+        from mlflow_oidc_auth import app as app_module
+        from mlflow_oidc_auth.repository import user_token
+
+        stopped = []
+        user_token.allow_legacy_refresher()
+        try:
+            with (
+                patch.object(app_module, "ensure_all_clients_registered", return_value={}),
+                patch("mlflow_oidc_auth.issue_detection_guard.start_guard", return_value=False),
+                patch("mlflow_oidc_auth.issue_detection_guard.stop_guard", side_effect=RuntimeError("x")),
+                patch("mlflow_oidc_auth.auth_pools.PROVISION_POOL.drain", side_effect=RuntimeError("drain")),
+                patch(
+                    "mlflow_oidc_auth.middleware.auth_middleware.shutdown_auth_pools",
+                    side_effect=lambda: stopped.append("pools") or (_ for _ in ()).throw(RuntimeError("p")),
+                ),
+            ):
+                async with app_module.lifespan(MagicMock()):
+                    pass
+            assert stopped == ["pools"]
+            assert user_token._refresher_closed is True  # the last step still ran
+        finally:
+            user_token.allow_legacy_refresher()
+
+    def test_a_warmup_in_flight_cannot_start_a_scan_after_shutdown(self):
+        from mlflow_oidc_auth.repository import user_token
+
+        repo = MagicMock()
+        user_token.stop_legacy_refresher(final=True)
+        try:
+            with patch("mlflow_oidc_auth.inmemory_db.config.OIDC_USERS_DB_URI", "postgresql://u@h/db"):
+                user_token._start_refresher(repo)
+            assert user_token._refresher["thread"] is None
+        finally:
+            user_token.allow_legacy_refresher()
+
+    def test_an_in_memory_database_is_scanned_inline_once_and_pads_nothing_without_legacy_rows(self):
+        import mlflow_oidc_auth.db.models as _models  # registers every table
+        from mlflow_oidc_auth.db.models._base import Base
+        from mlflow_oidc_auth.repository import user_token
+        from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
+
+        assert _models
+        user_token.stop_legacy_refresher()
+        with user_token._legacy_lock:
+            user_token._legacy_state.update(exists=None, cost=0.0)
+        real = SqlAlchemyStore()
+        try:
+            with (
+                patch("mlflow_oidc_auth.inmemory_db.config.OIDC_USERS_DB_URI", "sqlite://"),
+                patch("mlflow_oidc_auth.db.utils.migrate_if_needed", lambda engine, rev: Base.metadata.create_all(engine)),
+            ):
+                real.init_db("sqlite://")
+                assert user_token._refresher["thread"] is None  # no thread: inline is the contract
+                real.user_token_repo.warm_legacy_flag()
+                assert user_token._legacy_state["exists"] is False
+                assert user_token.legacy_padding_seconds() == 0.0
+        finally:
+            real.engine.dispose()
+            user_token.stop_legacy_refresher()
+            with user_token._legacy_lock:
+                user_token._legacy_state.update(exists=None, cost=0.0)

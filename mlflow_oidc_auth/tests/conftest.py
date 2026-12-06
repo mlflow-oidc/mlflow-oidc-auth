@@ -168,6 +168,7 @@ def _reset_auth_process_state():
     _mw._NOT_PROVISIONABLE.clear()
     _mw._PROVISIONING.clear()
     _mw._plugin_alive = 0
+    _mw._plugin_waiters.clear()
     _mw._plugin_inflight.clear()
     _mw._provisioning_lock = threading.Lock()
     _auth._jwks_validation_origin.set(None)  # the default: no test inherits another's origin
@@ -208,6 +209,7 @@ def _reset_legacy_state(user_token):
     user_token._cheap_cost["seconds"] = None
     user_token._unmeasurable_warned.clear()
     user_token._scan_failure_log["last"] = None
+    user_token._refresher_closed = False
 
 
 @pytest.fixture(autouse=True)

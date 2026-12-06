@@ -156,6 +156,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         from mlflow_oidc_auth.repository import user_token as _user_token
         from mlflow_oidc_auth.store import store as _auth_store
 
+        _user_token.allow_legacy_refresher()  # a lifespan after a shutdown in this process starts afresh
         if _user_token._refresher.get("thread") is None and _auth_store.is_initialised():
             _auth_store.user_token_repo.warm_legacy_flag()
     except Exception:
@@ -177,10 +178,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if warmup is not None and not warmup.done():
         warmup.cancel()
     if warmup is not None:
-        try:
-            await warmup
-        except BaseException:  # cancelled, or a failure already logged by the task itself
-            pass
+        await asyncio.gather(warmup, return_exceptions=True)  # a cancellation or failure of the task itself; never of this one
     try:
         from mlflow_oidc_auth.issue_detection_guard import stop_guard
 
@@ -189,18 +187,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         logger.warning("Issue detection schedule guard could not stop", exc_info=True)
     try:
-        from mlflow_oidc_auth.middleware.auth_middleware import shutdown_auth_pools
-
         from mlflow_oidc_auth.auth_pools import PROVISION_POOL
 
         # First provisioning in flight gets a bounded time to finish (it writes an account and its binding); the rest never waits.
         await PROVISION_POOL.drain(SHUTDOWN_DRAIN_SECONDS)
-        shutdown_auth_pools()  # never waits for a call in progress
-        from mlflow_oidc_auth.repository.user_token import stop_legacy_refresher
+    except Exception:
+        logger.warning("Provisioning in flight could not be awaited at shutdown", exc_info=True)
+    try:
+        from mlflow_oidc_auth.middleware.auth_middleware import shutdown_auth_pools
 
-        stop_legacy_refresher()  # the legacy-secret scan thread; never joined here
+        shutdown_auth_pools()  # never waits for a call in progress
     except Exception:
         logger.warning("Authentication pools could not be shut down", exc_info=True)
+    try:
+        from mlflow_oidc_auth.repository.user_token import stop_legacy_refresher
+
+        stop_legacy_refresher(final=True)  # the legacy-secret scan thread, for good: never joined here
+    except Exception:
+        logger.warning("The legacy-secret scan could not be stopped", exc_info=True)
     logger.info("Shutting down MLflow OIDC Auth Plugin...")
 
 

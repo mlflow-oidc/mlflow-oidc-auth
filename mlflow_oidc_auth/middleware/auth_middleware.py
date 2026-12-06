@@ -192,7 +192,78 @@ _STRIPE_MARGIN_SECONDS = 0.25
 # that the call is abandoned (the thread runs on, harmlessly, and is counted until it ends). At most this many
 # may be alive at once; a request beyond it waits for a slot, within the same deadline, and is refused (503) only
 # when that wait runs out. An abandoned thread keeps its slot until it ends.
-_PLUGIN_SLOT_POLL_SECONDS = 0.01
+_plugin_waiters: list = []  # (loop, future) of requests waiting for a slot, oldest first; guarded by _plugin_alive_lock
+
+
+def _release_plugin_slot() -> None:
+    """Give a slot back and wake the oldest waiter (on its own loop, from whatever thread this is)."""
+    global _plugin_alive
+    waiter = None
+    with _plugin_alive_lock:
+        _plugin_alive -= 1
+        while _plugin_waiters:
+            loop, future = _plugin_waiters.pop(0)
+            if not future.done():
+                waiter = (loop, future)
+                break
+    if waiter is not None:
+        loop, future = waiter
+
+        def wake() -> None:
+            if not future.done():
+                future.set_result(None)
+
+        try:
+            loop.call_soon_threadsafe(wake)
+        except RuntimeError:  # that loop is gone
+            pass
+
+
+async def _take_plugin_slot(started: float) -> None:
+    """Take one of the :data:`_PLUGIN_MAX_ALIVE` slots, waiting (without polling) until one frees or the deadline passes.
+
+    Parameters:
+        started: ``time.monotonic()`` when the caller's own deadline began.
+
+    Raises:
+        AuthUnavailable: No slot freed within :data:`PROVISION_WAIT_SECONDS` of ``started``.
+    """
+    global _plugin_alive
+    loop = asyncio.get_running_loop()
+    while True:
+        with _plugin_alive_lock:
+            if _plugin_alive < _PLUGIN_MAX_ALIVE:
+                _plugin_alive += 1
+                return
+            alive = _plugin_alive
+            future = loop.create_future()
+            _plugin_waiters.append((loop, future))
+        remaining = PROVISION_WAIT_SECONDS - (time.monotonic() - started)
+        try:
+            if remaining <= 0:
+                raise asyncio.TimeoutError()
+            await asyncio.wait_for(future, remaining)
+        except asyncio.TimeoutError:
+            with _plugin_alive_lock:
+                if (loop, future) in _plugin_waiters:
+                    _plugin_waiters.remove((loop, future))
+                if _plugin_alive < _PLUGIN_MAX_ALIVE:  # a slot freed as the wait ended
+                    _plugin_alive += 1
+                    return
+            _log_refusal("group_plugin_cap", "Group detection refused: %d calls are still running (a hung plugin?)" % alive, level=logging.ERROR)
+            raise AuthUnavailable("too many group-detection calls are running") from None
+        except asyncio.CancelledError:
+            with _plugin_alive_lock:
+                if (loop, future) in _plugin_waiters:
+                    _plugin_waiters.remove((loop, future))
+                woken = future.done() and not future.cancelled()
+            if woken:  # woken for a slot this caller will not take: pass it on
+                with _plugin_alive_lock:
+                    _plugin_alive += 1
+                _release_plugin_slot()
+            raise
+
+
 _PLUGIN_MAX_ALIVE = 8
 _plugin_alive = 0
 _plugin_alive_lock = threading.Lock()
@@ -215,19 +286,9 @@ async def _run_group_plugin(token: str, payload) -> object:
         AuthUnavailable: The plugin did not finish within :data:`PROVISION_WAIT_SECONDS` (abandoned), or
             :data:`_PLUGIN_MAX_ALIVE` calls stayed alive for the whole wait: a 503, never remembered.
     """
-    global _plugin_alive
     plugin = config.OIDC_GROUP_DETECTION_PLUGIN
     started = time.monotonic()
-    while True:
-        with _plugin_alive_lock:
-            if _plugin_alive < _PLUGIN_MAX_ALIVE:
-                _plugin_alive += 1
-                break
-            alive = _plugin_alive
-        if time.monotonic() - started >= PROVISION_WAIT_SECONDS:
-            _log_refusal("group_plugin_cap", "Group detection refused: %d calls are still running (a hung plugin?)" % alive, level=logging.ERROR)
-            raise AuthUnavailable("too many group-detection calls are running")
-        await asyncio.sleep(_PLUGIN_SLOT_POLL_SECONDS)
+    await _take_plugin_slot(started)
     remaining = max(0.0, PROVISION_WAIT_SECONDS - (time.monotonic() - started))
     loop = asyncio.get_running_loop()
     outcome: asyncio.Future = loop.create_future()
@@ -238,14 +299,12 @@ async def _run_group_plugin(token: str, payload) -> object:
             outcome.set_result(result)
 
     def run() -> None:
-        global _plugin_alive
         try:
             result = (True, normalize_group_values(context.run(call_group_detection_plugin, plugin, token, {"access_token": token, "claims": payload})))
         except BaseException as e:  # the plugin's own failure
             result = (False, type(e).__name__)
         finally:
-            with _plugin_alive_lock:
-                _plugin_alive -= 1
+            _release_plugin_slot()
         try:
             loop.call_soon_threadsafe(deliver, result)
         except RuntimeError:  # the loop is gone (shutdown)
@@ -254,8 +313,7 @@ async def _run_group_plugin(token: str, payload) -> object:
     try:
         threading.Thread(target=run, name="mlflow-oidc-group-plugin", daemon=True).start()
     except BaseException as e:
-        with _plugin_alive_lock:  # the thread never ran, so nothing else will give its slot back
-            _plugin_alive -= 1
+        _release_plugin_slot()  # the thread never ran, so nothing else will give its slot back
         if isinstance(e, Exception):
             raise AuthUnavailable("a group-detection thread could not be started") from e
         raise
@@ -1776,9 +1834,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
             _log_refusal("bearer_refresh", "Bearer token signature not verifiable against current keys; refresh suppressed")
             return False, None, _UNAVAILABLE_MESSAGE
         except AuthUnavailable as e:
-            # Not judged, as opposed to invalid: the identity provider's keys could not be had (or
-            # the pool that fetches them is full). Retryable, unlike a bad token; still a refusal.
-            _log_refusal("bearer", "Bearer validation refused, keys unavailable or pool saturated: %s" % type(e).__name__, error_type=type(e).__name__)
+            # Not judged, as opposed to invalid: retryable, unlike a bad token; still a refusal. The class and its static
+            # message say what it was (keys, a saturated pool, a store); nothing is claimed here.
+            _log_refusal("bearer", "Bearer auth could not be judged: %s: %s" % (type(e).__name__, e), error_type=type(e).__name__)
             return False, None, _UNAVAILABLE_MESSAGE
         except JwksFetchPermanent:
             # A misconfigured key source: logged by the fetch once per window. Not a line per request.
@@ -2310,6 +2368,7 @@ def _reset_after_fork() -> None:
     global _plugin_alive, _plugin_alive_lock
     _plugin_alive = 0
     _plugin_alive_lock = threading.Lock()
+    _plugin_waiters.clear()
     _NOT_PROVISIONABLE.clear()
     _PROVISION_LOCKS[:] = [threading.Lock() for _ in range(len(_PROVISION_LOCKS))]
     _denial_audit_lock = threading.Lock()
