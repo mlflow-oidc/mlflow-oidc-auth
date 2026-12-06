@@ -100,7 +100,7 @@ def _start(fn, n=N):
         barrier.wait(WAIT)
         try:
             results.append(fn())
-        except BaseException as e:  # noqa: BLE001 - collected for the assertion
+        except Exception as e:  # noqa: BLE001 - collected for the assertion
             errors.append(e)
 
     threads = [threading.Thread(target=worker) for _ in range(n)]

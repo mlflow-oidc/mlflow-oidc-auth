@@ -730,7 +730,7 @@ class TestBearerDatabaseWorkRunsOffTheLoop:
 
     @pytest.mark.asyncio
     async def test_a_slow_auth_facts_lookup_does_not_stall_a_concurrent_request(self):
-        import httpx
+        import httpx2 as httpx
 
         started, gate = threading.Event(), threading.Event()
         threads = []
@@ -786,7 +786,7 @@ class TestBearerDatabaseWorkRunsOffTheLoop:
 
     @pytest.mark.asyncio
     async def test_overflow_is_a_503_not_a_401(self):
-        import httpx
+        import httpx2 as httpx
 
         seen = {}
         app = self._app(seen)
@@ -812,7 +812,7 @@ class TestBearerDatabaseWorkRunsOffTheLoop:
 class TestServiceAccountChecksRunOffTheLoop:
     @pytest.mark.asyncio
     async def test_a_blocking_service_account_denial_does_not_stall_the_loop(self):
-        import httpx
+        import httpx2 as httpx
         from fastapi import FastAPI
 
         started, gate = threading.Event(), threading.Event()
@@ -883,7 +883,7 @@ class TestNoRawSqlParametersInLogs:
 class TestPoolFullAnswerFitsTheSurface:
     @staticmethod
     async def _get(path, headers):
-        import httpx
+        import httpx2 as httpx
         from fastapi import FastAPI
 
         app = FastAPI()
@@ -1131,7 +1131,7 @@ class TestDatabaseOutageIsUnavailableNotDenied:
 
     @pytest.mark.asyncio
     async def test_the_facts_outage_reaches_the_client_as_503(self):
-        import httpx
+        import httpx2 as httpx
         from fastapi import FastAPI
         from sqlalchemy.exc import TimeoutError as PoolTimeout
 
@@ -1335,7 +1335,7 @@ class TestSchemaFaultsArePermanent:
 class TestOrdinaryUsersDoNotHopToThePool:
     @pytest.mark.asyncio
     async def test_a_person_is_checked_inline_and_a_service_account_on_the_pool(self):
-        import httpx
+        import httpx2 as httpx
         from fastapi import FastAPI
 
         app = FastAPI()
@@ -1375,7 +1375,7 @@ class TestOrdinaryUsersDoNotHopToThePool:
 class TestUnavailableIsNotLoggedPerRequestAtInfo:
     @pytest.mark.asyncio
     async def test_a_503_is_not_an_info_line(self, caplog):
-        import httpx
+        import httpx2 as httpx
         from fastapi import FastAPI
 
         app = FastAPI()
@@ -1416,7 +1416,7 @@ class TestProvisioningWaitHasADeadline:
 class TestAuthUnavailableLogCarriesTheReason:
     @pytest.mark.asyncio
     async def test_the_refusal_log_names_the_exception_not_a_fixed_cause(self, caplog):
-        import httpx
+        import httpx2 as httpx
         from fastapi import FastAPI
 
         app = FastAPI()
@@ -1709,7 +1709,7 @@ class TestManagedSessionWrapperIsUnwrapped:
 
     @pytest.mark.asyncio
     async def test_a_real_store_outage_on_the_bearer_path_is_503(self, tmp_path, caplog):
-        import httpx
+        import httpx2 as httpx
         from fastapi import FastAPI
         from sqlalchemy.engine import Engine
 
