@@ -6,13 +6,11 @@ user context in request state for use by downstream middleware and handlers.
 Authorization (what the user can do) is handled by RBACMiddleware.
 """
 
-import asyncio
 import base64
 import hashlib
 import threading
 import time
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from typing import Optional, Tuple, Union
 
@@ -24,6 +22,7 @@ from mlflow.protos.databricks_pb2 import PERMISSION_DENIED, RESOURCE_DOES_NOT_EX
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
+from mlflow_oidc_auth import basic_auth_pool
 from mlflow_oidc_auth.audit import emit_audit_event
 from mlflow_oidc_auth.auth import AuthUnavailable, validate_token, validate_token_async
 from mlflow_oidc_auth.config import config
@@ -65,10 +64,9 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 
 # Basic auth used to run synchronously on the ASGI event loop, which limited each worker to one
 # database/hash verification at a time while also blocking every unrelated request (issue #244).
-# The single-thread executor keeps that per-process concurrency bound when offloading: legacy
-# scrypt hashes are CPU-intensive, and an unauthenticated caller must not be able to fan out
-# enough concurrent verifications to exhaust the database pool.
-_BASIC_AUTH_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlflow-oidc-basic-auth")
+# Verification now runs on the one bounded thread shared with the FastAPI dependencies
+# (``basic_auth_pool``): one at a time, a bounded queue, and a retryable 503 when it is full.
+_BASIC_AUTH_EXECUTOR = basic_auth_pool._BASIC_AUTH_EXECUTOR  # kept under its old name for the tests that inspect it
 
 
 def _authenticate_basic_auth_sync(username: str, password: str) -> Union[TokenCheck, bool]:
@@ -617,12 +615,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             # Store initialization, SQLAlchemy, and password verification are synchronous. Keep
             # them off the ASGI event loop; the dedicated executor preserves the previous
             # one-verification-per-process bound.
-            outcome = await asyncio.get_running_loop().run_in_executor(
-                _BASIC_AUTH_EXECUTOR,
-                _authenticate_basic_auth_sync,
-                username.lower(),
-                password,
-            )
+            outcome = await basic_auth_pool.verify_basic_credential(_authenticate_basic_auth_sync, username.lower(), password)
             if outcome:
                 logger.debug(f"User {username} authenticated via basic auth")
                 return True, username.lower(), ""
@@ -634,6 +627,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 # The same generic answer whatever the reason: telling "no such token" from
                 # "wrong secret" from "expired" would let a caller enumerate accounts.
                 return False, None, "Invalid basic auth credentials"
+        except AuthUnavailable as e:
+            # The verification queue is full: the credential was not judged. Retryable, not a 401.
+            logger.warning("Basic auth refused, verification queue full: %s", type(e).__name__)
+            return False, None, _UNAVAILABLE_MESSAGE
         except Exception as e:
             logger.warning("Basic auth error: %s: %s", type(e).__name__, e)
             logger.debug("Basic auth error traceback", exc_info=True)

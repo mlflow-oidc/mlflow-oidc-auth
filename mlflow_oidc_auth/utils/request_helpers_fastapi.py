@@ -1,5 +1,3 @@
-import asyncio
-from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 from fastapi import Depends, HTTPException, Request, status
@@ -8,6 +6,7 @@ from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE, UNAUTHENTICATED
 
 from mlflow_oidc_auth.auth import AuthUnavailable, validate_token, validate_token_async
+from mlflow_oidc_auth.basic_auth_pool import verify_basic_credential
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.responses.client_error import AUTH_UNAVAILABLE_MESSAGE, AUTH_UNAVAILABLE_RETRY_AFTER_SECONDS
 from mlflow_oidc_auth.store import store
@@ -70,11 +69,6 @@ async def get_username_from_session(request: Request) -> Optional[str]:
     return None
 
 
-# Verifying a basic-auth credential is a database read and a password hash: kept off the event
-# loop, and on one thread so an unauthenticated caller cannot fan out verifications.
-_BASIC_VERIFY_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlflow-oidc-basic-verify")
-
-
 def _identity_from_middleware(request: Optional[Request]) -> Optional[str]:
     """The username ``AuthMiddleware`` already authenticated for this request, if it ran.
 
@@ -121,7 +115,7 @@ async def get_username_from_basic_auth(
 
     try:
         username = credentials.username.lower()
-        verified = await asyncio.get_running_loop().run_in_executor(_BASIC_VERIFY_EXECUTOR, store.check_user_token, username, credentials.password)
+        verified = await verify_basic_credential(lambda u, p: store.check_user_token(u, p), username, credentials.password)
         if not verified:
             logger.debug("Basic auth credentials did not verify")
             return None
@@ -129,6 +123,13 @@ async def get_username_from_basic_auth(
         if user and user.username and getattr(user, "active", True) is not False:
             logger.debug(f"Username from basic auth: {user.username}")
             return user.username
+    except AuthUnavailable as e:
+        logger.warning("Basic auth refused, verification queue full: %s", type(e).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=AUTH_UNAVAILABLE_MESSAGE,
+            headers={"Retry-After": str(AUTH_UNAVAILABLE_RETRY_AFTER_SECONDS)},
+        ) from e
     except Exception as e:
         logger.debug(f"Error validating basic auth credentials: {e}")
 

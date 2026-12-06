@@ -148,9 +148,10 @@ provider's signing keys could not be had, for one of these reasons:
   that is down;
 - a request waited longer than `2 * OIDC_HTTP_TIMEOUT_SECONDS + 5` seconds on a fetch already in
   progress;
-- the bounded pool that performs fetches is full.
+- the bounded pool that performs fetches is full;
+- for basic-auth credentials: the queue of waiting verifications (32) is full, which only a flood of bad credentials causes.
 
-Tokens whose keys are already cached are unaffected, and a token with a bad signature during an IdP outage is a plain 401: it was judged by the keys held and failed them, and a failed refresh does not put the key set into the fail-fast backoff. Check that the IdP's discovery and JWKS URLs
+Tokens whose keys are already cached are unaffected, and a token with a bad signature inside the 5-second refresh window (one refresh fetch per key per 5 seconds, whether it succeeded or failed) is a plain 401 against the keys held. The request whose own refresh fetch fails gets the 503: it was not judged. A token signed with a newly rotated key can therefore get a 401 for up to 5 seconds after a previous refresh. Check that the IdP's discovery and JWKS URLs
 are reachable from the server and `OIDC_HTTP_TIMEOUT_SECONDS`. The FastAPI endpoints answer the
 same 503 with `Retry-After`; their body is FastAPI's `{"detail": ...}` rather than MLflow's error
 shape.

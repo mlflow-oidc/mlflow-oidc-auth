@@ -526,16 +526,39 @@ class TestLegacyDummyOnlyWhileLegacySecretsExist:
             assert len(self._scrypt_calls(user_token, verify)) == 1, (user, secret)
         assert user_token._legacy_state["exists"] is True
 
-    def test_the_flag_never_flips_back_to_true(self, store):
+    def test_the_answer_is_retaken_after_the_ttl_whatever_it_was(self, store):
         from mlflow_oidc_auth.repository import user_token
 
         _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
         assert not store.user_token_repo.check("nobody@example.com", good)
         assert user_token._legacy_state["exists"] is False
-        _write_scrypt_secret(store, BOB, LEGACY_SECRET, reset_flag=False)  # cannot happen in production; the flag must not care
-        user_token._legacy_state["checked"] = 0.0
+        _write_scrypt_secret(store, BOB, LEGACY_SECRET, reset_flag=False)  # an imported or restored table
         assert not store.user_token_repo.check("nobody@example.com", good)
-        assert user_token._legacy_state["exists"] is False
+        assert user_token._legacy_state["exists"] is False, "within the TTL the cached answer stands"
+        user_token._legacy_state["checked"] -= user_token.LEGACY_FLAG_TTL_SECONDS + 1
+        assert not store.user_token_repo.check("nobody@example.com", good)
+        assert user_token._legacy_state["exists"] is True, "a False is not trusted for the life of the process"
+        assert user_token.LEGACY_FLAG_TTL_SECONDS >= 3600
+
+    def test_writing_a_non_pbkdf2_hash_forgets_the_cached_answer(self):
+        from mlflow_oidc_auth.repository import user_token
+
+        user_token._legacy_state.update(exists=False, checked=1e12)
+        user_token.note_legacy_hash_written()
+        assert user_token._legacy_state["exists"] is None
+
+    def test_a_deferred_dummy_is_owed_not_run_on_the_calling_thread(self, store):
+        from unittest.mock import patch
+
+        from mlflow_oidc_auth.repository import user_token
+
+        _write_scrypt_secret(store, BOB, LEGACY_SECRET)
+        real = user_token.check_password_hash
+        with patch.object(user_token, "check_password_hash", side_effect=real) as verify:
+            with user_token.defer_legacy_dummy() as owed:
+                assert not store.user_token_repo.check("nobody@example.com", "x")
+                assert owed() is True
+        assert [user_token._hash_kind(c.args[0]) for c in verify.call_args_list] == ["cheap"]
 
     def test_the_lookup_is_cached_between_failures(self, store):
         _write_scrypt_secret(store, BOB, LEGACY_SECRET)

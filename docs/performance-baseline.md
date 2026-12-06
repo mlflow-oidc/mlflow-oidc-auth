@@ -72,10 +72,13 @@ On a miss the fetch is single-flight per key: one IdP request however many reque
 A refresh after a bad signature only accepts keys from a fetch that began after it asked, a burst
 of them shares one fetch, and at most one refresh fetch per key starts every 5 seconds, so a
 token with a valid issuer and a bad signature cannot make the server hit the IdP on every request
-(it is rejected against the keys fetched moments ago). Only a *successful* refresh starts that
-window, so an IdP blip does not lock new keys out; the trade-off is that a key rotation within 5
-seconds after a previous successful refresh waits at most 5 seconds before tokens signed with the
-new key validate. After a failed fetch, callers fail fast with its error for up to 5 seconds
+(it is rejected against the keys fetched moments ago). The window starts with any refresh fetch,
+successful or failed, so a stream of bad-signature tokens cannot keep an IdP that is down busy
+either. Inside it a token with a bad signature is a plain 401 against the keys held; the trade-off
+is that a key rotation within 5 seconds after a previous refresh waits at most 5 seconds before
+tokens signed with the new key validate. A refresh fetch that this request itself triggers and that
+fails (a connection error or timeout) is not a verdict on the token: that request gets the
+retryable 503. After a failed fetch, callers fail fast with its error for up to 5 seconds
 (capped by `OIDC_HTTP_TIMEOUT_SECONDS`) rather than each starting another fetch against an IdP that
 is down. All waiting is bounded by `2 * OIDC_HTTP_TIMEOUT_SECONDS + 5` seconds in total, after
 which the request is denied. The FastAPI bearer dependency uses the same helper,
@@ -91,11 +94,14 @@ row returns measurably sooner than one on a legacy row. While any legacy hash re
 therefore also verifies a dummy of the cost class it has not paid for (at most 2 of these scrypt
 dummies at once; beyond that the dummy is skipped and the identical generic 401 is returned at
 once, so a flood of bad credentials cannot pin the workers). Whether any legacy hash remains is one
-lookup, made only on a failed credential and cached for 5 minutes; once none is found it stays
-false for the life of the process, because no legacy row is created any more, and the scrypt dummy
-never runs again. The trade-off: equalisation lasts only while legacy secrets remain, and each
+lookup, taken at start-up and re-taken every hour whatever the answer was (no code path writes a
+legacy hash any more, but a restored or imported table could bring one back); while it is false the
+scrypt dummy does not run. The trade-off: equalisation lasts only while legacy secrets remain, and each
 failure then costs about one scrypt; run the token migration (re-issue or delete the carried-over
-secrets) to remove both the timing difference and that cost. The cheap pbkdf2 dummy always runs.
+secrets) to remove both the timing difference and that cost. The cheap pbkdf2 dummy always runs. The scrypt dummy never runs on the verification thread: it runs
+on a separate two-thread pool and is skipped when that is busy, and the verification queue itself is
+bounded (32 waiting), past which a request gets the retryable 503, never a 401. Equalisation is
+best-effort under flood: it degrades first, and a valid verification never queues behind it.
 The limit: a row hashed with other parameters than these two still costs what it costs. A rejected basic-auth credential adds no statements: the reason (`TokenCheck`) comes from the
 lookup that already runs, and is only logged and audited (`auth.denied_bad_credentials`).
 

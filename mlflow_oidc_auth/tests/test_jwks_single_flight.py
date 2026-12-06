@@ -191,19 +191,25 @@ def test_the_failure_backoff_fails_closed_in_offline_mode_too(cache):
             _load(*cache)  # not JwksNeedsFetch: handing it to the pool would only repeat the failure
 
 
-def test_a_failed_refresh_does_not_start_the_refresh_cooldown(cache):
+def test_a_failed_refresh_starts_the_same_window_as_a_successful_one(cache):
+    """At most one refresh fetch per key per window, whatever its outcome (connection refused included)."""
     idp = FakeIdP()
     with patch.object(auth.http_client, "get", idp.get):
-        _load(*cache)  # warm
+        first = _load(*cache)  # warm
         idp.fail = True
+        idp.calls = 0
         with pytest.raises(requests.exceptions.ConnectionError):
             _load(*cache, force_refresh=True)
-        assert "refresh_start" not in auth._jwks_history[("test", "k")]
-        assert "failure" not in auth._jwks_history[("test", "k")], "a failed refresh must not start the key-wide backoff"
+        assert idp.calls == 1
+        assert "failure" not in auth._jwks_history[("test", "k")], "a failed refresh must not start the cache-miss backoff"
+        for _ in range(5):  # inside the window: judged against the keys held, no new fetch
+            assert _load(*cache, force_refresh=True) == first
+        assert idp.calls == 1
+        history = auth._jwks_history[("test", "k")]
+        history["refresh_start"] -= int((auth._JWKS_REFRESH_COOLDOWN_SECONDS + 1) * 1e9)
         idp.fail = False
-        idp.calls = 0
         _load(*cache, force_refresh=True)
-        assert idp.calls == 2, "the next refresh must not be suppressed by the one that failed"
+        assert idp.calls == 3  # a new window allows the next refresh
 
 
 def test_different_keys_fetch_in_parallel_without_waiting_for_each_other():
@@ -751,7 +757,7 @@ class TestAFailedRefreshIsNotAnOutage:
         return provider, patches
 
     @pytest.mark.asyncio
-    async def test_a_forged_token_during_an_idp_blip_is_401_and_a_cached_key_token_is_still_200(self):
+    async def test_the_request_whose_refresh_fails_is_unjudged_then_the_window_gives_401_and_cached_keys_still_work(self):
         from joserfc.errors import BadSignatureError
 
         idp = FakeIdP()
@@ -761,11 +767,14 @@ class TestAFailedRefreshIsNotAnOutage:
         try:
             for p in patches:
                 p.start()
-            idp.fail = True  # the IdP is down from here on
-            with pytest.raises(BadSignatureError):  # not JwksUnavailable: the token failed the keys held
+            idp.fail = True  # connection refused from here on
+            with pytest.raises(auth.JwksUnavailable):  # the rotated-key case: its refresh failed, so it was not judged
                 await auth.validate_token_async("forged")
-            assert "failure" not in auth._jwks_history.get(("provider", key), {})
-            assert (await auth.validate_token_async("valid"))["sub"] == "ok"  # no 503 for a cached-key token
+            calls = idp.calls
+            with pytest.raises(BadSignatureError):  # inside the window: judged by the keys held
+                await auth.validate_token_async("forged")
+            assert idp.calls == calls, "no second refresh fetch inside the window"
+            assert (await auth.validate_token_async("valid"))["sub"] == "ok"  # cached keys are unaffected
         finally:
             for p in patches:
                 p.stop()

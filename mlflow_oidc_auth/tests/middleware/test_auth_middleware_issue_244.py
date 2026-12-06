@@ -392,3 +392,68 @@ class TestSeparateBudgetsForRealAndMadeUpAccounts:
                 await middleware._authenticate_basic_auth(_basic(account, "x"))
         recorded = [c.kwargs["detail"]["claimed_username"] for c in emit.call_args_list]
         assert recorded == accounts, "every real account's first failure is recorded"
+
+
+class TestBasicAuthVerificationIsBoundedAndNeverStarvedByDummies:
+    @pytest.mark.asyncio
+    async def test_a_full_queue_answers_503_not_401(self, middleware):
+        from mlflow_oidc_auth import basic_auth_pool
+
+        with patch.object(basic_auth_pool, "_pending", 1 + basic_auth_pool.BASIC_AUTH_MAX_QUEUED):
+            result = await middleware._authenticate_basic_auth(_basic("a@example.com", "x"))
+        assert result == (False, None, mw._UNAVAILABLE_MESSAGE)
+
+    def test_the_503_response_reaches_the_client_with_retry_after(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from mlflow_oidc_auth import basic_auth_pool
+
+        app = FastAPI()
+        app.add_middleware(AuthMiddleware)
+
+        @app.get("/api/2.0/mlflow/experiments/search")
+        async def search():
+            return {}
+
+        with patch.object(basic_auth_pool, "_pending", 1 + basic_auth_pool.BASIC_AUTH_MAX_QUEUED):
+            response = TestClient(app).get("/api/2.0/mlflow/experiments/search", auth=("a@example.com", "x"))
+        assert response.status_code == 503 and response.headers["Retry-After"] and response.json()["error_code"] == "TEMPORARILY_UNAVAILABLE"
+
+    def test_the_counter_is_released_after_each_verification(self):
+        from mlflow_oidc_auth import basic_auth_pool
+
+        async def run():
+            await basic_auth_pool.verify_basic_credential(lambda u, p: TokenCheck.OK, "a", "b")
+
+        before = basic_auth_pool._pending
+        asyncio.run(run())
+        assert basic_auth_pool._pending == before
+
+    @pytest.mark.asyncio
+    async def test_a_burst_of_failures_does_not_delay_a_valid_verification(self):
+        from mlflow_oidc_auth import basic_auth_pool
+        from mlflow_oidc_auth.repository import user_token
+
+        dummies_started = threading.Semaphore(0)
+        release_dummies = threading.Event()
+
+        def blocked_dummy(password):
+            dummies_started.release()
+            release_dummies.wait(20)
+
+        def failing_with_legacy_rows_present(username, password):
+            # What the repository does while legacy secrets exist: it owes a scrypt dummy.
+            user_token._dummy_deferral.owed = True
+            return TokenCheck.UNKNOWN_USER
+
+        with patch.object(basic_auth_pool, "spend_legacy_dummy", blocked_dummy):
+            failures = [asyncio.create_task(basic_auth_pool.verify_basic_credential(failing_with_legacy_rows_present, f"u{i}", "x")) for i in range(8)]
+            for _ in range(2):  # the two dummy slots fill; the other failures skip theirs
+                assert await asyncio.to_thread(dummies_started.acquire, True, 10)
+            valid = await asyncio.wait_for(basic_auth_pool.verify_basic_credential(lambda u, p: TokenCheck.OK, "a", "b"), timeout=5)
+            assert valid is TokenCheck.OK, "the valid verification must not queue behind dummies"
+            skipped = [t for t in failures if t.done()]
+            assert len(skipped) >= 6
+            release_dummies.set()
+            assert all(r is TokenCheck.UNKNOWN_USER for r in await asyncio.gather(*failures))

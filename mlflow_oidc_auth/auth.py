@@ -168,8 +168,9 @@ class JwksUnavailable(AuthUnavailable):
 # ``_jwks_flights_lock``, held only for memory operations and never across I/O. It may take a
 # cache lock inside it; no cache lock holder ever takes it.
 _jwks_flights: dict = {}
-# ``{"start": ns a successful fetch began, "refresh_start": ns the last successful refresh fetch
-# began, "failure": (ns it failed, the error) of the last failed fetch since the last success}``.
+# ``{"start": ns a successful fetch began, "refresh_start": ns the last refresh fetch began (whether
+# it succeeded or failed), "failure": (ns it failed, the error) of the last failed cache-miss fetch
+# since the last success}``.
 _jwks_history: dict = {}
 _jwks_flights_lock = threading.Lock()
 
@@ -342,11 +343,15 @@ def _load_jwks(
             if flight.error is None:
                 record["start"] = flight.started
                 record.pop("failure", None)
-                # Only a refresh that worked starts the cooldown: a failed one must not suppress
-                # the next, or an IdP blip during a rotation would lock the new keys out.
                 if flight.refresh:
                     record["refresh_start"] = flight.started
-            elif not flight.refresh:
+            elif flight.refresh:
+                # A failed refresh starts the same window as a successful one: at most one refresh
+                # fetch per key per ``_JWKS_REFRESH_COOLDOWN_SECONDS``, whatever its outcome, so a
+                # stream of bad-signature tokens cannot keep an IdP that is down busy. Inside it,
+                # callers are judged against the keys already held.
+                record["refresh_start"] = flight.started
+            else:
                 # Backoff is for fetches that fill an empty cache. A failed *refresh* (started by a
                 # bad-signature token, which anyone can send) must not make valid tokens fail fast.
                 record["failure"] = (time.monotonic_ns(), _copy_error(flight.error))
@@ -970,11 +975,6 @@ def validate_token(token: str):
             jwks = _get_provider_jwks(provider, force_refresh=True)
         except JwksNeedsFetch:
             raise
-        except (requests.exceptions.RequestException, TimeoutError):
-            # The refresh could not be had (an IdP blip). The token was judged by the keys held and
-            # failed them: it is invalid, not "unavailable" — a forged token must not read as a 503.
-            logger.error("Token validation failed with bad signature for provider %s: %s", provider.id, str(e))
-            raise e
         except Exception:
             logger.error("Token validation failed with bad signature for provider %s: %s", provider.id, str(e))
             raise
