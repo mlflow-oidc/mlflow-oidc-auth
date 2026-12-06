@@ -536,7 +536,7 @@ lifecycle-stage check, or a lookup failure), not only an artifact-deletion failu
 the experiment is kept too (MLflow's own run/experiment relationship cascades a hard delete onto
 every run it still owns) and reported in `failed_experiments` instead, even when the experiment's
 own hard-delete would otherwise have succeeded.
-A run whose artifact URI has `..` path segments (after percent-decoding) is deleted only if normalising it still names the run's own `<experiment>/<run_id>/artifacts` root; otherwise, and for a `file:` URI naming a host other than `localhost`, nothing is deleted and the run is kept and reported as `Failed to delete artifacts`.
+A run's artifact URI is judged by its normalised location (percent-decoded, `..` resolved, trailing and doubled slashes ignored): if normalising removes or changes its `<experiment>/<run_id>/artifacts` tail (a `..` that climbs out of the run's root or into another run's), or a `file:` URI names a host other than `localhost`, nothing is deleted and the run is kept and listed in `failed_runs` as `Refused artifact location (path escapes the run's root)` or `Refused artifact location (file host is not local)`: a refusal, distinct from `Failed to delete artifacts`, which means a deletion was attempted and failed. A `..` that stays within the run's root (`s3://bucket/a/../b/1/<run>/artifacts`) is accepted.
 
 Query parameters interact as follows:
 - Neither `run_ids` nor `experiment_ids` (an "empty trash" call): every deleted run and every
@@ -661,10 +661,10 @@ mlflow-oidc-auth trash sweep-permissions [--apply] [--max-pages 50]
   done. Exit `1`: something failed or was refused: a non-empty `failed_runs`, `failed_experiments` or
   `failed_permission_cleanups`, a 4xx/5xx answer such as an unknown experiment or a refused sweep, or
   a sweep stopped by `--max-pages` before it finished, or a `--apply` sweep that kept experiments it
-  could not settle (`unresolved_experiments` non-empty; also logged as a warning). Exit `2`: usage or configuration error (bad
+  could not settle (`unresolved_experiments` non-empty; also logged as a warning). The id lists in the sweep document are capped at 100 each, with `missing_count`, `unresolved_count` and `lists_truncated`. Exit `2`: usage or configuration error (bad
   flag, backend store missing or not a database/file store, workspace flags without workspaces or
   none with workspaces, an unknown `--workspace`, an empty or zero `--older-than`, or an auth database
-  whose schema is behind the code, or an auth database that does not exist: a SQLite file is never created). Credentials in URIs are never printed.
+  whose schema is behind the code, an auth schema newer than the image ("run the job with the server's image"), or an auth database that does not exist: a SQLite file is never created). Credentials in URIs are never printed.
 
 Kubernetes CronJob (same image as the tracking server, with its ConfigMap and Secret):
 

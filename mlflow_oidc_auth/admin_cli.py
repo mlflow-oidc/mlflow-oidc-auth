@@ -36,6 +36,7 @@ from mlflow_oidc_auth.config_providers.mlflow_env import configure_mlflow_enviro
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.store import store
 from mlflow_oidc_auth.trash_cleanup import (
+    AUDIT_ID_SAMPLE,
     TrashPorts,
     TrashResult,
     cleanup_trash,
@@ -126,7 +127,7 @@ def _open_auth_store() -> None:
         ConfigurationError: The auth database cannot be opened or its schema is behind this code (the job's image must
             match the server's; the server migrates on start).
     """
-    from mlflow_oidc_auth.db.utils import AuthDatabaseNotFoundError, SchemaBehindError
+    from mlflow_oidc_auth.db.utils import AuthDatabaseNotFoundError, SchemaAheadError, SchemaBehindError
     from mlflow_oidc_auth.store import _LazyStore
 
     if not isinstance(store, _LazyStore):
@@ -135,6 +136,8 @@ def _open_auth_store() -> None:
         store.init_without_migration()
     except AuthDatabaseNotFoundError:
         raise ConfigurationError("The auth database was not found; check OIDC_USERS_DB_URI. This command never creates it.")
+    except SchemaAheadError as e:
+        raise ConfigurationError(str(e))
     except SchemaBehindError as e:
         raise ConfigurationError(f"{e} Run the job with the same image as the tracking server, after the server has started and migrated it.")
     except Exception as e:
@@ -343,8 +346,12 @@ def sweep_permissions_command(apply_: bool, max_pages: int, backend_store_uri: O
             "dry_run": not apply_,
             "pages": len(pages),
             "checked_experiments": sum(p.body["checked_experiments"] for p in pages),
-            "missing_experiments": missing,
-            "unresolved_experiments": unresolved,
+            # Capped like the audit events: a sweep over a large store must not print an unbounded document.
+            "missing_experiments": missing[:AUDIT_ID_SAMPLE],
+            "missing_count": len(missing),
+            "unresolved_experiments": unresolved[:AUDIT_ID_SAMPLE],
+            "unresolved_count": len(unresolved),
+            "lists_truncated": len(missing) > AUDIT_ID_SAMPLE or len(unresolved) > AUDIT_ID_SAMPLE,
             "truncated": stopped_early,
             "next_after": last.get("next_after") if stopped_early else None,
             "removed_rows": sum(p.body["removed_rows"] for p in pages),

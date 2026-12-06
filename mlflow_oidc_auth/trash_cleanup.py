@@ -23,6 +23,7 @@ from mlflow.entities import ViewType
 from mlflow.entities.lifecycle_stage import LifecycleStage
 from mlflow.exceptions import InvalidUrlException, MlflowException
 from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE
+from mlflow.store.artifact.artifact_repo import ArtifactRepository
 from mlflow.store.artifact.artifact_repository_registry import get_artifact_repository
 from mlflow.utils.time import get_current_time_millis
 
@@ -87,7 +88,15 @@ class TrashPorts:
 
 
 def capped_ids(ids: List[str], sample: int = AUDIT_ID_SAMPLE) -> dict:
-    """The audit-event fragment for a possibly long id list: a capped sample plus a truncation flag."""
+    """The audit-event fragment for a possibly long id list: a capped sample plus a truncation flag.
+
+    Parameters:
+        ids: The experiment ids.
+        sample: The most ids to keep.
+
+    Returns:
+        ``{"experiment_ids": [...], "experiment_ids_truncated": bool}``.
+    """
     return {"experiment_ids": list(ids[:sample]), "experiment_ids_truncated": len(ids) > sample}
 
 
@@ -267,6 +276,11 @@ def cleanup_trash(actor: str, *, older_than: Optional[str], run_ids: Optional[st
                     check_artifact_uri(run.info.artifact_uri, run_id)
                     artifact_repo = ports.resolve_artifact_repository(run.info.artifact_uri)
                     artifact_repo.delete_artifacts()
+                except ArtifactLocationRefused as e:
+                    # The URI may name a place that is not this run's: nothing is deleted, and the run is kept.
+                    logger.error(f"Refused the artifact location of run {run_id}: {str(e)}")
+                    failed_runs.append({"run_id": run_id, "error": e.reason})
+                    continue
                 except InvalidUrlException as e:
                     # The artifact URI itself is malformed or uses an unsupported scheme, so
                     # there is no storage location to act on - matches `mlflow gc`'s own
@@ -476,23 +490,16 @@ def sweep_permissions(actor: str, *, dry_run: bool, after: Optional[str], ports:
 
 
 def parse_time_delta(older_than: str) -> int:
-    """
-    Parse time delta string (e.g., '1d2h3m4s') and return milliseconds.
+    """Parse a duration such as ``"1d2h3m4s"`` into milliseconds.
 
     Parameters:
-    -----------
-    older_than : str
-        Time string in format #d#h#m#s
+        older_than: A duration in the form ``#d#h#m#s``; each part is optional and may be fractional.
 
     Returns:
-    --------
-    int
-        Time delta in milliseconds
+        The duration in milliseconds (0 for an empty string, which callers must treat with care).
 
     Raises:
-    -------
-    MlflowException
-        If the time format is invalid
+        MlflowException: ``INVALID_PARAMETER_VALUE`` when the text is not a duration or a number in it is malformed or too large.
     """
     regex = re.compile(r"^((?P<days>[\.\d]+?)d)?((?P<hours>[\.\d]+?)h)?((?P<minutes>[\.\d]+?)m)" r"?((?P<seconds>[\.\d]+?)s)?$")
     parts = regex.match(older_than)
@@ -511,7 +518,14 @@ def parse_time_delta(older_than: str) -> int:
 
 
 def split_csv(raw: Optional[str]) -> List[str]:
-    """Split a comma-separated query parameter into trimmed, non-empty, distinct values, in order."""
+    """Split a comma-separated query parameter into trimmed, non-empty, distinct values, in order.
+
+    Parameters:
+        raw: The raw parameter, or None.
+
+    Returns:
+        The values, in order of first appearance; an empty list for None or an empty string.
+    """
     if not raw:
         return []
     return list(dict.fromkeys(value.strip() for value in raw.split(",") if value.strip()))
@@ -563,6 +577,14 @@ def fetch_all_pages(fetch_page: Callable[[Optional[str]], Any], error: str) -> L
 def search_deleted_run_ids(backend_store: Any, experiment_ids: Optional[List[str]], list_experiments: Callable[..., List[Any]]) -> List[str]:
     """The ids of the deleted runs of ``experiment_ids``, or of every experiment when None (listed with ``list_experiments``).
 
+    Parameters:
+        backend_store: MLflow's tracking store.
+        experiment_ids: The experiments to look in; None for every experiment.
+        list_experiments: Lists every experiment, ``(view_type=...) -> experiments``.
+
+    Returns:
+        The run ids.
+
     Raises:
         CandidateLookupError: When the experiments or any page of runs cannot be read.
     """
@@ -586,24 +608,39 @@ def search_deleted_run_ids(backend_store: Any, experiment_ids: Optional[List[str
     return [run.info.run_id for run in runs]
 
 
+#: What a run is reported with when its artifact location is refused (distinct from a deletion that failed).
+REFUSED_ARTIFACT_LOCATION = "Refused artifact location (path escapes the run's root)"
+REFUSED_ARTIFACT_HOST = "Refused artifact location (file host is not local)"
+
+
+class ArtifactLocationRefused(MlflowException):
+    """A run's artifact URI may point outside the run's own artifact root; ``reason`` is what the run is reported with."""
+
+    def __init__(self, message: str, reason: str) -> None:
+        super().__init__(message, error_code=INVALID_PARAMETER_VALUE)
+        self.reason = reason
+
+
 def check_artifact_uri(artifact_uri: str, run_id: str) -> None:
     """Refuse an artifact URI that does not stay inside the run's own artifact root.
 
-    A URI without ``..`` segments (after percent-decoding, repeatedly) is as MLflow wrote it and is accepted. One with
-    ``..`` is accepted only when normalising it leaves the same ``<experiment>/<run_id>/artifacts`` tail the URI
-    names, so ``file:///data/mlruns/../mlruns/1/<run>/artifacts`` is the run's own root while anything that climbs out of
-    it, or into another run's, is not. A ``file:`` URI naming a host other than ``localhost`` is refused.
+    Judged by the normalised location only. A URI without ``..`` segments (after percent-decoding, repeatedly, and
+    ignoring trailing and doubled slashes) is as MLflow wrote it and is accepted. One with ``..`` is accepted unless
+    normalising it removes or changes its ``<experiment>/<run_id>/artifacts`` tail, so
+    ``s3://bucket/a/../b/<exp>/<run>/artifacts`` and ``file:///data/mlruns/../mlruns/1/<run>/artifacts`` are the run's own
+    root, while anything that climbs out of it, or into another run's, is refused. A ``file:`` URI naming a host other
+    than ``localhost`` is refused.
 
     Parameters:
         artifact_uri: The run's artifact URI, as the backend store returned it.
         run_id: The run being deleted.
 
     Raises:
-        MlflowException: When the URI may point outside the run's own artifact root.
+        ArtifactLocationRefused: When the URI may point outside the run's own artifact root.
     """
     parsed = urllib.parse.urlparse(artifact_uri)
     if parsed.scheme == "file" and parsed.netloc not in ("", "localhost"):
-        raise MlflowException("Refusing to delete artifacts: the artifact URI names a remote file host.", error_code=INVALID_PARAMETER_VALUE)
+        raise ArtifactLocationRefused("Refusing to delete artifacts: the artifact URI names a remote file host.", REFUSED_ARTIFACT_HOST)
     path = parsed.path
     for _ in range(3):  # a doubly encoded ``%252e%252e`` must not slip through
         decoded = urllib.parse.unquote(path)
@@ -617,44 +654,28 @@ def check_artifact_uri(artifact_uri: str, run_id: str) -> None:
     normalised = posixpath.normpath(path)
     raw_tail, tail = path.split("/")[-3:], normalised.split("/")[-3:]
     if tail != raw_tail or tail[-2:] != [run_id, "artifacts"] or ".." in normalised.split("/"):
-        raise MlflowException("Refusing to delete artifacts: the artifact URI leaves the run's own artifact root.", error_code=INVALID_PARAMETER_VALUE)
+        raise ArtifactLocationRefused("Refusing to delete artifacts: the artifact URI leaves the run's own artifact root.", REFUSED_ARTIFACT_LOCATION)
 
 
-def resolve_run_artifact_repository(artifact_uri: str, get_repository: Optional[Callable[[str], Any]] = None):
-    """
-    Resolve the artifact repository backing a run's artifact root, translating a proxied
-    ``mlflow-artifacts:`` URI to this server's configured artifact destination.
+def resolve_run_artifact_repository(artifact_uri: str, get_repository: Optional[Callable[[str], ArtifactRepository]] = None) -> ArtifactRepository:
+    """Resolve the artifact repository backing a run's artifact root.
 
-    A run's ``artifact_uri`` uses the ``mlflow-artifacts`` scheme when the tracking server
-    serves artifacts itself (``mlflow server --serve-artifacts``): the real storage location
-    (e.g. ``s3://bucket/...``) is rewritten to ``mlflow-artifacts:/<path>`` and resolved back
-    to the real location at request time using the server's ``--artifacts-destination`` root.
-    ``get_artifact_repository`` alone cannot do this translation here: it falls back to
-    resolving ``mlflow-artifacts:`` relative to the process-global tracking URI, which inside
-    this server process is the backend-store URI (a database), not an HTTP(S) endpoint, so it
-    raises. Resolve it the same way ``mlflow.server.handlers`` does when it serves or deletes
-    proxied artifacts instead.
+    A proxied ``mlflow-artifacts:`` URI (the tracking server serves artifacts itself) is translated to this
+    server's configured artifact destination, the way ``mlflow.server.handlers`` resolves it when it serves or
+    deletes proxied artifacts. ``get_artifact_repository`` alone cannot: it resolves ``mlflow-artifacts:`` against
+    the process-global tracking URI, which here is the backend-store URI (a database), not an HTTP(S) endpoint.
 
-    Parameters
-    ----------
-    artifact_uri : str
-        The run's artifact root URI, as returned by the backend store.
+    Parameters:
+        artifact_uri: The run's artifact root URI, as returned by the backend store.
+        get_repository: Opens a repository for a concrete URI; defaults to MLflow's ``get_artifact_repository``.
 
-    get_repository : Callable, optional
-        Opens a repository for a concrete URI; defaults to MLflow's ``get_artifact_repository``.
-
-    Returns
-    -------
-    ArtifactRepository
+    Returns:
         The repository backing the run's real artifact storage location.
 
-    Raises
-    ------
-    MlflowException
-        If ``artifact_uri`` uses the ``mlflow-artifacts`` scheme but this server has no
-        ``--artifacts-destination`` configured, so the real storage location is unknown, or if
-        it has no path component of its own, so it cannot be mapped to anything narrower than
-        the whole ``--artifacts-destination`` root.
+    Raises:
+        MlflowException: The URI uses the ``mlflow-artifacts`` scheme but no artifacts destination is configured, so
+            the real location is unknown, or it has no path component of its own, so it cannot be mapped to anything
+            narrower than the whole destination root.
     """
     get_repository = get_repository or get_artifact_repository
     if urllib.parse.urlparse(artifact_uri).scheme != "mlflow-artifacts":

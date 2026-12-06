@@ -228,7 +228,11 @@ async def list_deleted_runs(
         "Permanently deletes entities (experiments, runs) that are in the trash based on specified criteria. "
         "With `run_ids` or `experiment_ids`, only the named runs, and the named experiments with their own runs, are deleted; "
         "with neither, the whole trash is emptied (limited by `older_than` if given). "
-        "The response is 200 even when some named entities were kept: they are listed in `failed_runs` and `failed_experiments`."
+        "The response is 200 even when some named entities were kept: they are listed in `failed_runs` and `failed_experiments`. "
+        "An empty or malformed `older_than` (`older_than=`, `..d`) is a 400 `Invalid time format`; a zero duration such as `0d` is accepted "
+        "deliberately (every trashed entity is old enough), which the `mlflow-oidc-auth trash cleanup` command refuses. "
+        "A run whose artifact location may point outside the run's own root is kept and listed in `failed_runs` as "
+        "`Refused artifact location (...)`."
     ),
 )
 async def permanently_delete_all_trashed_entities(

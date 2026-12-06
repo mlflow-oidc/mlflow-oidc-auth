@@ -1,6 +1,7 @@
 """Permission rows of permanently deleted experiments (#487): the cleanup removes them, the sweep catches the rest."""
 
 import json
+from urllib.parse import urlparse
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
@@ -600,7 +601,7 @@ class TestOlderThanAndArtifactUris:
         with patch.object(_trash, "_get_store", return_value=backend), patch.object(_trash, "get_artifact_repository") as repo:
             result = await cleanup(admin_username="admin", run_ids="r1", experiment_ids=None, older_than=None)
         payload = json.loads(result.body)
-        assert payload["failed_runs"] == [{"run_id": "r1", "error": "Failed to delete artifacts"}]
+        assert payload["failed_runs"] == [{"run_id": "r1", "error": "Refused artifact location (path escapes the run's root)"}]
         assert payload["deleted_runs"] == []
         repo.assert_not_called()
         backend._hard_delete_run.assert_not_called()
@@ -625,6 +626,7 @@ class TestArtifactUriRoot:
             "file:///data/mlruns/%2e%2e/mlruns/1/r1/artifacts",
             "file://localhost/data/mlruns/1/r1/artifacts",
             "s3://bucket/a/./b/1/r1/artifacts",
+            "s3://bucket/a/../b/1/r1/artifacts",
             "file:///data/mlruns/../mlruns/1/r1/artifacts/",
             "file:///data/mlruns/..//mlruns//1/r1/artifacts",
             "file:///data/mlruns/../mlruns/1/r1/artifacts//",
@@ -653,7 +655,11 @@ class TestArtifactUriRoot:
     async def test_anything_that_leaves_the_run_root_is_refused(self, auth_store, uri):
         payload, repo, backend = await self._run(auth_store, uri)
 
-        assert payload["failed_runs"] == [{"run_id": "r1", "error": "Failed to delete artifacts"}]
+        parsed = urlparse(uri)
+        remote_host = parsed.scheme == "file" and parsed.netloc not in ("", "localhost")
+        expected = "Refused artifact location (file host is not local)" if remote_host else "Refused artifact location (path escapes the run's root)"
+        assert payload["failed_runs"] == [{"run_id": "r1", "error": expected}]
+        assert payload["failed_runs"][0]["error"] != "Failed to delete artifacts"
         repo.assert_not_called()
         backend._hard_delete_run.assert_not_called()
 

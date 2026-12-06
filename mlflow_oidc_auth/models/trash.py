@@ -160,6 +160,10 @@ TRASH_ERROR_RESPONSES = {
 # ("Failed to retrieve deleted runs/experiments") means nothing was deleted.
 TRASH_CLEANUP_ERROR_RESPONSES = {
     **TRASH_ERROR_RESPONSES,
+    400: {
+        "model": TrashErrorResponse,
+        "description": "Invalid request: an empty or malformed `older_than` (`Invalid time format`), or a named experiment that is not trashed. A zero duration (`0d`) is accepted.",
+    },
     409: {
         "model": TrashErrorResponse,
         "description": "A deleting permission sweep was refused: the tracking store reads from a replica, or the workspace store is not MLflow's built-in one",

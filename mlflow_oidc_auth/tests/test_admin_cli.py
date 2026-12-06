@@ -875,3 +875,57 @@ class TestMigrateIfNeededUsesTheConfiguredTable:
 
         dbutils.assert_schema_current(engine)
         engine.dispose()
+
+
+class TestSchemaDirection:
+    def _lazy(self, env, tmp_path, monkeypatch, revision):
+        from sqlalchemy import create_engine, text
+
+        from mlflow_oidc_auth.store import _LazyStore
+
+        uri = f"sqlite:///{tmp_path / 'dir.db'}"
+        auth = SqlAlchemyStore()
+        auth.init_db(uri)
+        auth.engine.dispose()
+        if revision is not None:
+            engine = create_engine(uri)
+            with engine.begin() as conn:
+                conn.execute(text("UPDATE alembic_version SET version_num = :v"), {"v": revision})
+            engine.dispose()
+        monkeypatch.setattr(config, "OIDC_USERS_DB_URI", uri)
+        monkeypatch.setattr(admin_cli, "store", _LazyStore())
+
+    def test_an_unknown_revision_means_the_schema_is_newer(self, env, tmp_path, monkeypatch):
+        self._lazy(env, tmp_path, monkeypatch, "ffffffffffff")
+
+        result = env.invoke("trash", "cleanup")
+
+        assert result.exit_code == 2
+        assert "newer than this image (revision ffffffffffff)" in result.output and "server's image" in result.output
+
+    def test_a_known_older_revision_means_the_schema_is_behind(self, env, tmp_path, monkeypatch):
+        from alembic.script import ScriptDirectory
+
+        from mlflow_oidc_auth.db.utils import _get_alembic_config
+
+        cfg = _get_alembic_config("sqlite://")
+        older = next(r.revision for r in ScriptDirectory.from_config(cfg).walk_revisions() if r.revision != ScriptDirectory.from_config(cfg).get_current_head())
+        self._lazy(env, tmp_path, monkeypatch, older)
+
+        result = env.invoke("trash", "cleanup")
+
+        assert result.exit_code == 2 and "schema is at revision" in result.output and "newer" not in result.output
+
+
+class TestSweepOutputIsCapped:
+    def test_long_id_lists_are_capped_with_counts(self, env, monkeypatch):
+        monkeypatch.setattr("mlflow_oidc_auth.admin_cli.AUDIT_ID_SAMPLE", 3)
+        for exp_id in range(901, 907):
+            env.auth.create_experiment_permission(str(exp_id), "alice@example.com", "MANAGE")
+
+        result = env.invoke("trash", "sweep-permissions")
+
+        out = body(result)
+        assert result.exit_code == 0
+        assert out["missing_experiments"] == ["901", "902", "903"]
+        assert out["missing_count"] == 6 and out["unresolved_count"] == 0 and out["lists_truncated"] is True
