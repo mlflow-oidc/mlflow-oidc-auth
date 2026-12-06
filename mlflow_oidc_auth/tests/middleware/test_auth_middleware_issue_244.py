@@ -2763,33 +2763,65 @@ class TestACandidateThatPassedTheCheckIsNotRefusedLater:
 
 
 class TestAPlaceholderOnlyBindingIsBound:
-    def test_repeats_across_cache_expiry_never_take_the_slow_path_or_audit(self):
+    """The identity migration's placeholder ``(default, username)`` is a binding to subject == username on ``default``, and to nothing else."""
+
+    @staticmethod
+    def _run(provider_id, subject, is_admin, slow, identities=(("default", "svc@x"),)):
         repo = MagicMock()
-        repo.list_identities_for_username.return_value = [("default", "svc@x")]  # the migration's placeholder: subject == username
+        repo.list_identities_for_username.return_value = list(identities)
         cache = MagicMock()
         cache.get.return_value = None  # the cache expired every time
-        provider = MagicMock(id="default")
+        provider = MagicMock(id=provider_id)
         with (
             patch.object(mw, "store", MagicMock(user_identity_repo=repo)),
             patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
             patch.object(mw, "emit_audit_event") as audit,
-            patch.object(mw, "_stripe", side_effect=AssertionError("no lock")),
         ):
-            for _ in range(3):
-                assert mw._external_binding_denial("svc@x", provider, "svc@x", False, slow=False) == ""
+            result = mw._external_binding_denial("svc@x", provider, subject, is_admin, slow=slow)
+        return result, repo, audit
+
+    @pytest.mark.parametrize("is_admin", [False, True])
+    @pytest.mark.parametrize("slow", [False, True])
+    def test_default_with_subject_equal_to_username_is_accepted_without_a_write_or_audit(self, is_admin, slow):
+        for _ in range(3):  # across cache expiry: never a link or a duplicate audit
+            result, repo, audit = self._run("default", "svc@x", is_admin, slow)
+            assert result == ""
+            repo.link.assert_not_called()
+            repo.unlink.assert_not_called()
+            audit.assert_not_called()
+
+    @pytest.mark.parametrize("is_admin", [False, True])
+    @pytest.mark.parametrize("slow", [False, True])
+    @pytest.mark.parametrize("provider_id,subject", [("default", "someone-else"), ("other", "svc@x"), ("other", "other-subject")])
+    def test_another_subject_or_provider_is_refused_and_nothing_is_written(self, provider_id, subject, is_admin, slow):
+        result, repo, audit = self._run(provider_id, subject, is_admin, slow)
+        assert "bound to another subject" in result
         repo.link.assert_not_called()
+        repo.unlink.assert_not_called()
         audit.assert_not_called()
 
-    def test_the_placeholder_does_not_bind_another_subject_or_an_administrator(self):
+    def test_an_account_with_no_identity_at_all_still_binds_its_first_subject(self):
+        with pytest.raises(mw._NeedsSlowPath):
+            self._run("default", "first", False, False, identities=())
         repo = MagicMock()
-        repo.list_identities_for_username.return_value = [("default", "svc@x")]
+        repo.list_identities_for_username.side_effect = [[], [], [("default", "first")]]
         cache = MagicMock()
         cache.get.return_value = None
-        provider = MagicMock(id="default")
         with (
             patch.object(mw, "store", MagicMock(user_identity_repo=repo)),
             patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
+            patch.object(mw, "emit_audit_event") as audit,
         ):
-            with pytest.raises(mw._NeedsSlowPath):
-                mw._external_binding_denial("svc@x", provider, "other-subject", False, slow=False)
-            assert "no subject bound" in mw._external_binding_denial("svc@x", provider, "svc@x", True, slow=False)
+            assert mw._external_binding_denial("svc@x", MagicMock(id="default"), "first", False, slow=True) == ""
+        repo.link.assert_called_once()
+        audit.assert_called_once()
+
+    def test_adoption_refuses_a_placeholder_only_person_account(self):
+        repo = MagicMock()
+        repo.list_identities_for_username.return_value = [("default", "person@x")]
+        with (
+            patch.object(mw, "store", MagicMock(user_identity_repo=repo)),
+            patch.object(mw, "_is_provisioning", return_value=False),
+            patch.object(mw, "_unbound_person", return_value=True),
+        ):
+            assert mw._adoptable_by(MagicMock(id="other"), "person@x") is False

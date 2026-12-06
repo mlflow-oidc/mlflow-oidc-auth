@@ -1124,17 +1124,21 @@ def _external_binding_denial(username: str, provider, subject: str, is_admin: bo
     key = "\x1fsa\x1f".join((provider.id, subject, username))
     if cache.get(key):
         return ""
-    # The identity migration's placeholder (default, username) is not a subject binding.
-    identities = list(store.user_identity_repo.list_identities_for_username(username))
-    subjects = [s for p, s in identities if p == provider.id and not (p == "default" and s == username)]
-    if subjects and subject not in subjects:
-        return "this service account is bound to another subject of its provider"
-    if not subjects and not is_admin and provider.id == "default" and subject == username and (provider.id, subject) in identities:
-        # Only the migration's placeholder exists, and this token's subject is exactly the one it records: the
-        # account is bound to this very subject already. Nothing to write, no lock, no audit event.
-        cache.set(key, "1")
-        return ""
-    if not subjects:
+    refusal = "this service account is bound to another subject of its provider"
+
+    def decide(identities):
+        """``""`` or a refusal when the identities already decide; None when this provider has no subject bound yet."""
+        subjects = [s for p, s in identities if p == provider.id and not (p == "default" and s == username)]
+        if subjects:
+            return "" if subject in subjects else refusal
+        if set(identities) == {("default", username)}:
+            # Only the identity migration's placeholder: the account is bound to the subject equal to its own
+            # name on provider ``default``, and to nothing else. Never adopted for another subject or provider.
+            return "" if provider.id == "default" and subject == username else refusal
+        return None
+
+    decided = decide(list(store.user_identity_repo.list_identities_for_username(username)))
+    if decided is None:
         if is_admin:
             # An administrator account is bound when created; whoever could mint a token naming
             # it first must not get to choose its subject.
@@ -1145,35 +1149,24 @@ def _external_binding_denial(username: str, provider, subject: str, is_admin: bo
         if not slow:
             raise _NeedsSlowPath()
         with _stripe(username):
-            current = [
-                s for p, s in store.user_identity_repo.list_identities_for_username(username) if p == provider.id and not (p == "default" and s == username)
-            ]
-            if current and subject not in current:
-                return "this service account is bound to another subject of its provider"
-            if not current:
+            decided = decide(list(store.user_identity_repo.list_identities_for_username(username)))
+            if decided is None:
                 # The first token from its provider binds the account to that subject.
                 store.user_identity_repo.link(provider.id, subject, username, allow_additional_provider=True)
                 # Still checked afterwards: another replica is not behind this lock, and the earliest binding wins.
-                # The earliest real binding wins. The migration's placeholder ``(default, username)`` is a
-                # binding of an existing account to the subject equal to its own name, so it decides only
-                # when there is no real one (a ``default`` token whose subject is that name, for which
-                # ``link`` wrote nothing new).
                 bound = [s for p, s in store.user_identity_repo.list_identities_for_username(username) if p == provider.id]
-                real = [s for s in bound if not (provider.id == "default" and s == username)]
-                first = real[0] if real else (bound[0] if bound else None)
-                if first is None:
+                if not bound:
                     return "the service account's binding could not be checked"
-                if first != subject:
+                if bound[0] != subject:
                     store.user_identity_repo.unlink(provider.id, subject, username)
-                    return "this service account is bound to another subject of its provider"
-                if real:  # nothing was adopted when only the placeholder stood
-                    emit_audit_event(
-                        "auth.identity_adopted",
-                        actor=username,
-                        resource_type="user",
-                        resource_id=username,
-                        detail={"provider": provider.id, "method": "bearer"},
-                    )
+                    return refusal
+                emit_audit_event(
+                    "auth.identity_adopted", actor=username, resource_type="user", resource_id=username, detail={"provider": provider.id, "method": "bearer"}
+                )
+            elif decided:
+                return decided
+    elif decided:
+        return decided
     cache.set(key, "1")
     return ""
 

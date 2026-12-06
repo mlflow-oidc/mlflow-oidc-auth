@@ -922,8 +922,8 @@ class TestExternalBindingIsSerialized:
         assert sorted(bool(v) for v in results.values()) == [False, True], results
 
 
-class TestPlaceholderIsIgnoredWhenReadingTheFirstBinding:
-    def test_the_default_provider_placeholder_does_not_count_as_the_first_subject(self):
+class TestPlaceholderIsABindingToItsOwnSubject:
+    def test_the_default_provider_placeholder_is_not_adopted_for_another_subject(self):
         from mlflow_oidc_auth.middleware.auth_middleware import _external_binding_denial
 
         username = "svc@x"
@@ -947,8 +947,8 @@ class TestPlaceholderIsIgnoredWhenReadingTheFirstBinding:
             patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
             patch.object(auth_middleware, "emit_audit_event"),
         ):
-            assert _external_binding_denial(username, provider, "real-subject", False) == ""
-        assert ("default", "real-subject") in rows
+            assert "another subject" in _external_binding_denial(username, provider, "real-subject", False)
+        assert rows == [("default", username)]  # nothing was written
 
 
 class TestDefaultProviderBinding:
@@ -982,11 +982,11 @@ class TestDefaultProviderBinding:
         assert self._run(rows, "default", "svc@x") == ""
         assert rows == [("default", "svc@x")]
 
-    def test_default_with_another_subject_binds_the_real_one_and_a_third_is_refused(self):
+    def test_default_with_another_subject_is_refused_and_nothing_is_written(self):
         rows = [("default", "svc@x")]
-        assert self._run(rows, "default", "real-sub") == ""
-        assert ("default", "real-sub") in rows
+        assert "another subject" in self._run(rows, "default", "real-sub")
         assert "another subject" in self._run(rows, "default", "someone-else")
+        assert rows == [("default", "svc@x")]
 
     def test_no_binding_at_all_after_link_is_a_refusal_not_a_stop_iteration(self):
         from mlflow_oidc_auth.middleware.auth_middleware import _external_binding_denial
