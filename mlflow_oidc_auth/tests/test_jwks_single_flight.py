@@ -1321,8 +1321,15 @@ class TestInsideTheWindowOnlyATokenThatMayPredateARotationIs503:
 
         return ".".join((seg({"alg": "RS256", "kid": "k1"}), seg(claims), "sig"))
 
-    def test_an_unknown_kid_is_503(self):
-        assert auth._may_predate_rotation(self._token(iat=1), auth.UnknownKeyId("x"), 1000.0)
+    def test_an_unknown_kid_with_a_recent_or_missing_time_claim_is_503(self):
+        assert auth._may_predate_rotation(self._token(iat=990), auth.UnknownKeyId("x"), 1000.0)
+        assert auth._may_predate_rotation(self._token(iat=1000 - 30), auth.UnknownKeyId("x"), 1000.0)  # within the skew
+        assert auth._may_predate_rotation(self._token(iat=1, nbf=1100), auth.UnknownKeyId("x"), 1000.0)
+        assert auth._may_predate_rotation(self._token(sub="x"), auth.UnknownKeyId("x"), 1000.0)
+
+    def test_an_unknown_kid_older_than_the_held_keys_is_a_retired_key_and_401(self):
+        assert not auth._may_predate_rotation(self._token(iat=1), auth.UnknownKeyId("x"), 1000.0)
+        assert not auth._may_predate_rotation(self._token(iat=500, nbf=600), auth.UnknownKeyId("x"), 1000.0)
 
     def test_a_known_kid_with_an_iat_before_the_fetch_is_401(self):
         from joserfc.errors import BadSignatureError

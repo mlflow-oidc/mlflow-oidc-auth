@@ -172,6 +172,38 @@ class _NeedsProvisioning(Exception):
 _PROVISION_LOCKS = [threading.Lock() for _ in range(64)]
 
 
+@contextlib.contextmanager
+def _stripe(username: str):
+    """Hold ``username``'s stripe of :data:`_PROVISION_LOCKS`, waiting at most :data:`PROVISION_WAIT_SECONDS` for it.
+
+    The stripe may be held by a slow or hung group-detection plugin. A caller that has waited as long as
+    its own request will gives up here rather than park a pool thread behind it indefinitely.
+
+    Parameters:
+        username: The account whose stripe to hold.
+
+    Yields:
+        Nothing; the stripe is released when the block ends.
+
+    Raises:
+        AuthUnavailable: The stripe was not free in time (nothing was done; the caller's request is a 503).
+    """
+    lock = _PROVISION_LOCKS[hash(username) % len(_PROVISION_LOCKS)]
+    if not lock.acquire(timeout=PROVISION_WAIT_SECONDS):
+        raise AuthUnavailable("another provisioning of this account did not finish in time")
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+_PROVISIONED, _DECLINED, _FAILED = "provisioned", "declined", "failed"  # outcomes of _maybe_provision_bearer_user
+
+
+class _ProvisioningDeclined(Exception):
+    """Policy declined to provision an account that ``creating=False`` does not require: a ruling worth remembering."""
+
+
 class _ProvisioningUndecided(Exception):
     """Provisioning could not reach a decision (a plugin error, a failed write): refused for this request, remembered by nothing."""
 
@@ -887,7 +919,7 @@ def _external_binding_denial(username: str, provider, subject: str, is_admin: bo
         # never gets here and takes no lock.
         if not slow:
             raise _NeedsSlowPath()
-        with _PROVISION_LOCKS[hash(username) % len(_PROVISION_LOCKS)]:
+        with _stripe(username):
             current = [
                 s for p, s in store.user_identity_repo.list_identities_for_username(username) if p == provider.id and not (p == "default" and s == username)
             ]
@@ -978,7 +1010,7 @@ def _resolve_bearer_identity(provider, subject: str, payload, username: str, slo
             # under the stripe it holds, never from this moment's state.
             if not slow:
                 raise _NeedsSlowPath()
-            with _PROVISION_LOCKS[hash(username) % len(_PROVISION_LOCKS)]:
+            with _stripe(username):
                 pass
         if not subject:
             if provider.id != DEFAULT_PROVIDER_ID:
@@ -1019,7 +1051,7 @@ def _resolve_bearer_identity(provider, subject: str, payload, username: str, slo
                 # only this identity reaches it. Serialized per username, and checked again inside the
                 # lock: of two identities racing for one unbound account exactly one binds it. An
                 # account already bound never gets here, so the bound steady state takes no lock.
-                with _PROVISION_LOCKS[hash(username) % len(_PROVISION_LOCKS)]:
+                with _stripe(username):
                     if store.user_identity_repo.get_username_by_identity(provider.id, subject) == username:
                         return username, False  # our own binding, made by this identity's other request
                     if not _adoptable_by(provider, username):
@@ -1249,17 +1281,19 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 if not exists or _is_provisioning(username):
                     raise _NeedsProvisioning()
             return not creating or _bound_to_identity(provider, payload, username)
-        with _PROVISION_LOCKS[hash(username) % len(_PROVISION_LOCKS)]:
+        with _stripe(username):
             with _provisioning(username):
                 decided = self._maybe_provision_bearer_user(username, token, payload)
             bound = not creating or _bound_to_identity(provider, payload, username)
-            if not bound and decided is False:
+            if decided == _DECLINED and not creating:
+                raise _ProvisioningDeclined()  # policy said no to creating it: remembered by the caller (nothing was written)
+            if not bound and decided == _FAILED:
                 # Provisioning did not finish (a plugin raised, a write failed): that is not a ruling that
                 # this identity may not have the account, so nothing is remembered about it.
                 raise _ProvisioningUndecided()
             return bound
 
-    def _maybe_provision_bearer_user(self, username: str, token: str, payload) -> bool:
+    def _maybe_provision_bearer_user(self, username: str, token: str, payload) -> str:
         """Issue #262 (Layer 2): create a permission-DB record on first bearer authentication.
 
         API-first users who never logged in through the browser have no user record, so the
@@ -1277,23 +1311,24 @@ class AuthMiddleware(BaseHTTPMiddleware):
             before_request existence gate.
 
         Returns:
-            False when provisioning could not reach a decision (a group-detection plugin raised, a
-            write failed), True otherwise: the account exists or was created, or policy declined to
-            create it. Only the second is a ruling worth remembering.
+            ``_PROVISIONED``: the account exists or was created. ``_DECLINED``: policy declined to create it
+            (an under-scoped token, no authorized group, a provider that does not provision just in time):
+            a ruling, remembered by the caller. ``_FAILED``: it could not be decided (a group-detection
+            plugin raised, a write failed): never remembered.
 
         Raises:
             AuthUnavailable: The user store could not be read or written (a 503, nothing remembered).
         """
         if not config.OIDC_PROVISION_ON_BEARER_AUTH:
-            return True
+            return _PROVISIONED
         try:
             if store.has_user(username):
-                return True
+                return _PROVISIONED
         except Exception as e:
             if _is_store_unavailable(e):
                 raise AuthUnavailable("the user store is unavailable") from e  # not a decision: 503, nothing remembered
             logger.warning("Provisioning skipped; has_user check failed for %s: %s", username, type(e).__name__)
-            return False
+            return _FAILED
 
         # Hardening: never provision from a token that is not scoped by both aud and iss.
         #
@@ -1308,7 +1343,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             provider = resolve_token_provider(token)
         except Exception as e:
             logger.warning("Provisioning skipped; could not identify the provider for %s: %s", username, type(e).__name__)
-            return False
+            return _FAILED
 
         if not (provider.audience and provider.issuer):
             logger.warning(
@@ -1317,14 +1352,14 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 "no audience" if not provider.audience else "no issuer",
                 username,
             )
-            return True
+            return _DECLINED
 
         # A Kubernetes service account never reaches here: _authenticate_bearer_token sends it
         # to _authenticate_service_account instead, which applies its own policy (#314). Guarded
         # rather than assumed, because the two resolve the provider independently.
         if provider.type == "k8s":
             logger.debug("Not provisioning %s here; a service account is handled on its own path", username)
-            return True
+            return _PROVISIONED
 
         # Derive groups from the token, mirroring the login flow's group resolution. A plugin
         # that declares a ``token_response`` parameter also receives the validated claims under
@@ -1338,7 +1373,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             user_groups = normalize_group_values(user_groups)
         except Exception as e:
             logger.warning("Failed to read groups for bearer provisioning of %s: %s", username, type(e).__name__)
-            return False
+            return _FAILED
 
         from mlflow_oidc_auth.provisioning_policy import admin_from_claims, groups_to_apply
 
@@ -1352,7 +1387,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         admission = None if may_be_admin else admitting_rule(user_groups, config.OIDC_GROUP_NAME, config.OIDC_GROUP_NAME_PATTERN)
         if not may_be_admin and admission is None:
             logger.info("Bearer user %s is in no authorized group; not provisioning (parity with interactive login)", username)
-            return True
+            return _DECLINED
 
         # Login creates an unknown user only for a provider whose provisioning is ``jit``; with
         # ``scim`` the directory decides who exists, and a token must not either.
@@ -1360,7 +1395,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             logger.info(
                 "Not provisioning %s: provider '%s' has provisioning '%s' (parity with interactive login)", username, provider.id, provider.provisioning
             )
-            return True
+            return _DECLINED
 
         # Admin is conferred from a token only when the operator has explicitly opted in as well.
         is_admin = may_be_admin and config.OIDC_TRUST_BEARER_GROUP_CLAIMS
@@ -1414,8 +1449,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 raise AuthUnavailable("the user store is unavailable") from e  # not a decision: 503, nothing remembered
             # A concurrent first request may have inserted the row (unique constraint) — benign.
             logger.warning("Bearer provisioning of %s did not complete (may already exist): %s", username, type(e).__name__)
-            return False
-        return decided
+            return _FAILED
+        return _PROVISIONED if decided else _FAILED
 
     @staticmethod
     def _provider_for(token: str):
@@ -1493,7 +1528,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             account: The parsed service account.
             provider: The Kubernetes provider.
         """
-        with _PROVISION_LOCKS[hash(account.username) % len(_PROVISION_LOCKS)]:
+        with _stripe(account.username):
             with _provisioning(account.username):
                 self._provision_service_account(account, provider)
 
@@ -1592,7 +1627,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 _WORKLOAD_BEARER.set(True)
                 _BEARER_IDENTITY.set((_KUBERNETES_BEARER, provider))
                 try:
-                    return await _AUTH_DB_POOL.run(self._authenticate_service_account, token, payload, provider, False)
+                    return await _AUTH_DB_POOL.run(self._authenticate_service_account, token, payload, provider, False, timeout=PROVISION_WAIT_SECONDS)
                 except _NeedsProvisioning as needed:
                     await _PROVISION_POOL.run(self._provision_service_account_once, needed.account, provider, timeout=PROVISION_WAIT_SECONDS)
                     logger.debug("Service account %s authenticated via bearer token", needed.account.username)
@@ -1608,7 +1643,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 creating = False  # one identity space: no lookup, as _bearer_identity itself concludes, so no hop
             else:
                 try:
-                    username, creating = await _AUTH_DB_POOL.run(_bearer_identity, provider, payload, username, False)
+                    username, creating = await _AUTH_DB_POOL.run(_bearer_identity, provider, payload, username, False, timeout=PROVISION_WAIT_SECONDS)
                 except _NeedsSlowPath:
                     # Adopting an unbound account writes a binding under the stripe every binder shares.
                     username, creating = await _PROVISION_POOL.run(_bearer_identity, provider, payload, username, True, timeout=PROVISION_WAIT_SECONDS)
@@ -1621,19 +1656,24 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 bound = True  # nothing is created and nothing is checked: no database call, no hop
             else:
                 try:
-                    bound = await _AUTH_DB_POOL.run(self._provision_and_bind, provider, payload, username, token, creating, False)
+                    bound = await _AUTH_DB_POOL.run(
+                        self._provision_and_bind, provider, payload, username, token, creating, False, timeout=PROVISION_WAIT_SECONDS
+                    )
                 except _NeedsProvisioning:
                     subject = payload.get("sub")
                     refused = (provider.id if provider is not None else "", username, subject.strip() if isinstance(subject, str) else "")
                     if refused in _NOT_PROVISIONABLE:
-                        bound = False  # refused a moment ago: no hop, no plugin call
+                        bound = _NOT_PROVISIONABLE[refused]  # decided a moment ago: no hop, no plugin call, the same answer
                     else:
                         try:
                             bound = await _PROVISION_POOL.run(
                                 self._provision_and_bind, provider, payload, username, token, creating, timeout=PROVISION_WAIT_SECONDS
                             )
                             if not bound:
-                                _NOT_PROVISIONABLE[refused] = True  # a ruling: policy refused, or another identity owns the name
+                                _NOT_PROVISIONABLE[refused] = False  # a ruling: policy refused, or another identity owns the name
+                        except _ProvisioningDeclined:
+                            bound = True  # as ever when nothing is created: the account is looked up next, and is not there
+                            _NOT_PROVISIONABLE[refused] = True  # policy declined to create it: remembered
                         except _ProvisioningUndecided:
                             bound = False  # provisioning did not finish: refused now, remembered by nothing
                             logger.warning("Bearer provisioning of %s did not finish; refused for this request only", username)
@@ -1984,7 +2024,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     return await self._deny(request, path)
             else:
                 try:
-                    is_admin, is_active, denial_reason, account = await _AUTH_DB_POOL.run(self._get_user_auth_facts, username)
+                    is_admin, is_active, denial_reason, account = await _AUTH_DB_POOL.run(self._get_user_auth_facts, username, timeout=PROVISION_WAIT_SECONDS)
                     refusal = None
                     if is_active:
                         method = _auth_method(request, workload_bearer=workload_bearer)
@@ -1992,7 +2032,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
                         if account[0]:
                             try:
                                 refusal = await _AUTH_DB_POOL.run(
-                                    _service_account_denial, username, account[0], account[1], method, bearer_identity, is_admin, False
+                                    _service_account_denial,
+                                    username,
+                                    account[0],
+                                    account[1],
+                                    method,
+                                    bearer_identity,
+                                    is_admin,
+                                    False,
+                                    timeout=PROVISION_WAIT_SECONDS,
                                 )
                             except _NeedsSlowPath:  # a first subject to bind: under the shared stripe, off the lock-free pool
                                 refusal = await _PROVISION_POOL.run(

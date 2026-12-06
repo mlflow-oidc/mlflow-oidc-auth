@@ -1290,9 +1290,9 @@ class TestOrdinaryUsersDoNotHopToThePool:
         hops = []
         real_run = mw._AUTH_DB_POOL.run
 
-        async def spy(fn, *args):
+        async def spy(fn, *args, **kwargs):
             hops.append(fn.__name__)
-            return await real_run(fn, *args)
+            return await real_run(fn, *args, **kwargs)
 
         for facts, expected in (
             ((False, True, "", (False, None)), 1),
@@ -1619,7 +1619,7 @@ class TestProvisioningPoolIsBoundedAndRefusalsAreRemembered:
 
         async def pool_run(fn, *args, **kwargs):
             calls.append(fn.__name__)
-            if fn.__name__ == "_provision_and_bind" and "timeout" not in kwargs:
+            if fn.__name__ == "_provision_and_bind" and len(args) == 6:
                 raise mw._NeedsProvisioning()
             return False  # provisioning refused
 
@@ -1693,7 +1693,7 @@ class TestOnlyARealDecisionIsRemembered:
         provider = MagicMock(id="p1", interactive=True, type="oidc")
 
         async def pool_run(fn, *args, **kwargs):
-            if fn.__name__ == "_provision_and_bind" and "timeout" not in kwargs:
+            if fn.__name__ == "_provision_and_bind" and len(args) == 6:
                 raise mw._NeedsProvisioning()
             return pool_behaviour(fn, *args, **kwargs)
 
@@ -1886,7 +1886,7 @@ class TestStoreOutagesAreUnavailableNotDecisions:
             patch.object(mw, "call_group_detection_plugin", side_effect=RuntimeError("plugin down")),
             patch("mlflow_oidc_auth.auth.resolve_token_provider", return_value=provider),
         ):
-            assert AuthMiddleware(MagicMock())._maybe_provision_bearer_user("a@example.com", "tok", {"sub": "s"}) is False
+            assert AuthMiddleware(MagicMock())._maybe_provision_bearer_user("a@example.com", "tok", {"sub": "s"}) == mw._FAILED
             with pytest.raises(mw._ProvisioningUndecided):
                 AuthMiddleware(MagicMock())._provision_and_bind(provider, {"sub": "s"}, "a@example.com", "tok", True)
 
@@ -1981,3 +1981,167 @@ class TestShutdownNeverWaitsForAHungWorker:
         assert _time.monotonic() - began < 2
         assert mw._AUTH_DB_POOL._executor.submit(lambda: 1).result(5) == 1
         assert auth_module._BEARER_AUTH_EXECUTOR.submit(lambda: 2).result(5) == 2
+
+
+class TestAPolicyDeclineIsRemembered:
+    @pytest.mark.asyncio
+    async def test_twenty_requests_from_a_user_outside_the_authorized_groups_call_the_plugin_and_the_pool_once(self):
+        from types import SimpleNamespace
+
+        provider = SimpleNamespace(
+            id="default",
+            interactive=True,
+            type="oidc",
+            audience="aud",
+            issuer="iss",
+            provisioning="jit",
+            admin_source="groups",
+            group_sync="enforce",
+        )
+        plugin = MagicMock(return_value=[])
+        fake_store = MagicMock()
+        fake_store.has_user.return_value = False
+        provisions = []
+        real_run = mw._PROVISION_POOL.run
+
+        async def spy(fn, *args, **kwargs):
+            provisions.append(fn.__name__)
+            return await real_run(fn, *args, **kwargs)
+
+        async def fake_validate(token, validator=None):
+            return {"email": "outsider@example.com", "sub": "s1"}
+
+        mw._NOT_PROVISIONABLE.clear()
+        middleware = AuthMiddleware(MagicMock())
+        with (
+            patch.object(mw, "validate_token_async", fake_validate),
+            patch.object(AuthMiddleware, "_provider_for", return_value=provider),
+            patch.object(mw.config.AUTH_PROVIDERS, "providers", [provider]),
+            patch.object(mw.config, "OIDC_PROVISION_ON_BEARER_AUTH", True),
+            patch.object(mw.config, "OIDC_GROUP_DETECTION_PLUGIN", "plugin"),
+            patch.object(mw, "store", fake_store),
+            patch.object(mw, "call_group_detection_plugin", plugin),
+            patch("mlflow_oidc_auth.auth.resolve_token_provider", return_value=provider),
+            patch.object(mw._PROVISION_POOL, "run", spy),
+        ):
+            results = [await middleware._authenticate_bearer_token("Bearer tok") for _ in range(20)]
+        assert plugin.call_count == 1, "the plugin was called once"
+        assert provisions == ["_provision_and_bind"], "the provisioning pool was used once"
+        assert len({r[0] for r in results}) == 1 and ("default", "outsider@example.com", "s1") in mw._NOT_PROVISIONABLE
+
+    @pytest.mark.asyncio
+    async def test_a_failed_provisioning_is_not_remembered(self):
+        from types import SimpleNamespace
+
+        provider = SimpleNamespace(id="default", interactive=True, type="oidc", audience="aud", issuer="iss", provisioning="jit", admin_source="groups")
+        plugin = MagicMock(side_effect=RuntimeError("plugin down"))
+        fake_store = MagicMock()
+        fake_store.has_user.return_value = False
+
+        async def fake_validate(token, validator=None):
+            return {"email": "someone@example.com", "sub": "s1"}
+
+        mw._NOT_PROVISIONABLE.clear()
+        middleware = AuthMiddleware(MagicMock())
+        with (
+            patch.object(mw, "validate_token_async", fake_validate),
+            patch.object(AuthMiddleware, "_provider_for", return_value=provider),
+            patch.object(mw.config.AUTH_PROVIDERS, "providers", [provider]),
+            patch.object(mw.config, "OIDC_PROVISION_ON_BEARER_AUTH", True),
+            patch.object(mw.config, "OIDC_GROUP_DETECTION_PLUGIN", "plugin"),
+            patch.object(mw, "store", fake_store),
+            patch.object(mw, "call_group_detection_plugin", plugin),
+            patch("mlflow_oidc_auth.auth.resolve_token_provider", return_value=provider),
+        ):
+            for _ in range(3):
+                await middleware._authenticate_bearer_token("Bearer tok")
+        assert plugin.call_count == 3 and not mw._NOT_PROVISIONABLE
+
+
+class TestAHungPluginStallsNobodyForLong:
+    def test_a_second_task_for_the_same_stripe_gives_up_and_other_users_proceed(self):
+        import time as _time
+
+        hung = threading.Event()
+        started = threading.Event()
+        holder_done = threading.Event()
+
+        def hung_provisioning():
+            with mw._stripe("a@example.com"):
+                started.set()
+                hung.wait(10)
+            holder_done.set()
+
+        holder = threading.Thread(target=hung_provisioning)
+        holder.start()
+        assert started.wait(5)
+        try:
+            with patch.object(mw, "PROVISION_WAIT_SECONDS", 0.3):
+                began = _time.monotonic()
+                with pytest.raises(auth_module.AuthUnavailable):
+                    with mw._stripe("a@example.com"):
+                        pytest.fail("the stripe was not free")
+                assert 0.2 < _time.monotonic() - began < 3
+                other = next(f"user{i}@example.com" for i in range(1000) if hash(f"user{i}@example.com") % 64 != hash("a@example.com") % 64)
+                with mw._stripe(other):  # another stripe is free at once
+                    pass
+        finally:
+            hung.set()
+            holder.join(5)
+
+    @pytest.mark.asyncio
+    async def test_a_queued_task_whose_caller_gave_up_never_runs(self):
+        from mlflow_oidc_auth.bounded_pool import BoundedPool
+
+        pool = BoundedPool(workers=1, name="t")
+        gate = threading.Event()
+        ran = []
+        blocker = asyncio.create_task(pool.run(gate.wait, 10))
+        await asyncio.sleep(0.1)
+        with pytest.raises(auth_module.AuthUnavailable):
+            await pool.run(lambda: ran.append(1), timeout=0.1)
+        gate.set()
+        await blocker
+        await asyncio.sleep(0.1)
+        assert ran == []
+
+    def test_every_lookup_on_the_auth_db_pool_has_a_deadline(self):
+        import inspect
+        import re
+
+        source = inspect.getsource(mw)
+        calls = re.findall(r"_AUTH_DB_POOL\.run\((?:[^()]|\([^()]*\))*\)", source)
+        assert len(calls) >= 5
+        assert all("timeout=PROVISION_WAIT_SECONDS" in c for c in calls), [c for c in calls if "timeout=" not in c]
+
+
+class TestDaemonPoolKeepsNothingWhileIdle:
+    def test_arguments_and_results_are_not_retained_after_the_call(self):
+        import gc
+        import weakref
+
+        from mlflow_oidc_auth.daemon_pool import DaemonThreadPool
+
+        class Secret:
+            pass
+
+        pool = DaemonThreadPool(1, "t")
+        secret = Secret()
+        ref = weakref.ref(secret)
+        result_refs = []
+
+        def work(arg):
+            produced = Secret()
+            result_refs.append(weakref.ref(produced))
+            return produced
+
+        future = pool.submit(work, secret)
+        future.result(5)
+        del secret, future
+        for _ in range(50):
+            gc.collect()
+            if ref() is None and result_refs[0]() is None:
+                break
+            threading.Event().wait(0.02)
+        assert ref() is None and result_refs[0]() is None, "an idle worker frame still holds the call"
+        pool.shutdown()

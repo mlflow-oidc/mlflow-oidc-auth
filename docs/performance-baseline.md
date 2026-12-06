@@ -79,9 +79,10 @@ One rule decides a signature failure: **a token is a 401 only when a key set fet
 request began still rejects it, or when it provably was not signed by a key rotated since the held keys
 were fetched.** Inside the window the refresh is suppressed and the held keys may predate a rotation, so a
 token they reject is answered with the retryable `503 TEMPORARILY_UNAVAILABLE` and `Retry-After`
-(nothing is granted) only if its `kid` is unknown to them, or its `iat` or `nbf` is within 60 seconds
-(clock skew) of the key fetch or later. A token with a known `kid` and an `iat`/`nbf` more than 60
-seconds before the fetch, or with no `iat`/`nbf` at all, is a 401 at once. Once the window allows a refresh, a
+(nothing is granted) only if its `iat` or `nbf` is within 60 seconds (clock skew) of the key fetch or later, or its `kid`
+is unknown to them and it has no readable `iat`/`nbf`. A token whose time claims are all more than 60
+seconds before the fetch (an unknown `kid` is then a retired key), or a known `kid` with no
+`iat`/`nbf` at all, is a 401 at once. Once the window allows a refresh, a
 key set fetched after the request rejecting the token is the verdict, a 401. Fetches stay bounded at
 one per key per window.
 
@@ -109,7 +110,7 @@ All authentication pools run daemon threads and are stopped, without waiting for
 
 The provisioning pool is the only one that takes the per-username stripe lock (one lock family serializes provisioning and
 its identity link, adoption and external-service-account binding for a username), because a group-detection
-plugin can hold it for a long time; a request waits at most 30 seconds for it and then gets the retryable 503. A hung
+plugin can hold it for a long time; a request waits at most 30 seconds for it and then gets the retryable 503, and the worker itself stops waiting for the lock after the same 30 seconds (a queued task whose caller has gone is dropped before it starts). The lookups on `mlflow-oidc-auth-db` have the same 30-second deadline. Policy declining to provision an account is remembered for 30 seconds, like a refusal. A hung
 plugin therefore never parks the lock-free lookup threads. They never write the request's context variables (`_BEARER_IDENTITY`,
 `_WORKLOAD_BEARER`): those are set on the loop from what the lookups return. Overflow of the pool's
 queue is unbounded by default; the opt-in `AUTH_DB_MAX_QUEUED` makes its overflow the same retryable 503. First-use provisioning, adoption and external binding run on a separate 2-thread pool, with an unbounded queue by default (opt-in bound `AUTH_PROVISION_MAX_QUEUED`). An account that policy refused, or that another identity owns, is remembered for 30 seconds; a provisioning that did not finish (a plugin raised, a write failed) is refused for that request only and remembered by nothing. These lookups add no statement to the budget above.

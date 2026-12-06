@@ -67,13 +67,18 @@ class DaemonThreadPool:
                 return
             future, fn, args = item
             if not future.set_running_or_notify_cancel():
+                del item, future, fn, args
                 continue
             try:
                 result = fn(*args)
             except BaseException as e:  # the caller of the future decides what a failure means
                 future.set_exception(e)
+                del e
             else:
                 future.set_result(result)
+                del result
+            # Nothing from this call stays referenced while the worker idles (arguments can carry credentials).
+            del item, future, fn, args
 
     def shutdown(self, wait: bool = False, cancel_futures: bool = True) -> None:
         """Stop taking work; optionally cancel what has not started and wait for the workers.

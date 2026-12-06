@@ -1250,13 +1250,14 @@ _UNKNOWN_KID_LOG_WINDOW_SECONDS = 60.0
 def _may_predate_rotation(token: str, error: BaseException, fetched_wall: Optional[float]) -> bool:
     """Whether a token the held keys reject might be valid against keys rotated since they were fetched.
 
-    Only consulted when the refresh window refused a fetch. 503 (not judged) when the token's ``kid``
-    is unknown to the held keys, or its ``iat`` / ``nbf`` is within ``_ROTATION_CLOCK_SKEW_SECONDS`` of
-    or later than when they were fetched (so a just-rotated key of the same ``kid`` could have signed
-    it), or the fetch time is unknown. A known ``kid`` with a time claim from before the fetch, or with
-    no ``iat`` / ``nbf`` at all, was signed, if at all, by a key the held set already has: the signature
-    is wrong, a 401. The claims are read unverified, only to choose
-    between two refusals, so a forged value can at worst turn a 401 into a retryable 503.
+    Only consulted when the refresh window refused a fetch. 503 (not judged) when the fetch time is
+    unknown, or when the token's ``iat`` / ``nbf`` is within ``_ROTATION_CLOCK_SKEW_SECONDS`` of or later
+    than when the held keys were fetched (a just-rotated key could have signed it), or when it names an
+    unknown ``kid`` and carries no readable time claim to tell. A token whose time claims are all from
+    before the fetch (less the skew) was signed, if at all, before the held keys were fetched: with a
+    known ``kid`` the signature is wrong, with an unknown one the key is retired. Either is a 401, as is a
+    known ``kid`` with no ``iat`` / ``nbf`` at all. The claims are read unverified, only to choose between
+    two refusals, so a forged value can at worst turn a 401 into a retryable 503.
 
     Parameters:
         token: The compact JWT.
@@ -1266,16 +1267,17 @@ def _may_predate_rotation(token: str, error: BaseException, fetched_wall: Option
     Returns:
         True to answer 503; False to answer 401.
     """
-    if isinstance(error, UnknownKeyId) or fetched_wall is None:
+    unknown_kid = isinstance(error, UnknownKeyId)
+    if fetched_wall is None:
         return True
     try:
         segment = token.split(".")[1]
         claims = json.loads(base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4)))
         times = [claims[name] for name in ("iat", "nbf") if isinstance(claims.get(name), (int, float)) and not isinstance(claims.get(name), bool)]
     except Exception:
-        return False
+        return unknown_kid
     if not times:
-        return False
+        return unknown_kid
     return max(times) >= fetched_wall - _ROTATION_CLOCK_SKEW_SECONDS
 
 
