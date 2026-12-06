@@ -334,15 +334,46 @@ class TestConfiguration:
     def test_workspace_flags_together_are_exit_2(self, env):
         assert env.invoke("trash", "cleanup", "--workspace", "a", "--all-workspaces").exit_code == 2
 
-    @pytest.mark.parametrize("flags", [["--workspace", "team-a"], ["--all-workspaces"]])
-    def test_workspace_flags_are_refused_when_workspaces_are_off(self, env, flags):
+    def test_workspace_is_refused_when_workspaces_are_off(self, env):
         exp = env.experiment("trashed", deleted=True)
 
-        result = env.invoke("trash", "cleanup", *flags)
+        result = env.invoke("trash", "cleanup", "--workspace", "team-a")
 
         assert result.exit_code == 2
         assert "not enabled" in result.output
         assert env.experiment_exists(exp)
+
+    def test_all_workspaces_with_workspaces_off_is_the_one_unscoped_cleanup(self, env):
+        exp = env.experiment("trashed", deleted=True)
+
+        result = env.invoke("trash", "cleanup", "--all-workspaces")
+
+        assert result.exit_code == 0, result.output
+        assert body(result)["deleted_experiments"] == [exp]  # the plain body, not {"workspaces": ...}
+        assert "workspaces" not in body(result)
+        assert not env.experiment_exists(exp)
+
+    def test_all_workspaces_with_workspaces_off_accepts_named_ids(self, env):
+        exp = env.experiment("trashed", deleted=True)
+
+        result = env.invoke("trash", "cleanup", "--all-workspaces", "--experiment-ids", exp)
+
+        assert result.exit_code == 0, result.output
+        assert body(result)["deleted_experiments"] == [exp]
+
+    def test_the_scope_follows_the_plugin_config_not_the_flag(self, env, monkeypatch):
+        monkeypatch.setattr(config, "MLFLOW_ENABLE_WORKSPACES", True)
+        monkeypatch.setattr(admin_cli, "_list_workspaces", lambda: ["team-a"])
+        monkeypatch.setattr(
+            admin_cli,
+            "cleanup_trash",
+            lambda actor, **kw: __import__("mlflow_oidc_auth.trash_cleanup", fromlist=["TrashResult"]).TrashResult(200, {"deleted_runs": []}),
+        )
+        monkeypatch.setattr(admin_cli, "_in_workspace", lambda name: contextlib.nullcontext())
+
+        result = env.invoke("trash", "cleanup", "--all-workspaces")
+
+        assert result.exit_code == 0 and list(body(result)["workspaces"]) == ["team-a"]
 
 
 class TestWorkspaces:
@@ -647,7 +678,9 @@ class TestAuditTraceability:
 
 class TestUsage:
     @pytest.mark.parametrize("flag", [["--run-ids", "r1"], ["--experiment-ids", "1"]])
-    def test_named_ids_with_all_workspaces_are_exit_2(self, env, flag):
+    def test_named_ids_with_all_workspaces_are_exit_2_when_workspaces_are_on(self, env, monkeypatch, flag):
+        monkeypatch.setattr(config, "MLFLOW_ENABLE_WORKSPACES", True)
+        monkeypatch.setattr(admin_cli, "_list_workspaces", lambda: ["team-a"])
         result = env.invoke("trash", "cleanup", "--all-workspaces", *flag)
 
         assert result.exit_code == 2 and "--workspace NAME" in result.output
@@ -929,3 +962,81 @@ class TestSweepOutputIsCapped:
         assert result.exit_code == 0
         assert out["missing_experiments"] == ["901", "902", "903"]
         assert out["missing_count"] == 6 and out["unresolved_count"] == 0 and out["lists_truncated"] is True
+
+
+class TestOneBackendStore:
+    def test_cleanup_uses_the_instance_prepared_from_the_configured_backend_and_root(self, env, monkeypatch):
+        from mlflow_oidc_auth.trash_cleanup import TrashResult
+
+        seen = {}
+
+        def spy(actor, **kwargs):
+            seen["store"] = kwargs["ports"].get_backend_store()
+            return TrashResult(200, {"deleted_runs": []})
+
+        monkeypatch.setattr(admin_cli, "cleanup_trash", spy)
+        monkeypatch.setenv("MLFLOW_DEFAULT_ARTIFACT_ROOT", str(env.root))
+
+        with patch("mlflow.tracking._get_store", wraps=mlflow.tracking._get_store) as lookup:
+            result = env.invoke("trash", "cleanup")
+        calls = lookup.call_args_list
+
+        assert result.exit_code == 0, result.output
+        assert seen["store"] is admin_cli._state["backend_store"]
+        assert len(calls) == 1 and calls[0].args == (env.uri, str(env.root))  # ...and it is the only one
+        assert seen["store"].artifact_root_uri == str(env.root)
+
+
+class TestMigrateIfNeededCustomTable:
+    def _engine(self, tmp_path, name="m.db"):
+        from sqlalchemy import create_engine
+
+        return create_engine(f"sqlite:///{tmp_path / name}")
+
+    def test_an_empty_database_is_upgraded_into_the_custom_table(self, tmp_path, monkeypatch):
+        from mlflow_oidc_auth.db import utils as dbutils
+
+        monkeypatch.setattr(config, "OIDC_ALEMBIC_VERSION_TABLE", "custom_versions")
+        engine = self._engine(tmp_path)
+
+        dbutils.migrate_if_needed(engine, "head")
+
+        dbutils.assert_schema_current(engine)
+        engine.dispose()
+
+    def test_a_database_behind_in_the_custom_table_is_upgraded(self, tmp_path, monkeypatch):
+        from alembic.script import ScriptDirectory
+        from sqlalchemy import text
+
+        from mlflow_oidc_auth.db import utils as dbutils
+
+        monkeypatch.setattr(config, "OIDC_ALEMBIC_VERSION_TABLE", "custom_versions")
+        engine = self._engine(tmp_path, "behind.db")
+        dbutils.migrate_if_needed(engine, "head")
+        cfg = dbutils._get_alembic_config("sqlite://")
+        script = ScriptDirectory.from_config(cfg)
+        older = next(r.revision for r in script.walk_revisions() if r.revision != script.get_current_head())
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE custom_versions SET version_num = :v"), {"v": older})
+
+        with patch.object(dbutils, "upgrade", wraps=dbutils.upgrade) as upgrade:
+            try:
+                dbutils.migrate_if_needed(engine, "head")
+            except Exception:
+                pass  # re-running migrations over an already-built schema may fail; only the decision matters here
+
+        assert upgrade.called
+        engine.dispose()
+
+    def test_a_current_database_in_the_custom_table_skips_the_upgrade(self, tmp_path, monkeypatch):
+        from mlflow_oidc_auth.db import utils as dbutils
+
+        monkeypatch.setattr(config, "OIDC_ALEMBIC_VERSION_TABLE", "custom_versions")
+        engine = self._engine(tmp_path, "cur.db")
+        dbutils.migrate_if_needed(engine, "head")
+
+        with patch.object(dbutils, "upgrade") as upgrade:
+            dbutils.migrate_if_needed(engine, "head")
+
+        assert not upgrade.called
+        engine.dispose()

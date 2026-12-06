@@ -14,6 +14,7 @@ from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.models.trash import (
     PermissionSweepResponse,
     TRASH_CLEANUP_ERROR_RESPONSES,
+    TRASH_SWEEP_ERROR_RESPONSES,
     TRASH_ERROR_RESPONSES,
     DeletedExperimentListResponse,
     DeletedRunListResponse,
@@ -288,7 +289,7 @@ async def permanently_delete_all_trashed_entities(
 @trash_router.post(
     PERMISSIONS_SWEEP,
     response_model=PermissionSweepResponse,
-    responses=TRASH_CLEANUP_ERROR_RESPONSES,
+    responses=TRASH_SWEEP_ERROR_RESPONSES,
     summary="Remove permission rows of experiments that no longer exist",
     description=(
         "Finds experiment and scorer grant rows whose experiment id is not in the tracking store (for example after "

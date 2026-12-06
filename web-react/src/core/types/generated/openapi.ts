@@ -18853,15 +18853,6 @@ export interface operations {
                     "application/json": components["schemas"]["PermissionSweepResponse"];
                 };
             };
-            /** @description Invalid request: an empty or malformed `older_than` (`Invalid time format`), or a named experiment that is not trashed. A zero duration (`0d`) is accepted. */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TrashErrorResponse"];
-                };
-            };
             /** @description Forbidden - Insufficient permissions */
             403: {
                 headers: {
@@ -18874,9 +18865,7 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["TrashErrorResponse"];
-                };
+                content?: never;
             };
             /** @description A deleting permission sweep was refused: the tracking store reads from a replica, or the workspace store is not MLflow's built-in one */
             409: {
@@ -18896,7 +18885,7 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description Cleanup failed; after a failed lookup of candidates nothing was deleted */
+            /** @description The grant rows could not be listed or deleted */
             500: {
                 headers: {
                     [name: string]: unknown;

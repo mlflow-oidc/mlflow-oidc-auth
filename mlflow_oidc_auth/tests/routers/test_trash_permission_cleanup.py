@@ -642,6 +642,11 @@ class TestArtifactUriRoot:
     @pytest.mark.parametrize(
         "uri",
         [
+            "mlflow-artifacts:/../1/r1/artifacts",
+            "mlflow-artifacts:/a/../../1/r1/artifacts",
+            "s3://bucket/../../1/r1/artifacts",
+            "file:///../etc/1/r1/artifacts",
+            "mlflow-artifacts:/%2e%2e/1/r1/artifacts",
             "file:///data/mlruns/1/r1/artifacts/../../r2/artifacts",
             "file:///data/mlruns/1/r1/artifacts/..",
             "file:///data/mlruns/1/r1/artifacts/../../../../etc",
@@ -701,3 +706,29 @@ class TestRouteKeepsItsRefusalWording:
         assert json.loads(result.body)["error"].startswith(
             "the tracking store reads from a replica, which cannot prove an experiment is gone; run with dry_run=true"
         )
+
+
+class TestResolverDefence:
+    def test_a_leading_dot_dot_never_reaches_the_repository(self, monkeypatch):
+        from mlflow.server import ARTIFACTS_DESTINATION_ENV_VAR
+
+        from mlflow_oidc_auth.trash_cleanup import ArtifactLocationRefused, resolve_run_artifact_repository
+
+        monkeypatch.setenv(ARTIFACTS_DESTINATION_ENV_VAR, "s3://bucket/dest")
+        opened = []
+        for uri in ("mlflow-artifacts:/../1/r1/artifacts", "mlflow-artifacts:/a/../../x", "s3://bucket/../../1/r1/artifacts"):
+            with pytest.raises(ArtifactLocationRefused):
+                resolve_run_artifact_repository(uri, opened.append)
+        assert opened == []
+
+    def test_a_dot_dot_that_stays_inside_is_resolved_before_joining(self, monkeypatch):
+        from mlflow.server import ARTIFACTS_DESTINATION_ENV_VAR
+
+        from mlflow_oidc_auth.trash_cleanup import resolve_run_artifact_repository
+
+        monkeypatch.setenv(ARTIFACTS_DESTINATION_ENV_VAR, "s3://bucket/dest")
+        opened = []
+
+        resolve_run_artifact_repository("mlflow-artifacts:/a/../1/r1/artifacts", opened.append)
+
+        assert opened == ["s3://bucket/dest/1/r1/artifacts"]

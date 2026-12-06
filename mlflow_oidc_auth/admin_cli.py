@@ -111,6 +111,7 @@ def _prepare_environment(backend_store_uri: Optional[str], artifacts_destination
 
         set_tracking_uri(backend)
         backend_store = _get_store(backend, artifact_root)
+        _state["backend_store"] = backend_store
         _get_tracking_store(backend, artifact_root)
     except Exception as e:
         raise ConfigurationError(f"The backend store could not be opened: {redact_uri_passwords(str(e))}")
@@ -192,9 +193,11 @@ def _warn_if_cache_not_shared(removed_rows: int) -> None:
     )
 
 
-def _ports(workspace: Optional[str] = None) -> TrashPorts:
-    from mlflow.tracking import _get_store
+#: The tracking store ``_prepare_environment`` built; every operation uses this instance, not a second lookup.
+_state: Dict[str, Any] = {}
 
+
+def _ports(workspace: Optional[str] = None) -> TrashPorts:
     def emit(event: str, actor: str, **kwargs: Any) -> None:
         detail = dict(kwargs.pop("detail", None) or {})
         detail["source"] = "cli"
@@ -206,7 +209,7 @@ def _ports(workspace: Optional[str] = None) -> TrashPorts:
         emit_audit_event(event, actor, detail=detail, **kwargs)
 
     return TrashPorts(
-        get_backend_store=_get_store,
+        get_backend_store=lambda: _state["backend_store"],
         auth_store=store,
         resolve_artifact_repository=resolve_run_artifact_repository,
         search_deleted_run_ids=lambda backend_store, experiment_ids: search_deleted_run_ids(backend_store, experiment_ids, fetch_all_experiments),
@@ -258,7 +261,9 @@ def trash() -> None:
 @click.option("--run-ids", default=None, help="Comma-separated run ids to delete permanently (they must be in the trash).")
 @click.option("--experiment-ids", default=None, help="Comma-separated experiment ids to delete permanently with their runs.")
 @click.option("--workspace", default=None, help="The workspace to clean (workspaces enabled only).")
-@click.option("--all-workspaces", is_flag=True, default=False, help="Clean every workspace (workspaces enabled only).")
+@click.option(
+    "--all-workspaces", is_flag=True, default=False, help="Clean every workspace. With workspaces disabled it is accepted and means the one unscoped cleanup."
+)
 @_with_backend_options
 def cleanup(
     older_than: Optional[str],
@@ -272,10 +277,6 @@ def cleanup(
     """Permanently delete trashed runs and experiments, then their permission rows (POST /oidc/trash/cleanup)."""
     if workspace and all_workspaces:
         raise click.UsageError("Cannot use --workspace and --all-workspaces together.")
-    if all_workspaces and (run_ids or experiment_ids):
-        raise click.UsageError(
-            "--run-ids and --experiment-ids name entities of one workspace: use --workspace NAME (or no workspace flag when workspaces are off), not --all-workspaces."
-        )
     if older_than is not None:
         try:
             delta = parse_time_delta(older_than)
@@ -287,8 +288,10 @@ def cleanup(
                 f"--older-than '{older_than}' is empty or zero, which would delete the whole trash; give a duration such as 30d, or omit the option."
             )
     workspaces_enabled = _prepare_environment(backend_store_uri, artifacts_destination)
-    if (workspace or all_workspaces) and not workspaces_enabled:
-        raise ConfigurationError("--workspace and --all-workspaces need MLFLOW_ENABLE_WORKSPACES; workspaces are not enabled.")
+    if workspace and not workspaces_enabled:
+        raise ConfigurationError("--workspace needs MLFLOW_ENABLE_WORKSPACES; workspaces are not enabled. (--all-workspaces is accepted either way.)")
+    if all_workspaces and workspaces_enabled and (run_ids or experiment_ids):
+        raise click.UsageError("--run-ids and --experiment-ids name entities of one workspace: use --workspace NAME, not --all-workspaces.")
     if workspaces_enabled and not (workspace or all_workspaces):
         raise ConfigurationError("Workspaces are enabled: pass --workspace NAME or --all-workspaces.")
 

@@ -170,3 +170,9 @@ TRASH_CLEANUP_ERROR_RESPONSES = {
     },
     500: {"model": TrashErrorResponse, "description": "Cleanup failed; after a failed lookup of candidates nothing was deleted"},
 }
+
+# The permission sweep has no ``older_than`` and names no experiment, so it never answers 400 or 404.
+TRASH_SWEEP_ERROR_RESPONSES = {
+    409: TRASH_CLEANUP_ERROR_RESPONSES[409],
+    500: {"model": TrashErrorResponse, "description": "The grant rows could not be listed or deleted"},
+}

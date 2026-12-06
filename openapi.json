@@ -20804,27 +20804,10 @@
             },
             "description": "Successful Response"
           },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TrashErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid request: an empty or malformed `older_than` (`Invalid time format`), or a named experiment that is not trashed. A zero duration (`0d`) is accepted."
-          },
           "403": {
             "description": "Forbidden - Insufficient permissions"
           },
           "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TrashErrorResponse"
-                }
-              }
-            },
             "description": "Resource not found"
           },
           "409": {
@@ -20855,7 +20838,7 @@
                 }
               }
             },
-            "description": "Cleanup failed; after a failed lookup of candidates nothing was deleted"
+            "description": "The grant rows could not be listed or deleted"
           }
         },
         "summary": "Remove permission rows of experiments that no longer exist",

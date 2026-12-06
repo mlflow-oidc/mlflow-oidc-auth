@@ -17,7 +17,7 @@ import urllib.parse
 import warnings
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from mlflow.entities import ViewType
 from mlflow.entities.lifecycle_stage import LifecycleStage
@@ -621,15 +621,56 @@ class ArtifactLocationRefused(MlflowException):
         self.reason = reason
 
 
+def _decoded_path(path: str) -> str:
+    """``path`` percent-decoded until stable (at most three rounds, so ``%252e%252e`` is seen), with ``\\`` as ``/``."""
+    for _ in range(3):
+        decoded = urllib.parse.unquote(path)
+        if decoded == path:
+            break
+        path = decoded
+    return path.replace("\\", "/")
+
+
+def _walk_segments(path: str) -> Tuple[List[str], List[str]]:
+    """Resolve ``.`` and ``..`` in a path by walking its segments.
+
+    Unlike ``posixpath.normpath`` this never clamps a ``..`` at the root: one that would pop past the start of the
+    path is an escape, because a path that is later joined onto a destination root would leave it.
+
+    Parameters:
+        path: The path, percent-decoded already.
+
+    Returns:
+        ``(raw, resolved)``: the non-empty segments as written (doubled and trailing slashes drop out) and the
+        segments after ``.`` and ``..`` are resolved.
+
+    Raises:
+        ArtifactLocationRefused: A ``..`` pops past the start of the path.
+    """
+    raw = [segment for segment in path.split("/") if segment]
+    resolved: List[str] = []
+    for segment in raw:
+        if segment == ".":
+            continue
+        if segment == "..":
+            if not resolved:
+                raise ArtifactLocationRefused("Refusing to delete artifacts: the artifact URI climbs above its own root.", REFUSED_ARTIFACT_LOCATION)
+            resolved.pop()
+            continue
+        resolved.append(segment)
+    return raw, resolved
+
+
 def check_artifact_uri(artifact_uri: str, run_id: str) -> None:
     """Refuse an artifact URI that does not stay inside the run's own artifact root.
 
-    Judged by the normalised location only. A URI without ``..`` segments (after percent-decoding, repeatedly, and
-    ignoring trailing and doubled slashes) is as MLflow wrote it and is accepted. One with ``..`` is accepted unless
-    normalising it removes or changes its ``<experiment>/<run_id>/artifacts`` tail, so
-    ``s3://bucket/a/../b/<exp>/<run>/artifacts`` and ``file:///data/mlruns/../mlruns/1/<run>/artifacts`` are the run's own
-    root, while anything that climbs out of it, or into another run's, is refused. A ``file:`` URI naming a host other
-    than ``localhost`` is refused.
+    The path is percent-decoded (repeatedly, ``\\`` counting as ``/``) and walked segment by segment. A URI without
+    ``..`` segments is as MLflow wrote it and is accepted (trailing and doubled slashes are ignored). One with ``..`` is
+    refused when a ``..`` would pop past the start of the path, or when, once ``.`` and ``..`` are resolved, the path no
+    longer ends with the same ``<experiment>/<run_id>/artifacts`` it names. So ``s3://bucket/a/../b/<exp>/<run>/artifacts``
+    and ``file:///data/mlruns/../mlruns/1/<run>/artifacts`` are the run's own root; ``mlflow-artifacts:/../1/<run>/artifacts``,
+    anything that climbs out of the root and anything that lands in another run's are refused. A ``file:`` URI naming a
+    host other than ``localhost`` is refused.
 
     Parameters:
         artifact_uri: The run's artifact URI, as the backend store returned it.
@@ -641,19 +682,10 @@ def check_artifact_uri(artifact_uri: str, run_id: str) -> None:
     parsed = urllib.parse.urlparse(artifact_uri)
     if parsed.scheme == "file" and parsed.netloc not in ("", "localhost"):
         raise ArtifactLocationRefused("Refusing to delete artifacts: the artifact URI names a remote file host.", REFUSED_ARTIFACT_HOST)
-    path = parsed.path
-    for _ in range(3):  # a doubly encoded ``%252e%252e`` must not slip through
-        decoded = urllib.parse.unquote(path)
-        if decoded == path:
-            break
-        path = decoded
-    # A trailing or doubled slash names the same place: compare the paths without them.
-    path = re.sub(r"/+", "/", path.replace("\\", "/")).rstrip("/")
-    if ".." not in path.split("/"):
+    raw, resolved = _walk_segments(_decoded_path(parsed.path))
+    if ".." not in raw:
         return
-    normalised = posixpath.normpath(path)
-    raw_tail, tail = path.split("/")[-3:], normalised.split("/")[-3:]
-    if tail != raw_tail or tail[-2:] != [run_id, "artifacts"] or ".." in normalised.split("/"):
+    if resolved[-3:] != raw[-3:] or resolved[-2:] != [run_id, "artifacts"]:
         raise ArtifactLocationRefused("Refusing to delete artifacts: the artifact URI leaves the run's own artifact root.", REFUSED_ARTIFACT_LOCATION)
 
 
@@ -679,6 +711,8 @@ def resolve_run_artifact_repository(artifact_uri: str, get_repository: Optional[
     """
     get_repository = get_repository or get_artifact_repository
     if urllib.parse.urlparse(artifact_uri).scheme != "mlflow-artifacts":
+        # Defence in depth: whatever is deleted must not climb above its own root, whoever called this.
+        _walk_segments(_decoded_path(urllib.parse.urlparse(artifact_uri).path))
         return get_repository(artifact_uri)
 
     from mlflow.server import ARTIFACTS_DESTINATION_ENV_VAR
@@ -706,5 +740,13 @@ def resolve_run_artifact_repository(artifact_uri: str, get_repository: Optional[
             error_code=INVALID_PARAMETER_VALUE,
         )
 
-    resolved_uri = posixpath.join(destination_root, relative_path)
+    # Joining a relative path that starts with ``..`` would leave the destination root: resolve it first, refusing a
+    # path that climbs above its start.
+    raw_segments, resolved_segments = _walk_segments(_decoded_path(relative_path))
+    if not resolved_segments:
+        raise ArtifactLocationRefused("Refusing to delete artifacts: the artifact URI resolves to the destination root.", REFUSED_ARTIFACT_LOCATION)
+    if ".." in raw_segments or "." in raw_segments:
+        resolved_uri = posixpath.join(destination_root, *resolved_segments)
+    else:
+        resolved_uri = posixpath.join(destination_root, relative_path)
     return get_repository(resolved_uri)
