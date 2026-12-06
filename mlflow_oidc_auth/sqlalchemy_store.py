@@ -151,6 +151,9 @@ class SqlAlchemyStore:
         self.workspace_group_regex_permission_repo = WorkspaceGroupRegexPermissionRepository(self.ManagedSessionMaker)
         self.workspace_group_rule_repo = WorkspaceGroupRuleRepository(self.ManagedSessionMaker)
 
+        # Outside any request: the failed-credential path then finds the answer already cached.
+        self.user_token_repo.warm_legacy_flag()
+
     @staticmethod
     def _create_engine(db_uri):
         """Create a SQLAlchemy engine with connection pool configuration.

@@ -129,9 +129,7 @@ class TestAuthenticate:
             assert store.authenticate_user(ALICE, "not-any-token") is False
             assert store.authenticate_user(ALICE, LEGACY_SECRET) is True
 
-        # 1 per success; 2 per failure (the real verification plus the dummy that equalises the cost
-        # class). Neither depends on how many tokens the user holds.
-        assert spy.call_count == 1 + 2 + 2 + 1
+        assert spy.call_count == 4  # one per attempt, however many tokens the user holds
 
     def test_a_carried_over_secret_authenticates(self, store):
         set_known_token(store, ALICE, LEGACY_SECRET)
@@ -415,6 +413,34 @@ class TestCheckReasons:
         assert repo.authenticate(ALICE, wrong) is False
 
 
+def _write_scrypt_secret(store, username: str, secret: str, reset_flag: bool = True) -> None:
+    """A carried-over pre-#189 secret as it really is: prefix-less, hashed with werkzeug's default (scrypt)."""
+    from datetime import datetime, timedelta, timezone
+
+    from werkzeug.security import generate_password_hash
+
+    from mlflow_oidc_auth.db.models import SqlUser, SqlUserToken
+    from mlflow_oidc_auth.repository import user_token
+
+    # The row is there before the server starts, as in a deployment that still holds one: the
+    # start-up answer is "yes". (Inserted after init_db here, so say so.)
+    if reset_flag:
+        user_token._legacy_state.update(exists=None, checked=0.0)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    with store.engine.begin() as conn:
+        user_id = conn.execute(SqlUser.__table__.select().where(SqlUser.__table__.c.username == username)).fetchone().id
+        conn.execute(
+            SqlUserToken.__table__.insert().values(
+                user_id=user_id,
+                name="default",
+                token_prefix=None,
+                token_hash=generate_password_hash(secret),
+                created_at=now,
+                expires_at=now + timedelta(days=30),
+            )
+        )
+
+
 class TestEveryFailurePathCostsTheSame:
     """An unknown account, an unknown prefix and a wrong secret must not differ measurably, on either hash scheme."""
 
@@ -426,7 +452,7 @@ class TestEveryFailurePathCostsTheSame:
         _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
         record, expired = store.create_user_token(ALICE, "old", _in(30), created_by=ALICE)
         _expire(store, record.id)
-        set_known_token(store, BOB, LEGACY_SECRET)  # a carried-over secret, hashed with the legacy default
+        _write_scrypt_secret(store, BOB, LEGACY_SECRET)
         wrong = good[:-1] + ("a" if good[-1] != "a" else "b")
         failures = {
             "mismatch_cheap": (ALICE, wrong),
@@ -456,3 +482,102 @@ class TestEveryFailurePathCostsTheSame:
         assert user_token._DUMMY_LEGACY_HASH.split("$")[0] == default_method
         assert user_token._DUMMY_CHEAP_HASH.startswith("pbkdf2:sha256:1000$")
         assert user_token._hash_kind(user_token._DUMMY_LEGACY_HASH) == "legacy"
+
+
+class TestLegacyDummyOnlyWhileLegacySecretsExist:
+    def _scrypt_calls(self, user_token, verify):
+        return [c for c in verify.call_args_list if user_token._hash_kind(c.args[0]) == "legacy"]
+
+    def test_without_legacy_secrets_no_scrypt_dummy_runs(self, store):
+        from unittest.mock import patch
+
+        from mlflow_oidc_auth.repository import user_token
+
+        _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
+        real = user_token.check_password_hash
+        for user, secret in (
+            (ALICE, good[:-1] + "A" if good[-1] != "A" else good[:-1] + "B"),
+            ("nobody@example.com", good),
+            (ALICE, ""),
+            (ALICE, "mlf_00000000_" + "x" * 43),
+        ):
+            with patch.object(user_token, "check_password_hash", side_effect=real) as verify:
+                assert not store.user_token_repo.check(user, secret)
+            assert self._scrypt_calls(user_token, verify) == [], (user, secret)
+            assert len(verify.call_args_list) >= 1  # the cheap verification still runs
+        assert user_token._legacy_state["exists"] is False
+
+    def test_with_legacy_secrets_each_failure_branch_runs_the_dummy(self, store):
+        from unittest.mock import patch
+
+        from mlflow_oidc_auth.repository import user_token
+
+        _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
+        _write_scrypt_secret(store, BOB, LEGACY_SECRET)
+        real = user_token.check_password_hash
+        for user, secret in (
+            (ALICE, good[:-1] + ("A" if good[-1] != "A" else "B")),
+            ("nobody@example.com", good),
+            (ALICE, ""),
+            (ALICE, "mlf_00000000_" + "x" * 43),
+        ):
+            with patch.object(user_token, "check_password_hash", side_effect=real) as verify:
+                assert not store.user_token_repo.check(user, secret)
+            assert len(self._scrypt_calls(user_token, verify)) == 1, (user, secret)
+        assert user_token._legacy_state["exists"] is True
+
+    def test_the_flag_never_flips_back_to_true(self, store):
+        from mlflow_oidc_auth.repository import user_token
+
+        _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
+        assert not store.user_token_repo.check("nobody@example.com", good)
+        assert user_token._legacy_state["exists"] is False
+        _write_scrypt_secret(store, BOB, LEGACY_SECRET, reset_flag=False)  # cannot happen in production; the flag must not care
+        user_token._legacy_state["checked"] = 0.0
+        assert not store.user_token_repo.check("nobody@example.com", good)
+        assert user_token._legacy_state["exists"] is False
+
+    def test_the_lookup_is_cached_between_failures(self, store):
+        _write_scrypt_secret(store, BOB, LEGACY_SECRET)
+        statements = []
+        from sqlalchemy import event
+
+        event.listen(store.engine, "before_cursor_execute", lambda *a: statements.append(a[2]))
+        store.user_token_repo.check("nobody@example.com", "x")
+        first = len(statements)
+        store.user_token_repo.check("nobody@example.com", "x")
+        assert len(statements) - first == first - 1, "the second failure repeats the lookup but not the flag query"
+
+    def test_beyond_the_cap_the_dummy_is_skipped_and_the_answer_is_the_same(self, store):
+        from unittest.mock import patch
+
+        from mlflow_oidc_auth.repository import user_token
+
+        _write_scrypt_secret(store, BOB, LEGACY_SECRET)
+        held = [user_token._SCRYPT_DUMMY_SLOTS.acquire(blocking=False) for _ in range(2)]
+        assert all(held)
+        try:
+            real = user_token.check_password_hash
+            with patch.object(user_token, "check_password_hash", side_effect=real) as verify:
+                outcome = store.user_token_repo.check("nobody@example.com", "x")
+            assert outcome is user_token.TokenCheck.UNKNOWN_USER
+            assert self._scrypt_calls(user_token, verify) == []
+        finally:
+            for _ in held:
+                user_token._SCRYPT_DUMMY_SLOTS.release()
+
+
+def test_the_flag_is_warmed_at_start_up_so_a_failed_credential_adds_no_statement(tmp_path):
+    from sqlalchemy import event
+
+    from mlflow_oidc_auth.repository import user_token
+    from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
+
+    fresh = SqlAlchemyStore()
+    fresh.init_db(f"sqlite:///{tmp_path / 'warm.db'}")
+    assert user_token._legacy_state["exists"] is False  # decided during init_db
+    statements = []
+    event.listen(fresh.engine, "before_cursor_execute", lambda *a: statements.append(a[2]))
+    assert not fresh.user_token_repo.check("nobody@example.com", "mlf_00000000_" + "x" * 43)
+    selects = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
+    assert len(selects) == 1, selects  # just the one account lookup; the flag was answered at start-up

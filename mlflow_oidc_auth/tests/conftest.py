@@ -149,3 +149,13 @@ def _reset_jwks_fetch_state():
     yield
     _auth._jwks_flights.clear()
     _auth._jwks_history.clear()
+
+
+@pytest.fixture(autouse=True)
+def _reset_legacy_secret_flag():
+    """The "legacy secrets exist" flag is process-wide and, once False, permanent; each test gets its own database."""
+    from mlflow_oidc_auth.repository import user_token as _user_token
+
+    _user_token._legacy_state.update(exists=None, checked=0.0)
+    yield
+    _user_token._legacy_state.update(exists=None, checked=0.0)

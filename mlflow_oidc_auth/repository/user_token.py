@@ -18,6 +18,8 @@ The plaintext is returned exactly once, from :meth:`create` and :meth:`replace`,
 """
 
 import secrets
+import threading
+import time
 from enum import Enum
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -118,18 +120,29 @@ def parse_prefix(plaintext: str) -> Optional[str]:
 
 
 # Hashes to verify against when a failure has not already paid for them, so that every failed
-# credential costs the same whichever branch it took. Two schemes are in use: the cheap pbkdf2 that
-# new tokens use, and werkzeug's default (scrypt) that carried-over legacy secrets keep, which is
-# orders of magnitude slower. A failure therefore always costs one of each: a real row of one kind
-# is verified for real and the other kind is spent on a dummy; no row at all spends both. Without
-# this an unknown account returned measurably sooner than a wrong secret, and a wrong secret on a
-# cheap row sooner than on a legacy one, which tells a caller which of those it guessed.
+# credential costs the same whichever branch it took. Two schemes can be in the table: the cheap
+# pbkdf2 that new tokens use, and werkzeug's default (scrypt) that carried-over legacy secrets keep,
+# which is orders of magnitude slower. While any legacy secret remains, a failure costs one of each:
+# a real row of one kind is verified for real and the other kind is spent on a dummy; no row at all
+# spends both. Without this an unknown account returned measurably sooner than a wrong secret, and a
+# wrong secret on a cheap row sooner than on a legacy one, which tells a caller which it guessed.
 #
-# Remaining limit: rows hashed with other parameters than these two (an operator-supplied method
-# at the time, or a different scrypt cost) still cost what they cost.
+# The scrypt dummy is expensive, so it runs only while the oracle exists, and under a cap:
+#  * ``_legacy_secrets_exist``: no legacy row is ever created any more, so once none is found the
+#    answer is False for the life of the process and the dummy never runs again. Run the token
+#    migration (re-issue or delete the carried-over secrets) to get there.
+#  * ``_SCRYPT_DUMMY_SLOTS``: at most this many dummies at once. Beyond it the dummy is skipped and
+#    the failure is answered immediately — the response is identical, so a flood of bad credentials
+#    cannot pin every worker, and it costs the flooder its own timing channel, not a caller anything.
+#
+# Remaining limit: rows hashed with other parameters than these two still cost what they cost.
 _DUMMY_CHEAP_HASH = generate_password_hash("not-a-token", method=TOKEN_HASH_METHOD)
 _DUMMY_LEGACY_HASH = generate_password_hash("not-a-token")  # werkzeug's default, as legacy rows were written
 _CHEAP, _LEGACY = "cheap", "legacy"
+_SCRYPT_DUMMY_SLOTS = threading.BoundedSemaphore(2)
+LEGACY_FLAG_TTL_SECONDS = 300.0
+_legacy_state: dict = {"exists": None, "checked": 0.0}
+_legacy_lock = threading.Lock()
 
 
 def _hash_kind(token_hash: str) -> str:
@@ -137,19 +150,51 @@ def _hash_kind(token_hash: str) -> str:
     return _CHEAP if isinstance(token_hash, str) and token_hash.startswith("pbkdf2:") else _LEGACY
 
 
-def _spend_a_verification(plaintext: object, already_spent: Optional[str] = None) -> None:
+def _legacy_secrets_exist(session: Session) -> bool:
+    """Whether any token still carries a legacy (non-pbkdf2) hash. Cached; once False, False for good.
+
+    One indexed-free ``EXISTS``-style lookup, made at most once per ``LEGACY_FLAG_TTL_SECONDS`` and
+    only on a failed credential, never on the success path the statement budget measures.
+
+    Parameters:
+        session: An open session to run the lookup in.
+
+    Returns:
+        True while a legacy hash may remain; False once none was found.
+    """
+    now = time.monotonic()
+    with _legacy_lock:
+        exists = _legacy_state["exists"]
+        if exists is False:
+            return False
+        if exists is True and now - _legacy_state["checked"] < LEGACY_FLAG_TTL_SECONDS:
+            return True
+    found = session.query(SqlUserToken.id).filter(~SqlUserToken.token_hash.startswith("pbkdf2:")).first() is not None
+    with _legacy_lock:
+        if _legacy_state["exists"] is False:  # another thread already saw none; it cannot come back
+            return False
+        _legacy_state.update(exists=found, checked=now)
+    return found
+
+
+def _spend_a_verification(plaintext: object, already_spent: Optional[str], legacy_exists: bool) -> None:
     """Run the dummy verifications a failure has not yet paid for, results discarded.
 
     Parameters:
         plaintext: The presented secret (anything that is not a string is verified as empty).
         already_spent: ``"cheap"`` or ``"legacy"`` when a real verification of that cost class just
             ran; None when none did.
+        legacy_exists: Whether any legacy hash remains. The cheap dummy always runs; the scrypt
+            one only while this is True and a slot is free.
     """
     secret = plaintext if isinstance(plaintext, str) else ""
     if already_spent != _CHEAP:
         check_password_hash(_DUMMY_CHEAP_HASH, secret)
-    if already_spent != _LEGACY:
-        check_password_hash(_DUMMY_LEGACY_HASH, secret)
+    if already_spent != _LEGACY and legacy_exists and _SCRYPT_DUMMY_SLOTS.acquire(blocking=False):
+        try:
+            check_password_hash(_DUMMY_LEGACY_HASH, secret)
+        finally:
+            _SCRYPT_DUMMY_SLOTS.release()
 
 
 class TokenCheck(str, Enum):
@@ -245,6 +290,17 @@ class UserTokenRepository:
 
     def __init__(self, session_maker):
         self._Session: Callable[..., Session] = session_maker
+
+    def warm_legacy_flag(self) -> None:
+        """Answer "do legacy secrets exist?" once at start-up, so no request pays for the lookup.
+
+        Best effort: a failure here only means the first failed credential makes the lookup instead.
+        """
+        try:
+            with self._Session(read_only=False) as session:
+                _legacy_secrets_exist(session)
+        except Exception as e:
+            logger.debug("Could not read the legacy-secret flag at start-up: %s", type(e).__name__)
 
     @staticmethod
     def _lock_user(session, username: str) -> SqlUser:
@@ -408,7 +464,8 @@ class UserTokenRepository:
         caller, on the profile it reads anyway.
         """
         if not isinstance(plaintext, str) or not plaintext:
-            _spend_a_verification(plaintext)
+            with self._Session(read_only=False) as session:
+                _spend_a_verification(plaintext, None, _legacy_secrets_exist(session))
             return TokenCheck.MALFORMED
         username = normalize_username(username)
         prefix = parse_prefix(plaintext)
@@ -430,14 +487,15 @@ class UserTokenRepository:
                 .first()
             )
             if found is None:
-                _spend_a_verification(plaintext)
+                _spend_a_verification(plaintext, None, _legacy_secrets_exist(session))
                 return TokenCheck.UNKNOWN_USER
             row = found[1]
             if row is None:
-                _spend_a_verification(plaintext)
+                _spend_a_verification(plaintext, None, _legacy_secrets_exist(session))
                 return TokenCheck.UNKNOWN
             if not check_password_hash(row.token_hash, plaintext):
-                _spend_a_verification(plaintext, _hash_kind(row.token_hash))
+                kind = _hash_kind(row.token_hash)
+                _spend_a_verification(plaintext, kind, kind == _LEGACY or _legacy_secrets_exist(session))
                 return TokenCheck.MISMATCH
             if row.expires_at <= now:
                 return TokenCheck.EXPIRED

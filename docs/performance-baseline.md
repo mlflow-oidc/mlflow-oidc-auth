@@ -84,7 +84,19 @@ which the request is denied. The FastAPI bearer dependency uses the same helper,
 share the request task's context variables (`_BEARER_IDENTITY`, `_WORKLOAD_BEARER`), which a
 worker thread cannot write back, and the statement budget above is unchanged.
 
-Every failed access-token credential costs the same time whichever way it fails: one verification of each hash cost class (the cheap pbkdf2 of current tokens and werkzeug's default scrypt that carried-over legacy secrets keep), the real one where a row exists and a dummy for the other, so an unknown account, an unknown prefix and a wrong secret cannot be told apart by latency. The limit: a row hashed with other parameters than those two still costs what it costs. This makes a failed credential about as expensive as a legacy verification, on the single-thread basic-auth executor. A rejected basic-auth credential adds no statements: the reason (`TokenCheck`) comes from the
+A failed access-token credential is made to cost the same time whichever way it fails, but only while
+the timing difference exists. Carried-over legacy secrets keep werkzeug's default scrypt hash, which
+is far slower than the pbkdf2 of current tokens, so an unknown account or a wrong secret on a cheap
+row returns measurably sooner than one on a legacy row. While any legacy hash remains, a failure
+therefore also verifies a dummy of the cost class it has not paid for (at most 2 of these scrypt
+dummies at once; beyond that the dummy is skipped and the identical generic 401 is returned at
+once, so a flood of bad credentials cannot pin the workers). Whether any legacy hash remains is one
+lookup, made only on a failed credential and cached for 5 minutes; once none is found it stays
+false for the life of the process, because no legacy row is created any more, and the scrypt dummy
+never runs again. The trade-off: equalisation lasts only while legacy secrets remain, and each
+failure then costs about one scrypt; run the token migration (re-issue or delete the carried-over
+secrets) to remove both the timing difference and that cost. The cheap pbkdf2 dummy always runs.
+The limit: a row hashed with other parameters than these two still costs what it costs. A rejected basic-auth credential adds no statements: the reason (`TokenCheck`) comes from the
 lookup that already runs, and is only logged and audited (`auth.denied_bad_credentials`).
 
 ## Baseline
