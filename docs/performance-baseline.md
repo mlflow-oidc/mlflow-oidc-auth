@@ -141,6 +141,14 @@ be switched off by keeping workers busy and a valid verification never queues be
 token migration (re-issue or delete the carried-over secrets) to remove the timing difference
 altogether.
 
+One residual remains: under verifier load, a prefix-less password for a username that holds a legacy
+secret waits on the verifier queue (it is hashed there), while one for a username without it does
+not, so latency can reveal that a legacy secret exists. Migrating to tokens removes it.
+
+A basic-auth request that waited more than 1 second between its lookup and its verification issues
+one extra read-only SELECT (the revocation re-check, no UPDATE). The statement budget above is
+measured on unqueued requests.
+
 The verification queue is unbounded by default. `BASIC_AUTH_MAX_QUEUED` (default `0`) is an opt-in bound; past it a request gets the retryable 503,
 never a 401. There is no per-client limit. The cost of a flood: junk credentials cost one cheap query plus
 a sleep that holds no thread; a guessed username with a matching prefix costs one hash on the single

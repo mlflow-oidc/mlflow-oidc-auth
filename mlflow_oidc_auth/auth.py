@@ -1699,7 +1699,7 @@ def _reset_after_fork() -> None:
     another thread held would stay held. The cached keys and the windows are kept (they are data).
     """
     global _jwks_cache_lock, _provider_jwks_lock, _jwks_flights_lock, _fetch_fault_log_lock, _unknown_kid_log_lock
-    global _bad_signature_log_lock, _bearer_pending_lock, _bearer_pending, _BEARER_AUTH_EXECUTOR
+    global _bad_signature_log_lock, _bearer_pending_lock, _bearer_pending, _BEARER_AUTH_EXECUTOR, _source_ledger_lock
     _jwks_cache_lock = threading.Lock()
     _provider_jwks_lock = threading.Lock()
     _jwks_flights_lock = threading.Lock()
@@ -1707,6 +1707,7 @@ def _reset_after_fork() -> None:
     _unknown_kid_log_lock = threading.Lock()
     _bad_signature_log_lock = threading.Lock()
     _bearer_pending_lock = threading.Lock()
+    _source_ledger_lock = threading.Lock()
     _bearer_pending = 0
     _jwks_flights.clear()
     _BEARER_AUTH_EXECUTOR = DaemonThreadPool(_BEARER_AUTH_WORKERS, "mlflow-oidc-bearer-auth")

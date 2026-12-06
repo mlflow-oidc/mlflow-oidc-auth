@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import base64
+from mlflow_oidc_auth import basic_auth_pool
 import logging
 import threading
 from unittest.mock import MagicMock, patch
@@ -1514,12 +1515,118 @@ class TestForkHooks:
         user_token._reinit_locks_in_child()
         assert user_token._legacy_lock is not old[0] and user_token._refresher_lock is not old[1]
 
+    def test_every_module_level_lock_is_replaced_by_its_fork_hook(self):
+        from mlflow_oidc_auth.repository import user_token
+
+        lock_type = type(threading.Lock())
+        modules = (auth_module, mw, basic_auth_pool, user_token)
+        before = {(m.__name__, n): v for m in modules for n, v in vars(m).items() if isinstance(v, lock_type)}
+        stripes = list(mw._PROVISION_LOCKS)
+        pool_locks = [(p, p._lock) for p in (mw._AUTH_DB_POOL, mw._PROVISION_POOL, basic_auth_pool._LOOKUP_POOL)]
+        assert len(before) >= 15  # the audit sees the locks it is meant to
+        assert ("mlflow_oidc_auth.auth", "_source_ledger_lock") in before
+        try:
+            auth_module._reset_after_fork()
+            basic_auth_pool._reset_after_fork()
+            mw._reset_after_fork()
+            user_token._reinit_locks_in_child()
+            stale = [key for key, lock in before.items() if vars(__import__(key[0], fromlist=["x"]))[key[1]] is lock]
+            assert stale == []
+            assert all(new is not old for new, old in zip(mw._PROVISION_LOCKS, stripes))
+            assert all(p._lock is not old for p, old in pool_locks)
+        finally:
+            basic_auth_pool._pending = 0
+
     def test_every_module_registers_exactly_one_hook(self):
         import os
 
         assert hasattr(os, "register_at_fork")
         for module in (auth_module, mw, mw.basic_auth_pool):
             assert callable(module._reset_after_fork)
+
+
+class TestPoolWarningNamesTheRealSettings:
+    def test_the_variables_named_are_the_ones_config_reads(self, caplog):
+        import inspect
+        from mlflow_oidc_auth import config as config_module
+
+        source = inspect.getsource(config_module)
+        assert '"OIDC_DB_POOL_SIZE"' in source and '"OIDC_DB_POOL_MAX_OVERFLOW"' in source
+        with patch.object(mw.config, "DB_POOL_SIZE", 3), patch.object(mw.config, "DB_POOL_MAX_OVERFLOW", 3), caplog.at_level(logging.WARNING):
+            mw.warn_if_the_database_pool_is_small()
+        assert "OIDC_DB_POOL_SIZE" in caplog.text and "OIDC_DB_POOL_MAX_OVERFLOW" in caplog.text
+        assert " DB_POOL_SIZE" not in caplog.text
+
+
+class TestGroupPluginThreadStartFailure:
+    @pytest.mark.asyncio
+    async def test_a_thread_that_cannot_start_gives_its_slot_back_and_is_a_503(self):
+        before = mw._plugin_alive
+        with patch.object(mw.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            with pytest.raises(auth_module.AuthUnavailable):
+                await mw._run_group_plugin("tok", {})
+        assert mw._plugin_alive == before
+
+
+class TestAWorkersTimeoutErrorIsNotTheWaitsExpiry:
+    @pytest.mark.asyncio
+    async def test_bounded_pool_reraises_the_workers_timeout_error(self):
+        from mlflow_oidc_auth.bounded_pool import BoundedPool
+
+        pool = BoundedPool(workers=1, name="t")
+
+        def worker():
+            raise TimeoutError("the worker's own")
+
+        try:
+            with pytest.raises(TimeoutError) as caught:
+                await pool.run(worker, timeout=5)
+            assert not isinstance(caught.value, auth_module.AuthUnavailable) and "worker's own" in str(caught.value)
+        finally:
+            pool.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_bounded_pool_still_reports_a_real_expiry(self):
+        from mlflow_oidc_auth.bounded_pool import AuthPoolSaturated, BoundedPool
+
+        pool = BoundedPool(workers=1, name="t")
+        gate = threading.Event()
+        try:
+            with pytest.raises(AuthPoolSaturated):
+                await pool.run(gate.wait, 5, timeout=0.05)
+        finally:
+            gate.set()
+            pool.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_the_verifier_reraises_the_workers_timeout_error(self):
+        def worker():
+            raise TimeoutError("the verifier's own")
+
+        with pytest.raises(TimeoutError, match="the verifier's own"):
+            await basic_auth_pool._run_on_verifier(worker)
+
+    @pytest.mark.asyncio
+    async def test_the_group_wait_reraises_the_shared_calls_timeout_error(self):
+        provider = MagicMock(id="p", audience="a", issuer="i", type="oidc", provisioning="jit")
+        shared = asyncio.get_running_loop().create_future()
+        shared.set_exception(TimeoutError("the call's own"))
+        shared.exception()
+        mw._plugin_inflight[("p", "u", "s")] = shared
+
+        async def expire(fut, timeout):
+            raise asyncio.TimeoutError
+
+        try:
+            with (
+                patch.object(mw.config, "OIDC_PROVISION_ON_BEARER_AUTH", True),
+                patch.object(mw.config, "OIDC_GROUP_DETECTION_PLUGIN", "x"),
+                patch.object(mw.asyncio, "wait_for", expire),
+            ):
+                with pytest.raises(TimeoutError, match="the call's own"):
+                    await mw._detect_groups(provider, "tok", {}, "u", False, "s")
+        finally:
+            mw._plugin_inflight.clear()
 
 
 class TestManagedSessionWrapperIsUnwrapped:

@@ -149,6 +149,12 @@ class BoundedPool:
             work.cancel()  # the caller is gone (a client disconnect): work that has not started never runs; a running call finishes
             raise
         except asyncio.TimeoutError:
+            if waiting.done() and not waiting.cancelled():
+                # Python 3.11+: a TimeoutError raised by the worker is the same class as the wait's own. The
+                # worker finished, so this is its outcome and not an expiry.
+                if waiting.exception() is not None:
+                    raise waiting.exception()
+                return waiting.result()
             # Work that has not started is withdrawn (it would only run for a caller that has gone); work
             # that has keeps running to its end. Whatever it ends with is retrieved, so nothing is left unretrieved.
             work.cancel()

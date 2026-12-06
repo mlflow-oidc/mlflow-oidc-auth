@@ -120,6 +120,11 @@ async def _run_on_verifier(fn: Callable[..., Any], *args: Any, enforce_bound: bo
         work.cancel()  # the client went away: a verification that has not started never runs
         raise
     except asyncio.TimeoutError:
+        if waiting.done() and not waiting.cancelled():
+            # Python 3.11+: a TimeoutError raised by the worker is the same class as the wait's own: it finished.
+            if waiting.exception() is not None:
+                raise waiting.exception()
+            return waiting.result()
         work.cancel()  # not started: dropped; running: left to finish
         raise BasicAuthSaturated("a basic-auth verification did not start or finish in time") from None
 

@@ -112,13 +112,13 @@ def warn_if_the_database_pool_is_small() -> None:
     """Log a startup WARNING when the database pool cannot serve the auth pools and the rest of the process comfortably.
 
     Returns:
-        None. The warning recommends raising ``DB_POOL_SIZE`` or ``DB_POOL_MAX_OVERFLOW``.
+        None. The warning recommends raising ``OIDC_DB_POOL_SIZE`` or ``OIDC_DB_POOL_MAX_OVERFLOW``.
     """
     capacity = _db_pool_capacity()
     if capacity < _AUTH_POOL_COMFORTABLE_CAPACITY:
         logger.warning(
             "The database pool (size + max overflow = %d) is small for the authentication pools (%d auth-facts workers plus %d other threads): "
-            "raise DB_POOL_SIZE or DB_POOL_MAX_OVERFLOW so that it is at least %d, or requests may wait for a connection and fail as 503.",
+            "raise OIDC_DB_POOL_SIZE or OIDC_DB_POOL_MAX_OVERFLOW so that it is at least %d, or requests may wait for a connection and fail as 503.",
             capacity,
             _auth_db_workers(),
             _AUTH_POOL_RESERVED_FOR_OTHER_THREADS,
@@ -263,7 +263,14 @@ async def _run_group_plugin(token: str, payload) -> object:
         except RuntimeError:  # the loop is gone (shutdown)
             pass
 
-    threading.Thread(target=run, name="mlflow-oidc-group-plugin", daemon=True).start()
+    try:
+        threading.Thread(target=run, name="mlflow-oidc-group-plugin", daemon=True).start()
+    except BaseException as e:
+        with _plugin_alive_lock:  # the thread never ran, so nothing else will give its slot back
+            _plugin_alive -= 1
+        if isinstance(e, Exception):
+            raise AuthUnavailable("a group-detection thread could not be started") from e
+        raise
     try:
         ok, value = await asyncio.wait_for(outcome, PROVISION_WAIT_SECONDS)
     except asyncio.TimeoutError:
@@ -321,6 +328,11 @@ async def _detect_groups(provider, token: str, payload, username: str, exists: b
         try:
             return await asyncio.wait_for(asyncio.shield(shared), PROVISION_WAIT_SECONDS)
         except asyncio.TimeoutError:
+            if shared.done() and not shared.cancelled():
+                # Python 3.11+: a TimeoutError raised by the shared call is the same class as the wait's own.
+                if shared.exception() is not None:
+                    raise shared.exception()
+                return shared.result()
             raise AuthUnavailable("group detection did not finish in time") from None
     outcome: asyncio.Future = asyncio.get_running_loop().create_future()
     outcome.add_done_callback(lambda f: f.cancelled() or f.exception())  # never reported as unretrieved
