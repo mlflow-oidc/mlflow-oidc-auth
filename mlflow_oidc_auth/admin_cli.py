@@ -134,7 +134,7 @@ def _open_auth_store() -> None:
     try:
         store.init_without_migration()
     except AuthDatabaseNotFoundError:
-        raise ConfigurationError("The auth database was not found (auth database not found); check OIDC_USERS_DB_URI. It is never created by this command.")
+        raise ConfigurationError("The auth database was not found; check OIDC_USERS_DB_URI. This command never creates it.")
     except SchemaBehindError as e:
         raise ConfigurationError(f"{e} Run the job with the same image as the tracking server, after the server has started and migrated it.")
     except Exception as e:
@@ -208,6 +208,14 @@ def _ports(workspace: Optional[str] = None) -> TrashPorts:
         resolve_artifact_repository=resolve_run_artifact_repository,
         search_deleted_run_ids=lambda backend_store, experiment_ids: search_deleted_run_ids(backend_store, experiment_ids, fetch_all_experiments),
         emit=emit,
+        replica_refusal=(
+            "the tracking store reads from a replica, which cannot prove an experiment is gone; omit --apply for a dry run, "
+            "or use `mlflow-oidc-auth trash cleanup`, or run the sweep where no read replica is configured"
+        ),
+        workspace_store_refusal=(
+            "the workspace store is not MLflow's built-in one, whose listing may hide workspaces, so an experiment cannot be proven gone; "
+            "omit --apply for a dry run, or use `mlflow-oidc-auth trash cleanup`"
+        ),
     )
 
 

@@ -625,6 +625,9 @@ class TestArtifactUriRoot:
             "file:///data/mlruns/%2e%2e/mlruns/1/r1/artifacts",
             "file://localhost/data/mlruns/1/r1/artifacts",
             "s3://bucket/a/./b/1/r1/artifacts",
+            "file:///data/mlruns/../mlruns/1/r1/artifacts/",
+            "file:///data/mlruns/..//mlruns//1/r1/artifacts",
+            "file:///data/mlruns/../mlruns/1/r1/artifacts//",
         ],
     )
     async def test_a_dot_dot_that_stays_in_the_runs_own_root_is_deleted_normally(self, auth_store, uri):
@@ -643,6 +646,8 @@ class TestArtifactUriRoot:
             "s3://bucket/1/r2/artifacts/../../r1/artifacts",
             "file://../etc/1/r1/artifacts",
             "file://other-host/data/1/r1/artifacts",
+            "file:///data/mlruns/1/r1/artifacts/../../r2/artifacts/",
+            "file:///data/mlruns/1//r1/artifacts//..//..//r2//artifacts",
         ],
     )
     async def test_anything_that_leaves_the_run_root_is_refused(self, auth_store, uri):
@@ -678,3 +683,15 @@ class TestMalformedDurations:
         for value in ("..d", "1.2.3d", "9" * 400 + "d"):
             with pytest.raises(MlflowException):
                 parse_time_delta(value)
+
+
+class TestRouteKeepsItsRefusalWording:
+    def test_the_replica_refusal_is_the_routes_own_text(self, auth_store, monkeypatch):
+        monkeypatch.setenv("MLFLOW_READ_REPLICA_BACKEND_STORE_URI", "sqlite:///replica.db")
+
+        result = _trash.sweep_orphaned_experiment_permissions(admin_username="admin", dry_run=False, after=None)
+
+        assert result.status_code == 409
+        assert json.loads(result.body)["error"].startswith(
+            "the tracking store reads from a replica, which cannot prove an experiment is gone; run with dry_run=true"
+        )

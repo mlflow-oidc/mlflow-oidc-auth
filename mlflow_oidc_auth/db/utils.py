@@ -37,8 +37,11 @@ def migrate(engine: Engine, revision: str) -> None:
 def migrate_if_needed(engine: Engine, revision: str) -> None:
     alembic_cfg = _get_alembic_config(engine.url.render_as_string(hide_password=False))
     script_dir = ScriptDirectory.from_config(alembic_cfg)
+    from mlflow_oidc_auth.config import config
+
     with engine.begin() as conn:
-        context = MigrationContext.configure(conn)
+        # The table the migrations record their revision in (env.py), not necessarily the default one.
+        context = MigrationContext.configure(conn, opts={"version_table": config.OIDC_ALEMBIC_VERSION_TABLE})
         if context.get_current_revision() != script_dir.get_current_head():
             upgrade(alembic_cfg, revision)
 

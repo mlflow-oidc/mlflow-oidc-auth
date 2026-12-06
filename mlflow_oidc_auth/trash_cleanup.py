@@ -70,6 +70,8 @@ class TrashPorts:
         emit: The audit sink, ``emit(event, actor, resource_type=..., detail=...)``.
         definitively_missing: ``experiments_definitively_missing``, injectable so a test can drive the sweep.
         audit_id_sample: Most experiment ids an audit event lists.
+        replica_refusal: The 409 text for a deleting sweep against a read replica (the route's own wording by default).
+        workspace_store_refusal: The 409 text for a deleting sweep when the workspace store is not MLflow's built-in one.
     """
 
     get_backend_store: Callable[[], Any]
@@ -80,6 +82,8 @@ class TrashPorts:
     # default_factory, not a bare function default: a function stored on the class reads as a method there.
     definitively_missing: Callable[..., Any] = field(default_factory=lambda: experiments_definitively_missing)
     audit_id_sample: int = AUDIT_ID_SAMPLE
+    replica_refusal: str = REPLICA_REFUSAL
+    workspace_store_refusal: str = WORKSPACE_STORE_REFUSAL
 
 
 def capped_ids(ids: List[str], sample: int = AUDIT_ID_SAMPLE) -> dict:
@@ -405,9 +409,9 @@ def sweep_permissions(actor: str, *, dry_run: bool, after: Optional[str], ports:
     if not dry_run:
         # Fail closed before anything is read or snapshotted: these two setups cannot prove an experiment is gone.
         if replica_reads:
-            return TrashResult(409, {"error": REPLICA_REFUSAL})
+            return TrashResult(409, {"error": ports.replica_refusal})
         if not workspace_listing_is_authoritative():
-            return TrashResult(409, {"error": WORKSPACE_STORE_REFUSAL})
+            return TrashResult(409, {"error": ports.workspace_store_refusal})
     try:
         page_ids = order_experiment_ids(ports.auth_store.list_experiment_ids_with_grants(), after)
         # A real sweep snapshots the rows before any tracking-store lookup and deletes only those rows: a
@@ -606,7 +610,8 @@ def check_artifact_uri(artifact_uri: str, run_id: str) -> None:
         if decoded == path:
             break
         path = decoded
-    path = path.replace("\\", "/")
+    # A trailing or doubled slash names the same place: compare the paths without them.
+    path = re.sub(r"/+", "/", path.replace("\\", "/")).rstrip("/")
     if ".." not in path.split("/"):
         return
     normalised = posixpath.normpath(path)

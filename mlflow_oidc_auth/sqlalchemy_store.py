@@ -106,8 +106,11 @@ class SqlAlchemyStore:
         self.db_type = extract_db_type_from_uri(db_uri)
         if not migrate and self.db_type == "sqlite":
             # Connecting would create an empty file: a read-only open must not.
-            database = make_url(db_uri).database
-            if database and database != ":memory:" and not os.path.exists(database):
+            url = make_url(db_uri)
+            database = url.database
+            # A URI-form database (``file:...`` or ``?uri=true``) is not a plain path: it cannot be checked here.
+            plain_path = database and database != ":memory:" and not database.startswith("file:") and not url.query.get("uri")
+            if plain_path and not os.path.exists(database):
                 raise dbutils.AuthDatabaseNotFoundError("The auth database was not found.")
         self.engine = self._create_engine(db_uri)
         try:

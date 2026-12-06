@@ -690,12 +690,17 @@ spec:
                 - secretRef: { name: mlflow-oidc-auth }      # the server's
               command: ["/bin/sh", "-c"]
               args:
-                - >-
-                  mlflow-oidc-auth trash cleanup --older-than 30d --all-workspaces &&
-                  mlflow-oidc-auth trash sweep-permissions --apply
+                # The sweep runs even when the cleanup failed (it is what removes the rows a partial
+                # cleanup left); the job fails if either command did.
+                - |
+                  rc=0
+                  mlflow-oidc-auth trash cleanup --older-than 30d --all-workspaces || rc=$?
+                  mlflow-oidc-auth trash sweep-permissions --apply || { r=$?; [ "$rc" -eq 0 ] && rc=$r; }
+                  exit "$rc"
 ```
 
-Drop `--all-workspaces` when workspaces are not enabled. Do not run `mlflow gc` in the same job.
+Drop `--all-workspaces` when workspaces are not enabled. Do not run `mlflow gc` in the same job. The
+Helm chart packages this as `trashCleanup` (mlflow-oidc/helm PR #18).
 
 
 ---

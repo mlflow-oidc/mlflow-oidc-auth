@@ -452,7 +452,7 @@ class TestSweep:
         refused = env.invoke("trash", "sweep-permissions", "--apply")
         dry = env.invoke("trash", "sweep-permissions")
 
-        assert refused.exit_code == 1 and "replica" in body(refused)["error"]
+        assert refused.exit_code == 1 and "omit --apply" in body(refused)["error"] and "dry_run" not in body(refused)["error"]
         assert env.auth.list_experiment_ids_with_grants() == ["901"]
         assert dry.exit_code == 0 and body(dry)["replica_reads"] is True
 
@@ -462,7 +462,7 @@ class TestSweep:
 
         result = env.invoke("trash", "sweep-permissions", "--apply")
 
-        assert result.exit_code == 1 and "workspace store" in body(result)["error"]
+        assert result.exit_code == 1 and "workspace store" in body(result)["error"] and "mlflow-oidc-auth trash cleanup" in body(result)["error"]
         assert env.auth.list_experiment_ids_with_grants() == ["901"]
 
     def test_pages_are_followed_until_done(self, env, monkeypatch):
@@ -752,7 +752,7 @@ class TestAuthDatabaseOpening:
 
         result = env.invoke("trash", "cleanup")
 
-        assert result.exit_code == 2 and "auth database not found" in result.output
+        assert result.exit_code == 2 and "was not found" in result.output
         assert not missing.exists() and not missing.parent.exists()
 
     def test_the_engine_is_disposed_when_the_schema_is_behind(self, tmp_path):
@@ -785,4 +785,93 @@ class TestAuthDatabaseOpening:
         monkeypatch.setattr(config, "OIDC_ALEMBIC_VERSION_TABLE", "alembic_version")
         with pytest.raises(SchemaBehindError):
             assert_schema_current(engine)
+        engine.dispose()
+
+
+class TestRealAuthStoreSingleton:
+    """The genuine ``store`` singleton, not a replacement: what a CronJob really runs."""
+
+    @pytest.fixture
+    def real(self, env, monkeypatch):
+        from mlflow_oidc_auth import store as store_module
+
+        singleton = store_module.store
+        saved = object.__getattribute__(singleton, "_instance")
+        object.__setattr__(singleton, "_instance", None)
+        monkeypatch.setattr(admin_cli, "store", singleton)
+        yield singleton
+        leftover = object.__getattribute__(singleton, "_instance")
+        if leftover is not None and leftover is not saved:
+            leftover.engine.dispose()
+        object.__setattr__(singleton, "_instance", saved)
+
+    def test_a_missing_file_is_exit_2_and_nothing_is_created(self, env, real, tmp_path, monkeypatch):
+        missing = tmp_path / "gone" / "auth.db"
+        monkeypatch.setattr(config, "OIDC_USERS_DB_URI", f"sqlite:///{missing}")
+
+        result = env.invoke("trash", "cleanup")
+
+        assert result.exit_code == 2 and "was not found" in result.output
+        assert not missing.exists() and not missing.parent.exists()
+
+    def test_an_unmigrated_empty_file_is_exit_2_and_stays_unmigrated(self, env, real, tmp_path, monkeypatch):
+        from sqlalchemy import create_engine, inspect
+
+        path = tmp_path / "empty.db"
+        create_engine(f"sqlite:///{path}").connect().close()
+        monkeypatch.setattr(config, "OIDC_USERS_DB_URI", f"sqlite:///{path}")
+
+        result = env.invoke("trash", "cleanup")
+
+        engine = create_engine(f"sqlite:///{path}")
+        tables = inspect(engine).get_table_names()
+        engine.dispose()
+        assert result.exit_code == 2 and "schema" in result.output
+        assert "alembic_version" not in tables and tables == []
+
+    @pytest.mark.parametrize("uri_form", ["sqlite:///file:{path}?uri=true", "sqlite:///{path}?uri=true"])
+    def test_uri_form_databases_skip_the_existence_check(self, tmp_path, uri_form):
+        from mlflow_oidc_auth.db.utils import AuthDatabaseNotFoundError
+
+        auth = SqlAlchemyStore()
+        try:
+            auth.init_db(uri_form.format(path=tmp_path / "uri.db"), migrate=False)
+        except AuthDatabaseNotFoundError:
+            pytest.fail("a URI-form database must not be judged by a file check")
+        except Exception:
+            pass  # whatever else SQLite says about it, it is not "not found"
+        finally:
+            engine = getattr(auth, "engine", None)
+            if engine is not None:
+                engine.dispose()
+
+
+class TestMigrateIfNeededUsesTheConfiguredTable:
+    def test_no_upgrade_runs_when_a_custom_table_is_current(self, tmp_path, monkeypatch):
+        from sqlalchemy import create_engine
+
+        from mlflow_oidc_auth.db import utils as dbutils
+
+        monkeypatch.setattr(config, "OIDC_ALEMBIC_VERSION_TABLE", "custom_versions")
+        auth = SqlAlchemyStore()
+        auth.init_db(f"sqlite:///{tmp_path / 'custom.db'}")
+        auth.engine.dispose()
+        engine = create_engine(f"sqlite:///{tmp_path / 'custom.db'}")
+
+        with patch.object(dbutils, "upgrade") as upgrade:
+            dbutils.migrate_if_needed(engine, "head")
+
+        assert not upgrade.called
+        engine.dispose()
+
+    def test_an_unmigrated_database_is_still_upgraded(self, tmp_path):
+        from sqlalchemy import create_engine
+
+        from mlflow_oidc_auth.db import utils as dbutils
+
+        engine = create_engine(f"sqlite:///{tmp_path / 'new.db'}")
+
+        dbutils.migrate_if_needed(engine, "head")
+
+        dbutils.assert_schema_current(engine)
         engine.dispose()
