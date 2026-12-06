@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { faTrash } from "@fortawesome/free-solid-svg-icons";
 import { SearchInput } from "../../shared/components/search-input";
 import { EntityListTable } from "../../shared/components/entity-list-table";
 import PageContainer from "../../shared/components/page/page-container";
@@ -14,7 +15,9 @@ import { useUser } from "../../core/hooks/use-user";
 import { EntityNameLink } from "../../shared/components/entity-name-link";
 import { buildEntityRoute } from "../../shared/utils/string-utils";
 import { LifecycleBadge } from "../../shared/components/lifecycle-badge";
+import { IconButton } from "../../shared/components/icon-button";
 import { CreateGroupModal } from "./components/create-group-modal";
+import { DeleteGroupModal } from "./components/delete-group-modal";
 import type { ColumnConfig } from "../../shared/types/table";
 import type { GroupDetails } from "../../shared/types/entity";
 
@@ -113,6 +116,7 @@ function AdminGroupsView() {
   } = usePagedList(fetchGroupDetailsPage, submittedTerm);
 
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [deletingGroup, setDeletingGroup] = useState<GroupDetails | null>(null);
 
   const tableData: GroupRow[] = groups.map((group) => ({
     ...group,
@@ -145,6 +149,18 @@ function AdminGroupsView() {
           managedBy={group.external_id ? "scim" : "manual"}
         />
       ),
+    },
+    {
+      header: "Actions",
+      render: (group) => (
+        <IconButton
+          icon={faTrash}
+          title="Delete group"
+          onClick={() => setDeletingGroup(group)}
+          muted
+        />
+      ),
+      className: "flex-shrink-0",
     },
   ];
 
@@ -184,6 +200,19 @@ function AdminGroupsView() {
             getRowHref={(group) => groupHref(group.group_name)}
           />
         </>
+      )}
+
+      {deletingGroup !== null && (
+        <DeleteGroupModal
+          isOpen
+          onClose={() => setDeletingGroup(null)}
+          onDeleted={() => {
+            setDeletingGroup(null);
+            refresh();
+          }}
+          groupName={deletingGroup.group_name}
+          directoryManaged={deletingGroup.directory_managed === true}
+        />
       )}
 
       {isCreateModalOpen && (

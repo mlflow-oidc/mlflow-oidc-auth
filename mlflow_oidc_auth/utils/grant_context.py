@@ -2,10 +2,10 @@
 
 Before this module, permission resolution was implemented three times: per resource in
 ``utils/permissions.py`` (one store round trip per source, per resource), in the FastAPI batch
-path (``utils/batch_permissions.py``, with its own source walk and its own workspace fallback),
-and for workspaces in ``utils/workspace_cache.py``. Every MLflow search filter used the
-per-resource path once per scanned row. This module is now the single implementation of the
-decision; the three call sites are thin wrappers over it.
+path (``utils/batch_permissions.py``), and for workspaces in ``utils/workspace_cache.py``. Every
+MLflow search filter used the per-resource path once per scanned row. This module is now the
+single implementation of the decision, and of the workspace it applies the fallback in (the one the
+request names, issue #480); the three call sites are thin wrappers over it.
 
 The model:
 
@@ -571,6 +571,18 @@ def _request_workspace() -> str | None:
     return get_authorization_workspace()
 
 
+def grants_read(permission: Optional[Permission]) -> bool:
+    """Whether a workspace permission (None: none held) is at least ``READ``: the one workspace-access test.
+
+    Parameters:
+        permission: The caller's permission on a workspace, or None when none is held.
+
+    Returns:
+        True when the permission grants read access.
+    """
+    return permission is not None and permission.can_read
+
+
 class GrantContext:
     """One user's grants for one request (or batch), resolved in memory where that is exact.
 
@@ -598,6 +610,7 @@ class GrantContext:
         self._workspace_permissions: Dict[str, Optional[Permission]] = {}
         self._experiment_names: Dict[str, str] = {}
         self._experiment_hints: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
+        self._in_served_workspace: Dict[Any, bool] = {}
         self._decisions: Dict[Tuple[str, str, Optional[str], Optional[str]], PermissionResult] = {}
         self._generation: Any = _UNREAD
         self.oldest_read: Optional[float] = None
@@ -672,6 +685,98 @@ class GrantContext:
 
             self._workspace_permissions[workspace] = get_workspace_permission_cached(self.username, workspace)
         return self._workspace_permissions[workspace]
+
+    def can_read_workspace(self, workspace: str) -> bool:
+        """Whether the user holds at least ``READ`` on ``workspace`` (the one workspace-access test).
+
+        Parameters:
+            workspace: The workspace to test.
+
+        Returns:
+            True when the user's permission on it grants read access.
+        """
+        return grants_read(self.workspace_permission(workspace))
+
+    def served_workspace(self) -> str:
+        """The workspace a header-less request is served from: its grant workspace, the one source.
+
+        The Flask hook (``hooks.after_request``) derives it separately, with ``resolve_entity_workspace_name``;
+        the parity test ``test_the_served_workspace_is_the_one_mlflows_search_runs_in`` is the drift guard.
+
+        MLflow's own search of such a request runs in ``resolve_entity_workspace_name(None)``;
+        ``grant_workspace`` (``current_grant_workspace()``) is the same name, since both read MLflow's
+        normalized request workspace, then ``MLFLOW_WORKSPACE``, then ``default`` (a parity test pins
+        that for a provider default, the variable and a padded variable).
+
+        Returns:
+            The workspace name.
+        """
+        return self.grant_workspace
+
+    def _in_workspace_memo(self) -> Dict[Any, bool]:
+        """The memo of in-workspace answers: the request's, so every context of one request shares it.
+
+        Kept on the request's ``AuthContext`` object (one per request, set by the middleware), which
+        is where a request's identity already travels; outside a request, this context's own.
+        """
+        try:
+            from mlflow_oidc_auth.bridge.user import get_auth_context
+
+            auth = get_auth_context()
+        except Exception:
+            return self._in_served_workspace
+        memo = getattr(auth, "_in_served_workspace", None)
+        if memo is None:
+            memo = {}
+            object.__setattr__(auth, "_in_served_workspace", memo)  # the dataclass is frozen; the memo is not part of its value
+        return memo
+
+    def experiment_in_served_workspace(self, experiment_id: str, lookup: Callable[[str], bool]) -> bool:
+        """Whether MLflow finds the experiment in the served workspace, asked once per request and id.
+
+        Parameters:
+            experiment_id: The experiment to look for.
+            lookup: Asks MLflow whether it finds an experiment id in the request's workspace.
+
+        Returns:
+            The answer, memoized per request (shared by every grant context of the request).
+        """
+        memo = self._in_workspace_memo()
+        key = (self.served_workspace(), str(experiment_id))
+        if key not in memo:
+            memo[key] = bool(lookup(str(experiment_id)))
+        return memo[key]
+
+    def served_workspace_permission(self) -> Optional[Permission]:
+        """The user's permission on :meth:`served_workspace`.
+
+        Returns:
+            The permission, or None when the user holds none there.
+        """
+        return self.workspace_permission(self.served_workspace())
+
+    @property
+    def names_no_workspace(self) -> bool:
+        """Whether workspaces are on and the request names none: no workspace fallback applies.
+
+        Returns:
+            True for a header-less request with workspaces enabled (a blank name counts as none).
+        """
+        return bool(config.MLFLOW_ENABLE_WORKSPACES) and not self.request_workspace
+
+    def served_scope_denied(self) -> bool:
+        """Whether a header-less request's list is outside what the caller may read.
+
+        MLflow's own search of the served workspace is denied to a caller without ``READ`` there
+        (``hooks.after_request._search_scope_denied``). False when workspaces are off or the request
+        names a workspace (its fallback gates it).
+
+        Returns:
+            True when the caller cannot read the served workspace of a header-less request.
+        """
+        if not self.names_no_workspace:
+            return False
+        return not grants_read(self.served_workspace_permission())
 
     def note_experiment(self, experiment_id: str, name: str | None = None, workspace: str | None = None) -> None:
         """Record what the caller already knows of an experiment, from an MLflow entity it holds.
@@ -861,13 +966,28 @@ def workspace_fallback(
     return PermissionResult(NO_PERMISSIONS, "workspace-deny")
 
 
+def experiment_in_request_workspace(experiment_id: str) -> bool:
+    """Whether MLflow finds ``experiment_id`` in the request's workspace. Any failure is a no.
+
+    The one public entry to ``utils.permissions``'s check, which cannot be imported at module level
+    (``permissions`` imports this module).
+
+    Parameters:
+        experiment_id: The experiment to look for.
+
+    Returns:
+        True when MLflow finds it.
+    """
+    from mlflow_oidc_auth.utils import permissions
+
+    return permissions._experiment_in_request_workspace(experiment_id)
+
+
 def _in_request_workspace(resource_id: str, resource_workspace: str | None, request_workspace: str) -> bool:
     """Whether an experiment is in the request workspace: from its entity when known, else MLflow."""
     if resource_workspace is not None:
         return resource_workspace == request_workspace
-    from mlflow_oidc_auth.utils import permissions
-
-    return permissions._experiment_in_request_workspace(resource_id)
+    return experiment_in_request_workspace(resource_id)
 
 
 def resolve(
@@ -894,13 +1014,17 @@ def resolve(
         resource_workspace: The experiment's workspace when the caller has its entity. With
             workspaces enabled, one of another workspace than the one the request is served from
             is judged in its own workspace: only if the caller may access that workspace, with
-            patterns scoped to it and its workspace permission as the fallback — never with the
-            request workspace's patterns or permission. Omitted, the workspace fallback asks
-            MLflow whether the experiment is in the request's workspace.
+            patterns scoped to it, and its workspace permission as the fallback — never with the
+            request workspace's patterns or permission. That holds for a header-less request too
+            (what it always did): such a request gets no fallback in the workspace it is served
+            from, but an entity of another workspace is judged in its own. Omitted, the workspace
+            fallback asks MLflow whether the experiment is in the request's workspace.
         record_fallback: Whether a decision made by ``DEFAULT_MLFLOW_PERMISSION`` is counted
             (``record_permission_fallback``). False for a probe over many resources the caller did
             not name, such as "may the caller use any gateway endpoint", which would otherwise count
-            and warn once per resource on every such request.
+            and warn once per resource on every such request. Also False for the lists of a header-less
+            request with workspaces on, which are exempt from the counters; single checks, and lists
+            with workspaces off, still count.
 
     Returns:
         The decision and the source it came from.
@@ -913,8 +1037,11 @@ def resolve(
     if known is not None:
         return known
     enabled = bool(config.MLFLOW_ENABLE_WORKSPACES)
-    serving = ctx.request_workspace or ctx.grant_workspace
-    if enabled and resource_type in _EXPERIMENT_KEYED and resource_workspace is not None and resource_workspace != serving:
+    # The workspace the request is served from: the one it names, else MLflow's (default) workspace.
+    served = ctx.request_workspace or ctx.grant_workspace
+    entity_elsewhere = resource_workspace is not None and resource_workspace != served
+    if enabled and resource_type in _EXPERIMENT_KEYED and entity_elsewhere:
+        # Judged in its own workspace, header-less requests included (never wider than before #480).
         result = _resolve_in_entity_workspace(ctx, resource_type, resource_id, name, resource_workspace)
     else:
         result = walk_sources(_lookups(ctx, resource_type, resource_id, name), config.PERMISSION_SOURCE_ORDER, config.DEFAULT_MLFLOW_PERMISSION)
@@ -946,8 +1073,7 @@ def _resolve_in_entity_workspace(ctx: GrantContext, resource_type: str, resource
     caller's permission on that workspace. Experiment and scorer grants are keyed by an id MLflow
     keeps unique across workspaces, so their direct grants are the same rows either way.
     """
-    access = ctx.workspace_permission(workspace)
-    if access is None or not access.can_read:
+    if not ctx.can_read_workspace(workspace):
         return PermissionResult(NO_PERMISSIONS, "workspace-deny")
     result = walk_sources(_lookups(ctx, resource_type, resource_id, name, workspace), config.PERMISSION_SOURCE_ORDER, config.DEFAULT_MLFLOW_PERMISSION)
     return workspace_fallback(
@@ -993,7 +1119,7 @@ def sanitize_log_value(value: str) -> str:
     return str(value).replace("\n", "").replace("\r", "").replace("\t", "")
 
 
-def _is_not_found(error: Exception) -> bool:
+def is_not_found(error: Exception) -> bool:
     """Whether ``error`` is the store saying "no such row" — no grant, not a failure."""
     return isinstance(error, MlflowException) and error.error_code == ErrorCode.Name(RESOURCE_DOES_NOT_EXIST)
 
@@ -1053,7 +1179,7 @@ def resolve_workspace_permission(username: str, workspace: str, source_order: Op
         try:
             permission = lookup()
         except Exception as e:
-            if _is_not_found(e):
+            if is_not_found(e):
                 logger.debug("No %s workspace permission for %s@%s", source_label(source_name), sanitize_log_value(username), sanitize_log_value(workspace))
                 continue
             logger.warning(

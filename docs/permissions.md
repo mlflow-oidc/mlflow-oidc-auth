@@ -752,10 +752,70 @@ For workspace-specific permission behavior, see [Workspaces](workspaces).
 
 Key points:
 - Workspace permissions serve a dual role: workspace access control **and** resource-level fallback
-- When workspaces are enabled, `DEFAULT_MLFLOW_PERMISSION` is not used as a resource fallback — workspace permissions take that role
+- When workspaces are enabled, `DEFAULT_MLFLOW_PERMISSION` is not used as a resource fallback for a request that names a workspace — workspace permissions take that role. A request that names none (no `X-MLFLOW-WORKSPACE` header) keeps the global default in single checks; the permission-management lists of such a request are held to the served workspace (hidden without `READ` there, else capped at the caller's permission on it), so they can be narrower than the single check. This covers the experiment, registered model, prompt, gateway endpoint, gateway secret and gateway model definition lists; clients that send `X-MLFLOW-WORKSPACE` are unaffected. The registry membership checks and skill permissions are exceptions, see [Workspace Fallback](workspaces#workspace-permissions-as-resource-fallback).
 - With `MLFLOW_ENABLE_WORKSPACES=true` and `OIDC_WORKSPACE_DEFAULT_PERMISSION=EDIT`, users can update existing experiments/models through workspace fallback but cannot create new experiments/models (creation requires workspace `MANAGE`, unless `OIDC_WORKSPACE_CREATION_PERMISSION=EDIT`)
 - All workspace-isolated resources (experiments, models, webhooks, trash) are automatically scoped to the active workspace
 - Grants on a registered model, prompt or gateway resource belong to that resource's workspace, as MLflow keeps those names unique per workspace ([details](workspaces#grants-on-models-prompts-and-gateway-resources))
+
+## Keeping grants within a workspace
+
+With workspaces enabled, the creator of a resource holds `MANAGE` on it, and `MANAGE` lets a
+non-admin grant the resource to **any** user or group. A resource grant is decided before the
+workspace fallback, so a tenant can share its experiment with a principal that has no access to its
+workspace. `RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS=true` (default `false`) closes that:
+
+- A **non-admin** who creates or updates a user or group grant on a workspace-scoped resource is
+  refused with `403` (`PERMISSION_DENIED`, "Grant refused: the grantee cannot be granted access in this
+  workspace") unless the grantee holds at least `READ` on **the resource's workspace**. Nothing is written, and the
+  refusal is audited (`status: denied`).
+- The refusal text is the same whatever the reason (no access, a grantee that does not exist, or a
+  lookup that failed) and names neither the grantee nor the workspace; the reason is in the server log and
+  in the audit event only. A non-admin therefore cannot tell a principal that does not exist from one
+  outside the workspace, so the refusal does not enumerate users and groups. What remains is inherent to
+  the check: a grant that succeeds shows the grantee can read the workspace, so a `MANAGE` holder can test
+  whether a principal they name is a member of the workspace their resource is in (every attempt is
+  audited). Admins are not restricted and still get the `404`.
+- A create is refused for an outsider whatever the permission, `NO_PERMISSIONS` included, and looks exactly like
+  a missing grantee. So a deny grant for an outsider can only be created by an admin.
+- An update (`PATCH`) that does not raise a grant (lowering it, keeping its level, or setting
+  `NO_PERMISSIONS`) is allowed even for a grantee outside the workspace, so an owner can narrow a grant
+  that already reaches beyond it. Raising it stays refused. This only reveals principals that already hold a
+  grant on that resource, which the `MANAGE` holder can list anyway.
+- It covers experiments, scorers, registered models, prompts, MCP servers and skills, for users and
+  groups, on both create (`POST`) and update (`PATCH`). Admins are not restricted, deletes are never
+  refused, and regex (pattern) and gateway grants are admin-only already.
+- It has no effect unless `MLFLOW_ENABLE_WORKSPACES=true`. With it off, nothing changes.
+
+"Holds `READ` on the workspace" is what actually gives access, read through the same resolution the
+workspace fallback uses, in `PERMISSION_SOURCE_ORDER`: for a user, its own workspace grant, its groups'
+grants, its workspace patterns and its groups' patterns (`OIDC_WORKSPACE_DEFAULT_PERMISSION` is written
+as a workspace grant at sign-in, so it counts); for a group, the group's own workspace grant and
+its workspace patterns (`group` and `group-regex`). An admin grantee always passes, and an explicit
+`NO_PERMISSIONS` does not. The resource's workspace is the workspace the grant is written in
+(`X-MLFLOW-WORKSPACE`, else the default workspace) for registered models, prompts, MCP servers and
+skills, and the workspace the experiment itself lives in for experiments and scorers, whichever
+workspace the request names. If it cannot be determined, or the grantee's workspace permission cannot
+be read, the grant is refused.
+
+The check reads the database on every call: it does **not** use the workspace permission cache, so a
+workspace grant revoked a moment ago is not honoured, whatever `WORKSPACE_CACHE_TTL_SECONDS` and
+`PERMISSION_CACHE_TTL_SECONDS` say.
+
+For a **group** grantee the check is on the group's own workspace access (its workspace grant or
+workspace patterns), not on each member's: a group passes even when some of its members are explicitly
+denied on the workspace (for example a user `NO_PERMISSIONS` grant, with `user` first in
+`PERMISSION_SOURCE_ORDER`), and those members keep being denied by their own grant.
+
+**Residual limits.** A holder of `MANAGE` on the workspace can still grant an outsider access to the
+workspace itself (the tenant-manager role, by design), and then grant that principal resources; the
+setting only stops a resource owner without workspace `MANAGE` from sharing beyond the workspace.
+
+**Known limitation: write time only.** Grants that exist before the setting is switched on keep
+working, and are only refused when someone next updates them. To find them, list who holds a grant on
+each resource (`GET /api/2.0/mlflow/permissions/experiments/{id}/users` and `/groups`, and the
+equivalents for registered models, prompts, scorers, MCP servers and skills) and compare with the
+workspace's members (`GET /api/3.0/mlflow/permissions/workspaces/...`); revoke the ones that reach
+beyond the workspace.
 
 ## Restricting user and group listing
 
@@ -907,7 +967,7 @@ Upgrading from an earlier version affects you only if **all** of the following h
 - workspaces are disabled (`MLFLOW_ENABLE_WORKSPACES=false`), **and**
 - some users reach resources through the fallback rather than through a grant
 
-With workspaces enabled the global default is not used as a resource fallback at all — workspace permissions take that role — so workspace deployments are unaffected.
+With workspaces enabled the global default is not used as a resource fallback for requests that name a workspace — workspace permissions take that role — so such requests are unaffected. A request that names none still gets the global default in single checks; its permission-management lists are narrower (served-workspace gate and cap), see [Workspace Fallback](workspaces#workspace-permissions-as-resource-fallback).
 
 ### Keeping the previous behaviour
 
@@ -928,7 +988,7 @@ WARNING DEFAULT_MLFLOW_PERMISSION granted MANAGE on experiment=12 to alice
         because no explicit permission exists (1 such grants for experiment so far)
 ```
 
-Warnings are throttled (occurrences 1, 10, 100, 1000, …), so treat them as a signal to investigate, not a count. Enable `DEBUG` logging to see every occurrence with its resource and user.
+Warnings are throttled (occurrences 1, 10, 100, 1000, …), so treat them as a signal to investigate, not a count. Enable `DEBUG` logging to see every occurrence with its resource and user. With workspaces enabled, permission-management list requests that name no workspace (the lists of what a user can manage) do not count toward these counters or warnings, since they resolve many resources the caller did not name; single checks do.
 
 **2. Create the grants those users actually need.** For each resource that showed up, grant explicitly — to a user, a group, or a name-regex rule. Group and regex grants scale better than per-user ones:
 

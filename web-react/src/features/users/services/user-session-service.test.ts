@@ -27,7 +27,9 @@ describe("user-session-service", () => {
       },
     ];
     vi.mocked(apiUtils.request).mockResolvedValue({ sessions });
-    await expect(listUserSessions("bob@example.com")).resolves.toEqual(sessions);
+    await expect(listUserSessions("bob@example.com")).resolves.toEqual(
+      sessions,
+    );
     expect(apiUtils.request).toHaveBeenCalledWith(
       "/api/2.0/mlflow/users/bob%40example.com/sessions",
       expect.objectContaining({ method: "GET" }),

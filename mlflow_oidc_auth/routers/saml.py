@@ -37,6 +37,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
 from mlflow_oidc_auth.audit import emit_audit_event
+from mlflow_oidc_auth.auth_pools import raise_503_if_not_judged
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.provider_registry import ProviderConfig
@@ -378,18 +379,21 @@ async def _complete_saml_login(request: Request, provider: ProviderConfig, form:
     return RedirectResponse(url=redirect, status_code=302)
 
 
-def saml_logout_context(request: Request, session_id: Optional[str]) -> Optional[Tuple[ProviderConfig, Optional[SessionTokens]]]:
+async def saml_logout_context(request: Request, session_id: Optional[str]) -> Optional[Tuple[ProviderConfig, Optional[SessionTokens]]]:
     """The SAML provider and tokens behind ``session_id``, when a SAML login opened it.
 
     Read by ``/logout`` *before* it revokes the session — a revoked row no longer resolves.
-    Best effort: logout never fails over this.
+    Best effort: logout never fails over this, except that a pool or store that is unavailable raises a
+    retryable 503 (``HTTPException``) and the session is kept.
     """
     if not session_id:
         return None
     try:
         resolved = getattr(getattr(request, "state", None), "resolved_session", None)
         if resolved is None or getattr(resolved, "session_id", session_id) != session_id:
-            resolved = store.resolve_auth_session(session_id)
+            from mlflow_oidc_auth.routers.auth import resolve_session_row
+
+            resolved = await resolve_session_row(session_id)
         if resolved is None:
             return None
         provider = config.AUTH_PROVIDERS.by_id(resolved.provider_id or "")
@@ -400,7 +404,9 @@ def saml_logout_context(request: Request, session_id: Optional[str]) -> Optional
             tokens = None
         return provider, tokens
     except Exception as exc:
-        logger.debug("Could not read the session's SAML context for logout: %s", type(exc).__name__)
+        # Not judged: a retryable 503 that keeps the session, so single logout is not silently skipped.
+        raise_503_if_not_judged(exc)
+        logger.warning("Could not read the session's SAML context for logout: %s", type(exc).__name__)
         return None
 
 

@@ -79,6 +79,10 @@ class AppConfig:
         # they manage, so tenants sharing one server cannot list each other's users and groups
         # (docs/permissions.md#restricting-user-and-group-listing).
         self.RESTRICT_USER_AND_GROUP_LISTING = config_manager.get_bool("RESTRICT_USER_AND_GROUP_LISTING", default=False)
+        # Opt-in, workspaces only: a non-admin may create or update a user or group grant on a
+        # workspace-scoped resource only for a grantee holding READ on the resource's workspace, so a
+        # resource's owner cannot share it beyond its workspace (docs/permissions.md#keeping-grants-within-a-workspace).
+        self.RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS = config_manager.get_bool("RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", default=False)
         self.PERMISSION_SOURCE_ORDER = config_manager.get_list("PERMISSION_SOURCE_ORDER", default=["user", "group", "regex", "group-regex"])
 
         # Security settings (secrets - may come from Secrets Manager/Key Vault)
@@ -159,6 +163,13 @@ class AppConfig:
         # this, a hung IdP can block request threads until the OS-level TCP
         # timeout (~2 minutes), causing cascading auth failures.
         self.OIDC_HTTP_TIMEOUT_SECONDS = config_manager.get_int("OIDC_HTTP_TIMEOUT_SECONDS", default=10)
+        # Opt-in bounds on the authentication queues. 0 (the default) is unbounded.
+        self.BASIC_AUTH_MAX_QUEUED = config_manager.get_int("BASIC_AUTH_MAX_QUEUED", default=0)
+        self.AUTH_DB_MAX_QUEUED = config_manager.get_int("AUTH_DB_MAX_QUEUED", default=0)
+        self.AUTH_PROVISION_MAX_QUEUED = config_manager.get_int("AUTH_PROVISION_MAX_QUEUED", default=0)
+        for name in ("BASIC_AUTH_MAX_QUEUED", "AUTH_DB_MAX_QUEUED", "AUTH_PROVISION_MAX_QUEUED"):
+            if getattr(self, name) < 0:
+                raise ValueError(f"{name} must be 0 (unbounded) or a positive number, got {getattr(self, name)}")
         # TLS verification for OIDC discovery/JWKS and the token endpoint. Default True;
         # only disable for providers with self-signed certs in trusted networks.
         self.OIDC_VERIFY_SSL = config_manager.get_bool("OIDC_VERIFY_SSL", default=True)

@@ -288,6 +288,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/2.0/mlflow/permissions/groups/{group_name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a group
+         * @description Deletes a group, its memberships and every permission granted to it. Only admins can delete groups. A group, or a membership, that another source owns (SCIM, for example) is refused with 409 under MANAGED_BY_ENFORCEMENT=enforce unless the request says admin_override: true.
+         */
+        delete: operations["delete_group_api_2_0_mlflow_permissions_groups__group_name__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/2.0/mlflow/permissions/groups/{group_name}/experiment-patterns": {
         parameters: {
             query?: never;
@@ -3848,6 +3868,15 @@ export interface components {
             /** Username */
             username: string | null;
         };
+        /** Body_delete_group_api_2_0_mlflow_permissions_groups__group_name__delete */
+        Body_delete_group_api_2_0_mlflow_permissions_groups__group_name__delete: {
+            /**
+             * Admin Override
+             * @description Break glass: delete a group or memberships another source owns. Always audited.
+             * @default false
+             */
+            admin_override?: boolean;
+        };
         /** Body_delete_user_api_2_0_mlflow_users_delete */
         Body_delete_user_api_2_0_mlflow_users_delete: {
             /**
@@ -4376,6 +4405,12 @@ export interface components {
          * @description A group with its external id and member count (``GET /permissions/groups/details``).
          */
         GroupDetail: {
+            /**
+             * Directory Managed
+             * @description The group, or any of its memberships, is owned by a source other than manual (SCIM or a login)
+             * @default false
+             */
+            directory_managed: boolean;
             /**
              * External Id
              * @description Directory id, when provisioned
@@ -7314,6 +7349,63 @@ export interface operations {
             };
             /** @description Resource not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_group_api_2_0_mlflow_permissions_groups__group_name__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of the group to delete */
+                group_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["Body_delete_group_api_2_0_mlflow_permissions_groups__group_name__delete"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusMessageResponse"];
+                };
+            };
+            /** @description Forbidden - Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Refused by the ownership guard */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

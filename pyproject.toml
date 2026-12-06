@@ -123,8 +123,10 @@ oidc-auth = "mlflow_oidc_auth.app:app"
 [tool.setuptools.package-data]
 mlflow_oidc_auth = [
   "db/migrations/alembic.ini",
-  "hack/menu.html",
-  "hack/reauth.html",
+  # Every snippet: listing them one by one dropped redirect.html (#523), as it once dropped
+  # reauth.html (#255). A glob that wide would also ship untracked junk (.DS_Store), so it stays
+  # *.html; scripts/ci/check_wheel_contents.py fails the build if a tracked file of another type is missed.
+  "hack/*.html",
   "ui/**/*",
 ]
 
@@ -163,6 +165,7 @@ filterwarnings = [
 ]
 markers = [
   "integration: end-to-end tests that require a running server",
+  "legacy_refresher: tests of the legacy-token background scan, which run it for real (it is off in every other test)",
   "e2e: identity end-to-end tests against a real Keycloak and a real app server (tox -e e2e)",
 ]
 norecursedirs = [

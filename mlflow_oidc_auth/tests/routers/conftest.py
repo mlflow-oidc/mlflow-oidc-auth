@@ -136,7 +136,7 @@ def mock_store():
 
     store_mock.get_user_detail.side_effect = _get_user_detail
 
-    store_mock.authenticate_user.return_value = True
+    store_mock.check_user_token.return_value = True
 
     store_mock.list_users.return_value = [admin_user, regular_user, service_user]
     store_mock.list_usernames.return_value = [

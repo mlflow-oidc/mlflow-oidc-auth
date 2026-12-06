@@ -70,7 +70,7 @@ def mock_store():
 
     store_mock.get_user_profile.side_effect = _get_user_profile
 
-    store_mock.authenticate_user.side_effect = lambda username, password: {
+    store_mock.check_user_token.side_effect = lambda username, password: {
         ("admin@example.com", "admin_pass"): True,
         ("user@example.com", "user_pass"): True,
     }.get((username, password), False)

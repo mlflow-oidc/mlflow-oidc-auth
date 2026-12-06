@@ -40,6 +40,7 @@ from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.models import StatusMessageResponse, StatusOnlyResponse
 from mlflow_oidc_auth.repository.utils import validate_regex
 from mlflow_oidc_auth.utils import get_is_admin, get_username
+from mlflow_oidc_auth.utils.workspace_grant_guard import enforce_grantee_in_workspace
 
 from ._errors import mlflow_error_status
 
@@ -50,6 +51,9 @@ Args = SimpleNamespace
 
 Auth = Tuple[Tuple[str, Callable[..., Any]], ...]
 """``(parameter name, dependency)`` pairs: the route's authorization dependencies."""
+
+GRANT_GUARD_IS_ADMIN = "grant_guard_is_admin"
+"""Parameter of a create or update route that receives whether the caller is an admin, for the workspace grant guard."""
 
 AUDIT_ACTOR = "audit_actor"
 """Parameter of every auditing route that receives the caller's username from ``get_username``."""
@@ -164,6 +168,13 @@ class Route:
             store call; an invalid or ReDoS-prone regex is a 400 with the validator's reason.
         restate_params: Re-declare the path parameters after ``auth``, so a gate dependency's own
             parameter text does not replace the route's in the OpenAPI document.
+        grantee: ``(kind, path parameter)`` of the principal a create or update grants to, with kind
+            ``"user"`` or ``"group"``; with ``workspace`` it makes the route subject to
+            ``RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS`` (``utils/workspace_grant_guard.py``).
+        workspace: The workspace of the resource the grant is on, from the route's arguments; called
+            only when the guard applies.
+        current: The grantee's current permission on the resource (``None`` when it has none); lets an
+            update that does not raise a grant through for a grantee outside the workspace.
     """
 
     name: str
@@ -185,6 +196,9 @@ class Route:
     parse_id: bool = False
     check_regex: bool = False
     restate_params: bool = False
+    grantee: Optional[Tuple[str, str]] = None
+    workspace: Optional[Callable[[Args], Optional[str]]] = None
+    current: Optional[Callable[[Args], Optional[str]]] = None
 
 
 def _perform(route: Route, a: Args) -> Any:
@@ -194,6 +208,28 @@ def _perform(route: Route, a: Args) -> Any:
         event = f"permission.{route.op}"
         emit_audit_event(event, actor=getattr(a, AUDIT_ACTOR), resource_type=resource_type, resource_id=resource_id(a), detail=detail(a))
     return route.respond(a, result)
+
+
+async def _guard_grant(route: Route, a: Args) -> None:
+    """Apply the workspace grant guard of a guarded create or update, off the event loop."""
+    workspace_of = route.workspace
+    if route.grantee is not None and workspace_of is not None:
+        kind, param = route.grantee
+        resource_type, resource_id = (route.audit[0], route.audit[1](a)) if route.audit is not None else (route.name, None)
+        current = route.current
+        await enforce_grantee_in_workspace(
+            kind,
+            getattr(a, param),
+            lambda: workspace_of(a),
+            is_admin=bool(getattr(a, GRANT_GUARD_IS_ADMIN)),
+            actor=getattr(a, AUDIT_ACTOR, None),
+            op=route.op,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            requested=getattr(getattr(a, "permission_data", None), "permission", None),
+            detail=route.audit[2](a) if route.audit is not None else None,
+            existing=(lambda: current(a)) if current is not None else None,
+        )
 
 
 def _execute(route: Route, a: Args) -> Any:
@@ -256,6 +292,10 @@ def add_route(router: APIRouter, route: Route) -> Callable[..., Any]:
     gates = [dependency for _, dependency in route.auth if dependency not in (get_username, get_is_admin)]
     if route.op != "list" and not gates:
         raise ValueError(f"{route.name}: a {route.op} route on one grant needs an authorization dependency")
+    guarded = route.grantee is not None and route.workspace is not None
+    if route.op in ("create", "update") and not guarded and any(dependency is not check_admin_permission for dependency in gates):
+        # A route a non-admin can reach writes a grant the grantee's workspace access has to be checked for.
+        raise ValueError(f"{route.name}: a non-admin {route.op} route needs a grantee and a workspace for the workspace grant guard")
     kind = inspect.Parameter.POSITIONAL_OR_KEYWORD
     parameters = [inspect.Parameter(name, kind, default=Path(..., description=text), annotation=type_) for name, type_, text in route.params]
     if route.body is not None:
@@ -264,6 +304,8 @@ def add_route(router: APIRouter, route: Route) -> Callable[..., Any]:
     parameters += [inspect.Parameter(name, kind, default=Depends(dependency), annotation=Any) for name, dependency in route.auth]
     if route.restate_params:
         parameters.append(inspect.Parameter("restated_path_params", kind, default=Depends(_restating(route)), annotation=Any))
+    if guarded:
+        parameters.append(inspect.Parameter(GRANT_GUARD_IS_ADMIN, kind, default=Depends(get_is_admin), annotation=Any))
     if route.audit is not None:
         # The audit actor is the signed-in caller, resolved after the gate. It is not the gate's return
         # value: the manage checks return None (#474). FastAPI caches get_username per request.
@@ -273,7 +315,10 @@ def add_route(router: APIRouter, route: Route) -> Callable[..., Any]:
     async def endpoint(*args: Any, **kwargs: Any) -> Any:
         bound = signature.bind(*args, **kwargs)
         bound.apply_defaults()
-        return _execute(route, Args(**bound.arguments))
+        args = Args(**bound.arguments)
+        # Outside _execute's try: its refusal is a 403 of its own, not a failure of the store call.
+        await _guard_grant(route, args)
+        return _execute(route, args)
 
     endpoint.__signature__ = signature  # type: ignore[attr-defined]
     endpoint.__name__ = endpoint.__qualname__ = route.name
@@ -331,6 +376,8 @@ def exact_routes(
     message_model: Any = StatusMessageResponse,
     created: Optional[int] = 201,
     restate_params: bool = False,
+    workspace: Optional[Callable[[Args], Optional[str]]] = None,
+    current: Optional[Callable[[Args], Optional[str]]] = None,
 ) -> None:
     """Add the routes managing exact grants of one resource kind for a user or a group.
 
@@ -354,9 +401,15 @@ def exact_routes(
         message_model: Model of the create, update and delete messages.
         created: Success status of create.
         restate_params: See :class:`Route`; for a gate dependency that declares a path parameter.
+        workspace: The workspace of the resource a grant is on, from a route's arguments. Create and
+            update then refuse a non-admin's grant to a principal without READ on it when
+            ``RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS`` is on. Required for every route a non-admin can reach.
+        current: The grantee's current permission on the resource, from a route's arguments (``None`` when
+            it has none); an update that does not raise it is then allowed whatever the grantee's workspace access.
 
     Raises:
-        ValueError: From :func:`add_route`, if ``auth`` holds no gate dependency.
+        ValueError: From :func:`add_route`, if ``auth`` holds no gate dependency, or a create or
+            update a non-admin can reach has no ``workspace``.
     """
     who, noun, snake = subject.who, f"{subject.prefix}{label} permission", _snake(label)
     resource_key = keys[-1][0]
@@ -413,6 +466,9 @@ def exact_routes(
                 audit=audit,
                 failure=failure,
                 restate_params=restate_params,
+                grantee=(subject.word, subject.param) if op in ("create", "update") and workspace is not None else None,
+                workspace=workspace if op in ("create", "update") else None,
+                current=current if op == "update" else None,
             ),
         )
 

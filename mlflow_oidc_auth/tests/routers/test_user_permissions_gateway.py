@@ -443,7 +443,7 @@ class TestUserGatewayEndpointPermissionsList:
         with (
             patch(f"{_UP}.fetch_all_gateway_endpoints", return_value=endpoints),
             patch(
-                f"{_UP}.effective_gateway_endpoint_permission",
+                "mlflow_oidc_auth.utils.batch_permissions.resolve",
                 side_effect=[
                     _make_perm_result("MANAGE", "user"),
                     _make_perm_result("READ", "regex"),
@@ -464,7 +464,7 @@ class TestUserGatewayEndpointPermissionsList:
         with (
             patch(f"{_UP}.fetch_all_gateway_endpoints", return_value=endpoints),
             patch(
-                f"{_UP}.effective_gateway_endpoint_permission",
+                "mlflow_oidc_auth.utils.batch_permissions.resolve",
                 side_effect=[
                     _make_perm_result("READ", "user"),
                     _make_perm_result("NO_PERMISSIONS", "default"),
@@ -494,7 +494,7 @@ class TestUserGatewayModelDefinitionPermissionsList:
         with (
             patch(f"{_UP}.fetch_all_gateway_model_definitions", return_value=models),
             patch(
-                f"{_UP}.effective_gateway_model_definition_permission",
+                "mlflow_oidc_auth.utils.batch_permissions.resolve",
                 side_effect=[
                     _make_perm_result("MANAGE", "user"),
                     _make_perm_result("READ", "regex"),
@@ -514,7 +514,7 @@ class TestUserGatewayModelDefinitionPermissionsList:
         with (
             patch(f"{_UP}.fetch_all_gateway_model_definitions", return_value=models),
             patch(
-                f"{_UP}.effective_gateway_model_definition_permission",
+                "mlflow_oidc_auth.utils.batch_permissions.resolve",
                 side_effect=[
                     _make_perm_result("READ", "user"),
                     _make_perm_result("NO_PERMISSIONS", "default"),
@@ -544,7 +544,7 @@ class TestUserGatewaySecretPermissionsList:
         with (
             patch(f"{_UP}.fetch_all_gateway_secrets", return_value=secrets),
             patch(
-                f"{_UP}.effective_gateway_secret_permission",
+                "mlflow_oidc_auth.utils.batch_permissions.resolve",
                 side_effect=[
                     _make_perm_result("MANAGE", "user"),
                     _make_perm_result("READ", "regex"),
@@ -565,7 +565,7 @@ class TestUserGatewaySecretPermissionsList:
         with (
             patch(f"{_UP}.fetch_all_gateway_secrets", return_value=secrets),
             patch(
-                f"{_UP}.effective_gateway_secret_permission",
+                "mlflow_oidc_auth.utils.batch_permissions.resolve",
                 side_effect=[
                     _make_perm_result("READ", "user"),
                     _make_perm_result("NO_PERMISSIONS", "default"),
@@ -615,10 +615,8 @@ def test_list_other_user_resolves_the_target_only_for_manageable_resources(authe
     resolve = MagicMock(side_effect=lambda name, user: _make_perm_result("MANAGE" if name == manageable else "READ", "user"))
     with (
         patch(f"{_UP}.{fetch}", return_value=items),
-        patch(f"{_UP}.{resolver}", resolve),
-        patch(f"mlflow_oidc_auth.utils.permissions.{resolver}", resolve),
         # The caller's filter resolves every row against one bulk grant context (issue #460).
-        patch("mlflow_oidc_auth.utils.batch_permissions.resolve", side_effect=lambda ctx, resource_type, name: resolve(name, ctx.username)),
+        patch("mlflow_oidc_auth.utils.batch_permissions.resolve", side_effect=lambda ctx, resource_type, name, **kwargs: resolve(name, ctx.username)),
     ):
         resp = authenticated_client.get(f"{USER_BASE}/other@example.com/gateways/{path}")
     assert resp.status_code == 200
@@ -626,3 +624,34 @@ def test_list_other_user_resolves_the_target_only_for_manageable_resources(authe
     target_calls = [c for c in resolve.call_args_list if c.args[1] == "other@example.com"]
     assert [c.args[0] for c in target_calls] == [manageable]
     assert resolve.call_count == len(items) + 1
+
+
+class TestListingViewsRaiseOnStoreErrors:
+    """As on main: a listing view answers with a server error for a store failure; a missing row is only skipped."""
+
+    @staticmethod
+    def _get(client, error_for):
+        def decide(ctx, resource_type, name, **kwargs):
+            if name in error_for:
+                raise error_for[name]
+            return _make_perm_result("MANAGE", "user")
+
+        endpoints = [{"name": "ep-1"}, {"name": "bad"}, {"name": "ep-2"}]
+        with (
+            patch(f"{_UP}.fetch_all_gateway_endpoints", return_value=endpoints),
+            patch("mlflow_oidc_auth.utils.batch_permissions.resolve", side_effect=decide),
+        ):
+            return client.get(f"{USER_BASE}/user@example.com/gateways/endpoints")
+
+    def test_a_store_error_surfaces(self, admin_client):
+        from mlflow.exceptions import MlflowException
+
+        resp = self._get(admin_client, {"bad": MlflowException("database is down")})
+        assert resp.status_code >= 500
+
+    def test_a_missing_row_is_skipped(self, admin_client):
+        from mlflow.exceptions import MlflowException
+
+        resp = self._get(admin_client, {"bad": MlflowException("gone", RESOURCE_DOES_NOT_EXIST)})
+        assert resp.status_code == 200
+        assert [row["name"] for row in resp.json()] == ["ep-1", "ep-2"]

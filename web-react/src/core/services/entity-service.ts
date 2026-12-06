@@ -35,6 +35,16 @@ export const createGroup = async (
   return { message: data.message, status };
 };
 
+/**
+ * Delete a group with its memberships and every grant it holds, admin-only. A group or
+ * membership another source owns (SCIM) is refused with 409 unless `adminOverride` is set.
+ */
+export const deleteGroup = (groupName: string, adminOverride = false) =>
+  apiRequest("delete", "/api/2.0/mlflow/permissions/groups/{group_name}", {
+    path: { group_name: groupName },
+    body: { admin_override: adminOverride },
+  });
+
 export const fetchAllExperiments = (signal?: AbortSignal) =>
   apiRequest("get", "/api/2.0/mlflow/permissions/experiments", { signal });
 

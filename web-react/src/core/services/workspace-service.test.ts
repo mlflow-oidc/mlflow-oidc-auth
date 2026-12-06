@@ -53,16 +53,13 @@ describe("workspace-service", () => {
         description: "A test workspace",
       });
 
-      expect(mockRequest).toHaveBeenCalledWith(
-        "/api/3.0/mlflow/workspaces",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            name: "test-ws",
-            description: "A test workspace",
-          }),
-        },
-      );
+      expect(mockRequest).toHaveBeenCalledWith("/api/3.0/mlflow/workspaces", {
+        method: "POST",
+        body: JSON.stringify({
+          name: "test-ws",
+          description: "A test workspace",
+        }),
+      });
       expect(result).toEqual({
         name: "test-ws",
         description: "A test workspace",
@@ -81,13 +78,10 @@ describe("workspace-service", () => {
 
       await createWorkspace({ name: "minimal-ws" });
 
-      expect(mockRequest).toHaveBeenCalledWith(
-        "/api/3.0/mlflow/workspaces",
-        {
-          method: "POST",
-          body: JSON.stringify({ name: "minimal-ws" }),
-        },
-      );
+      expect(mockRequest).toHaveBeenCalledWith("/api/3.0/mlflow/workspaces", {
+        method: "POST",
+        body: JSON.stringify({ name: "minimal-ws" }),
+      });
     });
 
     it("passes default_artifact_root when provided", async () => {
@@ -104,16 +98,13 @@ describe("workspace-service", () => {
         default_artifact_root: "s3://my-bucket",
       });
 
-      expect(mockRequest).toHaveBeenCalledWith(
-        "/api/3.0/mlflow/workspaces",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            name: "test-ws",
-            default_artifact_root: "s3://my-bucket",
-          }),
-        },
-      );
+      expect(mockRequest).toHaveBeenCalledWith("/api/3.0/mlflow/workspaces", {
+        method: "POST",
+        body: JSON.stringify({
+          name: "test-ws",
+          default_artifact_root: "s3://my-bucket",
+        }),
+      });
     });
   });
 
@@ -207,7 +198,9 @@ describe("workspace-service", () => {
 
   describe("fetchWorkspaceUsers / fetchWorkspaceGroups", () => {
     it("keeps a grant whose permission is not a level, raw value intact", async () => {
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const warn = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => undefined);
       mockRequest.mockResolvedValue([
         { workspace: "ws1", username: "a", permission: "READ" },
         { workspace: "ws1", username: "b", permission: "OWNER" },
@@ -292,7 +285,9 @@ describe("workspace-service", () => {
     });
 
     it("counts rows without checking their permissions", async () => {
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const warn = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => undefined);
       mockRequest.mockImplementation((endpoint: string) =>
         Promise.resolve(
           endpoint.includes("/users")
