@@ -80,7 +80,7 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 # loop from what the lookups return. They add no statement to the per-request budget.
 _AUTH_POOL_RESERVED_FOR_OTHER_THREADS = 5  # the provisioning, basic-auth lookup and verification threads
 _AUTH_POOL_RESERVED_FOR_THE_REST = 5  # connections left for everything else in the process
-_AUTH_POOL_COMFORTABLE_CAPACITY = 18  # below this the auth pools leave the rest of the process short of connections
+_AUTH_POOL_COMFORTABLE_CAPACITY = 13  # below this the lookup pool falls under 3 threads; the default 15 does not warn
 
 
 def _db_pool_capacity() -> int:
