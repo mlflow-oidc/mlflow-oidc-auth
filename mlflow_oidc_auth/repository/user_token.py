@@ -25,6 +25,7 @@ from typing import Callable, List, Optional, Tuple
 
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import INTERNAL_ERROR, INVALID_PARAMETER_VALUE, INVALID_STATE, RESOURCE_ALREADY_EXISTS, RESOURCE_DOES_NOT_EXIST
+from sqlalchemy import and_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -126,12 +127,22 @@ class TokenCheck(str, Enum):
 
     OK = "ok"
     MALFORMED = "malformed"
-    UNKNOWN = "unknown_token"  # no such user, or no token with the presented prefix
+    UNKNOWN_USER = "unknown_user"  # no such account: the claimed username is attacker-typed text
+    UNKNOWN = "unknown_token"  # the account exists but holds no token with the presented prefix
     MISMATCH = "hash_mismatch"
     EXPIRED = "expired"
 
     def __bool__(self) -> bool:
         return self is TokenCheck.OK
+
+    @property
+    def account_exists(self) -> bool:
+        """Whether the claimed username named a real account, so it is safe to record as typed.
+
+        False for an unknown account and for ``MALFORMED``, where no lookup happened: the text in
+        the username field of such a request may be anything, a pasted secret included.
+        """
+        return self in (TokenCheck.UNKNOWN, TokenCheck.MISMATCH, TokenCheck.EXPIRED, TokenCheck.OK)
 
 
 @dataclass(frozen=True)
@@ -367,12 +378,24 @@ class UserTokenRepository:
         prefix = parse_prefix(plaintext)
         now = _now()
         with self._Session(read_only=False) as session:
-            query = session.query(SqlUserToken).join(SqlUser, SqlUser.id == SqlUserToken.user_id).filter(SqlUser.username == username)
+            # One statement, outer-joined from the user: "no such account" and "an account with no
+            # such token" come out of the same lookup, so the audit trail can tell them apart
+            # without a query the success path does not already make.
             if prefix is not None:
-                query = query.filter(SqlUserToken.token_prefix == prefix)
+                on_token = and_(SqlUserToken.user_id == SqlUser.id, SqlUserToken.token_prefix == prefix)
             else:
-                query = query.filter(SqlUserToken.token_prefix.is_(None))
-            row = query.order_by(SqlUserToken.id).first()
+                on_token = and_(SqlUserToken.user_id == SqlUser.id, SqlUserToken.token_prefix.is_(None))
+            found = (
+                session.query(SqlUser.id, SqlUserToken)
+                .select_from(SqlUser)
+                .outerjoin(SqlUserToken, on_token)
+                .filter(SqlUser.username == username)
+                .order_by(SqlUserToken.id)
+                .first()
+            )
+            if found is None:
+                return TokenCheck.UNKNOWN_USER
+            row = found[1]
             if row is None:
                 return TokenCheck.UNKNOWN
             if not check_password_hash(row.token_hash, plaintext):

@@ -143,8 +143,22 @@ _bearer_pending = 0
 _bearer_pending_lock = threading.Lock()
 
 
-class BearerAuthSaturated(Exception):
+class AuthUnavailable(Exception):
+    """A bearer token could not be *judged*, as opposed to judged invalid. Nothing is granted.
+
+    Retryable: the middleware answers 503 with ``Retry-After`` rather than 401, so a client does
+    not discard a good token because the identity provider is struggling. Raised only for the key
+    fetch path (a failed or slow fetch, a full pool) — never for anything about the token itself,
+    so a forged, expired or malformed token stays a 401.
+    """
+
+
+class BearerAuthSaturated(AuthUnavailable):
     """The pool for network-bound bearer validation is full; the token is refused (fail closed, retryable)."""
+
+
+class JwksUnavailable(AuthUnavailable):
+    """The identity provider's keys could not be fetched (network or HTTP error, timeout, backoff)."""
 
 
 # In-flight fetches and per-key history, keyed by ``(scope, cache_key)``, where ``scope`` names
@@ -985,12 +999,21 @@ async def validate_token_async(token: str, validator=None):
         The validated claims.
 
     Raises:
-        BearerAuthSaturated: The network-bound pool is full.
-        TimeoutError: Waiting for another caller's fetch took longer than the HTTP timeouts allow.
+        AuthUnavailable: The token could not be judged because its keys could not be fetched
+            (:class:`BearerAuthSaturated` when the pool is full, :class:`JwksUnavailable` for a
+            failed, slow or backed-off fetch). Not raised for any fault of the token itself.
         Exception: Whatever :func:`validate_token` raises for a token that does not validate.
     """
+    try:
+        return await _validate_token_async(token, validator or validate_token)
+    except (requests.exceptions.RequestException, TimeoutError) as e:
+        # Only the key-fetch path raises these: token content errors are joserfc's and ValueError.
+        raise JwksUnavailable(f"identity provider keys unavailable: {type(e).__name__}") from e
+
+
+async def _validate_token_async(token: str, validator):
+    """The body of :func:`validate_token_async`, before fetch failures are classified."""
     global _bearer_pending
-    validator = validator or validate_token
     deadline = time.monotonic() + _jwks_wait_limit()
     lead = None
     for _ in range(4):
@@ -1002,24 +1025,26 @@ async def validate_token_async(token: str, validator=None):
                 lead = need.lead
                 break
             await _wait_flight_async(need.flight, deadline - time.monotonic())
+    if lead is None:
+        # Still waiting on other callers' fetches after every retry, or told to fetch with nothing
+        # registered to lead: do not start an unleadered fetch in the pool. Not judged, not granted.
+        raise JwksUnavailable("identity provider keys not available yet")
 
     def release(_future) -> None:
         global _bearer_pending
         with _bearer_pending_lock:
             _bearer_pending -= 1
-        if lead is not None:
-            _abandon_flight(lead)
+        _abandon_flight(lead)
 
     with _bearer_pending_lock:
         saturated = _bearer_pending >= _BEARER_AUTH_MAX_QUEUED + _BEARER_AUTH_WORKERS
         if not saturated:
             _bearer_pending += 1
     if saturated:
-        if lead is not None:
-            _abandon_flight(lead)
+        _abandon_flight(lead)
         raise BearerAuthSaturated("too many bearer validations are waiting on the identity provider")
     # Submitted directly, and released by the future's own completion: a cancelled caller that
     # leaves a running validation behind keeps its slot until the thread is actually free.
-    work = _BEARER_AUTH_EXECUTOR.submit(_run_as_leader, validator, token, lead) if lead is not None else _BEARER_AUTH_EXECUTOR.submit(validator, token)
+    work = _BEARER_AUTH_EXECUTOR.submit(_run_as_leader, validator, token, lead)
     work.add_done_callback(release)
     return await asyncio.wrap_future(work)

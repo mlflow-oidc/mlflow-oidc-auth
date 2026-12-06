@@ -108,14 +108,15 @@ logged at INFO (`Basic auth credentials rejected for '<username>' (<reason>)`) a
 
 | Reason | Meaning |
 |---|---|
-| `unknown_token` | No such user, or no token with the presented prefix |
+| `unknown_user` | No such account |
+| `unknown_token` | The account exists but holds no token with the presented prefix |
 | `hash_mismatch` | The prefix matched a token of that user, but the secret is wrong |
 | `expired` | The token matched but has expired |
 | `malformed` | An empty or non-string secret |
 | `invalid` | The store returned a plain failure with no reason (a store that predates the reasons) |
 
 The username is the one the caller claimed; it may not exist or may belong to someone else, so
-it is recorded as `detail.claimed_username` (a value that does not look like a username — over 254 characters, shaped like an access token, or a long opaque string without `@`, such as a token pasted into the username field by mistake — is replaced by its first four characters, its length and a short SHA-256 prefix, in the log as well as the audit event), never as the event's actor (which is `anonymous`) or
+it is recorded as `detail.claimed_username` only when the store says the name is a real account. For an unknown account, or an empty secret (`malformed`), the field is `redacted(len=N,sha256=XXXXXXXX)` — the length and a short hash, no leading characters — in the log as well as the audit event. People paste passwords and tokens into the username field and no text heuristic can tell those from a name, so the rule is by fact; it costs no query, because the account lookup already happens in the credential check. The value is recorded in `detail`, never as the event's actor (which is `anonymous`) or
 resource. `detail.client` carries the caller's address when known: the address forwarded by a trusted proxy when `TRUSTED_PROXIES` is configured and the connection comes from one, otherwise the direct peer (which behind a proxy is the proxy itself). The secret is never logged.
 
 Audit events are rate-limited, separately from the other `auth.denied_*` events
@@ -136,9 +137,21 @@ audit trail.
 
 ## Bearer requests fail with 503 TEMPORARILY_UNAVAILABLE
 
-The identity provider's key fetch is slow or down and the bounded pool that runs it is full. The
-request was not judged and nothing was granted; the response carries `Retry-After`. Check the
-reachability of the IdP's discovery and JWKS URLs and `OIDC_HTTP_TIMEOUT_SECONDS`.
+The token was not judged, so nothing was granted and the client should retry (the response carries
+`Retry-After`). A bad, expired or forged token is still a 401. The 503 means the identity
+provider's signing keys could not be had, for one of these reasons:
+
+- the discovery or JWKS fetch failed (a network or HTTP error, or a timeout) — and callers fail
+  fast with that error for up to 5 seconds afterwards rather than each retrying against an IdP
+  that is down;
+- a request waited longer than `2 * OIDC_HTTP_TIMEOUT_SECONDS + 5` seconds on a fetch already in
+  progress;
+- the bounded pool that performs fetches is full.
+
+Tokens whose keys are already cached are unaffected. Check that the IdP's discovery and JWKS URLs
+are reachable from the server and `OIDC_HTTP_TIMEOUT_SECONDS`. The FastAPI endpoints answer the
+same 503 with `Retry-After`; their body is FastAPI's `{"detail": ...}` rather than MLflow's error
+shape.
 
 ## Artifact downloads are slow
 

@@ -1,5 +1,5 @@
 from flask import Response, jsonify, make_response
-from mlflow.protos.databricks_pb2 import INTERNAL_ERROR, INVALID_PARAMETER_VALUE, PERMISSION_DENIED, UNAUTHENTICATED, ErrorCode
+from mlflow.protos.databricks_pb2 import INTERNAL_ERROR, INVALID_PARAMETER_VALUE, PERMISSION_DENIED, TEMPORARILY_UNAVAILABLE, UNAUTHENTICATED, ErrorCode
 
 
 def make_auth_required_response() -> Response:
@@ -18,6 +18,21 @@ def make_basic_auth_response() -> Response:
     response = _json_error(401, UNAUTHENTICATED, None, "Authentication required. See https://github.com/mlflow-oidc/mlflow-oidc-auth")
     response.headers["WWW-Authenticate"] = 'Basic realm="mlflow"'
     return response
+
+
+#: What a caller is told when its bearer token could not be judged (the key fetch is failing, slow or
+#: saturated). Retryable, unlike a 401: the token may be perfectly good.
+AUTH_UNAVAILABLE_MESSAGE = "Authentication temporarily unavailable. Please retry."
+AUTH_UNAVAILABLE_RETRY_AFTER_SECONDS = 5
+
+
+def auth_unavailable_body() -> dict:
+    """The 503 body for a bearer token that could not be judged: MLflow's shape plus FastAPI's ``detail``.
+
+    Returns:
+        ``{"error_code": "TEMPORARILY_UNAVAILABLE", "message": ..., "detail": ...}``.
+    """
+    return {**mlflow_error_body(TEMPORARILY_UNAVAILABLE, AUTH_UNAVAILABLE_MESSAGE), "detail": AUTH_UNAVAILABLE_MESSAGE}
 
 
 def mlflow_error_body(error_code: int, message: str) -> dict:

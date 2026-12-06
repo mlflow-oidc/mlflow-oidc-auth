@@ -5,8 +5,9 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBasic, HTTPBasicC
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE, UNAUTHENTICATED
 
-from mlflow_oidc_auth.auth import validate_token, validate_token_async
+from mlflow_oidc_auth.auth import AuthUnavailable, validate_token, validate_token_async
 from mlflow_oidc_auth.logger import get_logger
+from mlflow_oidc_auth.responses.client_error import AUTH_UNAVAILABLE_MESSAGE, AUTH_UNAVAILABLE_RETRY_AFTER_SECONDS
 from mlflow_oidc_auth.store import store
 from mlflow_oidc_auth.utils.oidc_field_extraction import extract_username, BEARER_TOKEN_SOURCE
 
@@ -108,6 +109,12 @@ async def get_username_from_bearer_token(credentials: Optional[HTTPAuthorization
     --------
     Optional[str]
         The authenticated username or None if token is not provided or invalid.
+
+    Raises:
+    -------
+    HTTPException
+        503 with ``Retry-After`` when the token could not be judged because the identity
+        provider's keys are unavailable (not for an invalid token, which returns None).
     """
     if not credentials:
         return None
@@ -120,6 +127,15 @@ async def get_username_from_bearer_token(credentials: Optional[HTTPAuthorization
             return username
         if error_msg:
             logger.debug(f"Error extracting username from bearer token: {error_msg}")
+    except AuthUnavailable as e:
+        # Not judged (the IdP's keys could not be had), which is not the same as an invalid token:
+        # retryable, and nothing is granted.
+        logger.warning("Bearer validation refused, keys unavailable: %s", type(e).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=AUTH_UNAVAILABLE_MESSAGE,
+            headers={"Retry-After": str(AUTH_UNAVAILABLE_RETRY_AFTER_SECONDS)},
+        ) from e
     except Exception as e:
         logger.debug(f"Error validating bearer token: {e}")
 

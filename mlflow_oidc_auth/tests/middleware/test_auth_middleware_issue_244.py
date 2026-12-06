@@ -25,7 +25,7 @@ def _fresh_denial_cache():
     def reset():
         mw._denial_audit_seen.clear()
         mw._bad_credentials_seen.clear()
-        mw._bad_credentials_window.update(start=0.0, count=0, suppressed=0, marked=False)
+        mw._bad_credentials_window.update(start=None, count=0, suppressed=0, marked=False)
 
     reset()
     yield
@@ -43,7 +43,7 @@ def _needs_fetch_once(inner):
         from mlflow_oidc_auth.auth import _jwks_offline, JwksNeedsFetch
 
         if _jwks_offline.get():
-            raise JwksNeedsFetch("miss")
+            raise JwksNeedsFetch("miss", lead=auth_module._JwksFlight())
         return inner(token)
 
     return validate
@@ -106,7 +106,7 @@ class TestBearerValidationOffTheLoop:
 
 class TestFailedBasicAuthCredentials:
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("outcome", [TokenCheck.MALFORMED, TokenCheck.UNKNOWN, TokenCheck.MISMATCH, TokenCheck.EXPIRED, False])
+    @pytest.mark.parametrize("outcome", [TokenCheck.MALFORMED, TokenCheck.UNKNOWN_USER, TokenCheck.UNKNOWN, TokenCheck.MISMATCH, TokenCheck.EXPIRED, False])
     async def test_every_reason_gets_the_same_client_answer_and_its_own_audit_reason(self, middleware, outcome):
         store = MagicMock()
         store.check_user_token.return_value = outcome
@@ -119,7 +119,11 @@ class TestFailedBasicAuthCredentials:
         # The claimed name is data, never the actor: anyone could otherwise write audit events as any user.
         assert kwargs["actor"] == "anonymous"
         assert "resource_id" not in kwargs
-        assert kwargs["detail"]["claimed_username"] == "mallory@example.com"
+        if outcome in (TokenCheck.UNKNOWN, TokenCheck.MISMATCH, TokenCheck.EXPIRED):
+            assert kwargs["detail"]["claimed_username"] == "mallory@example.com"  # a real account: as typed
+        else:
+            assert kwargs["detail"]["claimed_username"].startswith("redacted(len=19,sha256=")
+            assert "mallory" not in repr(kwargs)
         assert kwargs["status"] == "denied"
         assert kwargs["detail"]["reason"] == (outcome.value if isinstance(outcome, TokenCheck) else "invalid")
         assert kwargs["detail"]["client"] == "203.0.113.9"
@@ -237,22 +241,47 @@ class TestFailedBasicAuthCredentials:
         assert details[1]["repeats"] == 4
 
     @pytest.mark.asyncio
-    async def test_a_token_pasted_as_the_username_is_never_logged_or_audited_in_full(self, middleware, caplog):
+    async def test_a_secret_typed_as_the_username_is_never_recorded_in_clear(self, middleware, caplog):
+        secrets = [
+            "mlf_deadbeef_ThisIsTheWholeSecretValue0123456789",
+            "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl",
+            "AbCdEfGhIjKlMnOpQrStUvWx",  # a 24-character legacy token
+            "hunter2",  # a short password
+            "p@ssw0rd!",  # a secret containing '@'
+            "a" * 300 + "@example.com",
+        ]
         store = MagicMock()
-        store.check_user_token.return_value = TokenCheck.UNKNOWN
-        pasted = "mlf_deadbeef_ThisIsTheWholeSecretValue0123456789"
-        jwt_like = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl"
+        store.check_user_token.side_effect = lambda username, password: TokenCheck.UNKNOWN if username == "alice@example.com" else TokenCheck.UNKNOWN_USER
         with caplog.at_level(logging.DEBUG, logger="uvicorn"), patch.object(mw, "store", store), patch.object(mw, "emit_audit_event") as emit:
-            await middleware._authenticate_basic_auth(_basic(pasted, "x"))
-            await middleware._authenticate_basic_auth(_basic(jwt_like, "x"))
-            await middleware._authenticate_basic_auth(_basic("a" * 300 + "@example.com", "x"))
+            for secret in secrets:
+                await middleware._authenticate_basic_auth(_basic(secret, "x"))
             await middleware._authenticate_basic_auth(_basic("alice@example.com", "x"))
-        recorded = repr(emit.call_args_list) + caplog.text
-        assert "ThisIsTheWholeSecretValue" not in recorded
-        assert jwt_like.lower() not in recorded
-        assert "a" * 300 not in recorded
-        assert "alice@example.com" in recorded, "an ordinary username is recorded as typed"
-        assert "sha256=" in recorded and "len=" in recorded
+        recorded = (repr(emit.call_args_list) + caplog.text).lower()
+        for secret in secrets:
+            assert secret.lower() not in recorded
+        assert "hunter" not in recorded and "p@ss" not in recorded and "abcd" not in recorded, "no leading characters either"
+        assert "alice@example.com" in recorded, "a real account is recorded as typed"
+        assert recorded.count("redacted(len=") >= len(secrets)
+
+    @pytest.mark.asyncio
+    async def test_an_audit_failure_does_not_change_the_answer(self, middleware):
+        store = MagicMock()
+        store.check_user_token.return_value = TokenCheck.MISMATCH
+        with patch.object(mw, "store", store), patch.object(mw, "emit_audit_event", side_effect=RuntimeError("audit sink down")):
+            result = await middleware._authenticate_basic_auth(_basic("a@example.com", "x"))
+        assert result == (False, None, "Invalid basic auth credentials")
+
+    def test_the_first_failure_starts_a_window_even_when_the_monotonic_clock_is_low(self):
+        mw._bad_credentials_window.update(start=None, count=0, suppressed=0, marked=False)
+        with patch.object(mw.time, "monotonic", return_value=5.0):
+            emit, notices, _ = mw._should_audit_bad_credentials("a@example.com", "hash_mismatch")
+            assert emit and not notices
+            assert mw._bad_credentials_window["start"] == 5.0
+            # ...and the budget then applies inside it, instead of a window that "never opened".
+            for i in range(mw.BAD_CREDENTIALS_AUDIT_BUDGET - 1):
+                mw._should_audit_bad_credentials(f"u{i}@example.com", "unknown_user")
+            emit, notices, _ = mw._should_audit_bad_credentials("late@example.com", "unknown_user")
+            assert not emit and notices[0]["state"] == "budget_exceeded"
 
     def test_the_sync_check_falls_back_to_authenticate_user_without_check_user_token(self):
         store = MagicMock(spec=["authenticate_user"])
@@ -268,7 +297,7 @@ class TestSaturationAnswersRetryable503:
     @pytest.mark.asyncio
     async def test_the_bearer_path_reports_unavailable_not_invalid(self, middleware):
         async def saturated(token, validator=None):
-            raise mw.BearerAuthSaturated("full")
+            raise auth_module.BearerAuthSaturated("full")
 
         with patch.object(mw, "validate_token_async", saturated):
             result = await middleware._authenticate_bearer_token("Bearer tok")
@@ -286,10 +315,57 @@ class TestSaturationAnswersRetryable503:
             return {}
 
         async def saturated(token, validator=None):
-            raise mw.BearerAuthSaturated("full")
+            raise auth_module.BearerAuthSaturated("full")
 
         with patch.object(mw, "validate_token_async", saturated):
             response = TestClient(app).get("/api/2.0/mlflow/experiments/search", headers={"Authorization": "Bearer tok"})
         assert response.status_code == 503
         assert response.headers["Retry-After"] == str(mw._UNAVAILABLE_RETRY_AFTER_SECONDS)
         assert response.json()["error_code"] == "TEMPORARILY_UNAVAILABLE"
+
+
+class TestNotJudgedAnswersRetryable503:
+    @pytest.mark.asyncio
+    async def test_a_failed_key_fetch_reports_unavailable_not_invalid(self, middleware):
+        async def failing(token, validator=None):
+            raise auth_module.JwksUnavailable("idp down")
+
+        with patch.object(mw, "validate_token_async", failing):
+            assert await middleware._authenticate_bearer_token("Bearer tok") == (False, None, mw._UNAVAILABLE_MESSAGE)
+
+    @pytest.mark.asyncio
+    async def test_a_bad_token_is_still_invalid(self, middleware):
+        async def invalid(token, validator=None):
+            raise ValueError("bad")
+
+        with patch.object(mw, "validate_token_async", invalid):
+            assert await middleware._authenticate_bearer_token("Bearer tok") == (False, None, "Invalid token")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [auth_module.BearerAuthSaturated("full"), auth_module.JwksUnavailable("down")])
+    async def test_the_fastapi_dependency_answers_503_with_retry_after(self, error):
+        from fastapi import HTTPException
+        from fastapi.security import HTTPAuthorizationCredentials
+
+        from mlflow_oidc_auth.utils import request_helpers_fastapi as helpers
+
+        async def unavailable(token, validator=None):
+            raise error
+
+        with patch.object(helpers, "validate_token_async", unavailable):
+            with pytest.raises(HTTPException) as caught:
+                await helpers.get_username_from_bearer_token(HTTPAuthorizationCredentials(scheme="Bearer", credentials="t"))
+        assert caught.value.status_code == 503
+        assert caught.value.headers["Retry-After"] == str(mw._UNAVAILABLE_RETRY_AFTER_SECONDS)
+
+    @pytest.mark.asyncio
+    async def test_the_fastapi_dependency_still_returns_none_for_an_invalid_token(self):
+        from fastapi.security import HTTPAuthorizationCredentials
+
+        from mlflow_oidc_auth.utils import request_helpers_fastapi as helpers
+
+        async def invalid(token, validator=None):
+            raise ValueError("bad")
+
+        with patch.object(helpers, "validate_token_async", invalid):
+            assert await helpers.get_username_from_bearer_token(HTTPAuthorizationCredentials(scheme="Bearer", credentials="t")) is None

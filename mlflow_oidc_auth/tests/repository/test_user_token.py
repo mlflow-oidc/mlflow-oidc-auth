@@ -405,7 +405,9 @@ class TestCheckReasons:
         assert repo.check(ALICE, plaintext) is TokenCheck.OK
         assert repo.check(ALICE, wrong) is TokenCheck.MISMATCH
         assert repo.check(ALICE, expired) is TokenCheck.EXPIRED
-        assert repo.check("nobody@example.com", plaintext) is TokenCheck.UNKNOWN
+        assert repo.check("nobody@example.com", plaintext) is TokenCheck.UNKNOWN_USER
+        assert repo.check(ALICE, "mlf_00000000_" + "x" * 43) is TokenCheck.UNKNOWN  # a real account, no such token
+        assert TokenCheck.UNKNOWN.account_exists and not TokenCheck.UNKNOWN_USER.account_exists and not TokenCheck.MALFORMED.account_exists
         assert repo.check(ALICE, "") is TokenCheck.MALFORMED
         assert repo.authenticate(ALICE, plaintext) is True
         assert repo.authenticate(ALICE, wrong) is False

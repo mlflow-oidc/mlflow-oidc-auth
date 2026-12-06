@@ -20,12 +20,12 @@ from cachetools import TTLCache
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from mlflow.exceptions import MlflowException
-from mlflow.protos.databricks_pb2 import PERMISSION_DENIED, RESOURCE_DOES_NOT_EXIST, TEMPORARILY_UNAVAILABLE, UNAUTHENTICATED, ErrorCode
+from mlflow.protos.databricks_pb2 import PERMISSION_DENIED, RESOURCE_DOES_NOT_EXIST, UNAUTHENTICATED, ErrorCode
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
 from mlflow_oidc_auth.audit import emit_audit_event
-from mlflow_oidc_auth.auth import BearerAuthSaturated, validate_token, validate_token_async
+from mlflow_oidc_auth.auth import AuthUnavailable, validate_token, validate_token_async
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.entities.auth_context import (
     AUTH_CONTEXT_KEY,
@@ -39,8 +39,13 @@ from mlflow_oidc_auth.group_patterns import BY_PATTERN, admitting_rule, normaliz
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.middleware.proxy_headers_middleware import client_address
 from mlflow_oidc_auth.middleware.route_path import is_unprotected_route, routed_path
-from mlflow_oidc_auth.repository.user_token import TOKEN_SCHEME, TokenCheck, parse_prefix
-from mlflow_oidc_auth.responses.client_error import mlflow_error_body
+from mlflow_oidc_auth.repository.user_token import TokenCheck
+from mlflow_oidc_auth.responses.client_error import (
+    AUTH_UNAVAILABLE_MESSAGE,
+    AUTH_UNAVAILABLE_RETRY_AFTER_SECONDS,
+    auth_unavailable_body,
+    mlflow_error_body,
+)
 from mlflow_oidc_auth.routers._prefix import API_PATH_PREFIXES
 from mlflow_oidc_auth.store import store
 from mlflow_oidc_auth.utils.group_detection import call_group_detection_plugin
@@ -54,8 +59,8 @@ logger = get_logger()
 # without ``WWW-Authenticate: Basic`` on purpose: the plugin's own UI calls /api and /ajax-api from
 # the browser, which would answer that header on an expired session with its native login dialog.
 _AUTHENTICATION_REQUIRED = {**mlflow_error_body(UNAUTHENTICATED, "Authentication required"), "detail": "Authentication required"}
-_UNAVAILABLE_MESSAGE = "Authentication temporarily unavailable. Please retry."
-_UNAVAILABLE_RETRY_AFTER_SECONDS = 5
+_UNAVAILABLE_MESSAGE = AUTH_UNAVAILABLE_MESSAGE
+_UNAVAILABLE_RETRY_AFTER_SECONDS = AUTH_UNAVAILABLE_RETRY_AFTER_SECONDS
 _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 
 # Basic auth used to run synchronously on the ASGI event loop, which limited each worker to one
@@ -127,31 +132,28 @@ DENIAL_AUDIT_EVENTS = {
 }
 
 
-def _claimed_for_record(username: str) -> str:
+def _claimed_for_record(username: str, known_account: bool) -> str:
     """The claimed username as it may be logged or audited.
 
-    Whatever the caller typed in the username field, which is sometimes a token pasted there by
-    mistake. Anything that does not look like a username — over 254 characters, shaped like an
-    access token (``mlf_<prefix>_<secret>``), or a long opaque string with no ``@`` (a JWT, an API
-    key) — is replaced by its first four characters, its length and a short SHA-256 prefix, which
-    is enough to correlate repeats without recording the secret.
+    It is whatever the caller typed in the username field, and people paste secrets there: a
+    legacy 24-character token, a password, a secret that happens to contain ``@``. No text
+    heuristic separates those from a username, so the rule is by fact, not by shape: the name is
+    recorded as typed only when the store says it is a real account. Anything else is reduced to
+    its length and a short SHA-256 prefix — no leading characters — enough to correlate repeats
+    without recording any of it.
 
     Parameters:
         username: The claimed, lower-cased username.
+        known_account: ``TokenCheck.account_exists`` of the outcome, taken from the lookup that
+            already ran (no extra query).
 
     Returns:
-        ``username`` itself, or the redacted form ``abcd...(len=N,sha256=XXXXXXXX)``.
+        ``username`` for a real account, otherwise ``redacted(len=N,sha256=XXXXXXXX)``.
     """
-    looks_like_secret = (
-        len(username) > 254
-        or username.startswith(f"{TOKEN_SCHEME}_".lower())
-        or parse_prefix(username) is not None
-        or (len(username) >= 32 and "@" not in username)
-    )
-    if not looks_like_secret:
+    if known_account and len(username) <= 254:
         return username
     digest = hashlib.sha256(username.encode("utf-8", "replace")).hexdigest()[:8]
-    return f"{username[:4]}...(len={len(username)},sha256={digest})"
+    return f"redacted(len={len(username)},sha256={digest})"
 
 
 # A revoked-but-unexpired cookie keeps arriving: a browser tab left open on the SPA issues
@@ -182,7 +184,7 @@ _bad_credentials_seen: "OrderedDict[tuple, list]" = OrderedDict()
 _bad_credentials_lock = threading.Lock()
 # ``suppressed`` counts events dropped for want of budget; ``marked`` is set once the window's
 # "budget exceeded" marker has been emitted, so the loss is visible without being another flood.
-_bad_credentials_window = {"start": 0.0, "count": 0, "suppressed": 0, "marked": False}
+_bad_credentials_window = {"start": None, "count": 0, "suppressed": 0, "marked": False}
 
 
 def _should_audit_bad_credentials(claimed: str, reason: str) -> Tuple[bool, list, int]:
@@ -206,7 +208,9 @@ def _should_audit_bad_credentials(claimed: str, reason: str) -> Tuple[bool, list
     notices: list = []
     with _bad_credentials_lock:
         window = _bad_credentials_window
-        if now - window["start"] >= DENIAL_AUDIT_WINDOW_SECONDS:
+        # ``start`` is None until the first failure: a fixed 0.0 would make a monotonic clock that
+        # reads under 60 (a recently booted host) look as if the first window had not yet closed.
+        if window["start"] is None or now - window["start"] >= DENIAL_AUDIT_WINDOW_SECONDS:
             if window["suppressed"]:
                 notices.append({"state": "window_closed", "suppressed": window["suppressed"], "budget": BAD_CREDENTIALS_AUDIT_BUDGET})
             window.update(start=now, count=0, suppressed=0, marked=False)
@@ -595,7 +599,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 logger.debug(f"User {username} authenticated via basic auth")
                 return True, username.lower(), ""
             else:
-                self._record_bad_credentials(username.lower(), outcome, client)
+                try:
+                    self._record_bad_credentials(username.lower(), outcome, client)
+                except Exception as audit_error:  # an audit failure must never change the answer
+                    logger.debug("Recording failed basic-auth credentials failed: %s", type(audit_error).__name__)
                 # The same generic answer whatever the reason: telling "no such token" from
                 # "wrong secret" from "expired" would let a caller enumerate accounts.
                 return False, None, "Invalid basic auth credentials"
@@ -623,7 +630,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             None.
         """
         reason = getattr(outcome, "value", None) or "invalid"
-        claimed = _claimed_for_record(username)
+        claimed = _claimed_for_record(username, bool(getattr(outcome, "account_exists", False)))
         emit, notices, repeats = _should_audit_bad_credentials(claimed, reason)
         for notice in notices:
             logger.warning(
@@ -953,9 +960,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
             _BEARER_IDENTITY.set((provider, subject.strip() if isinstance(subject, str) else ""))
             logger.debug(f"User {username} authenticated via bearer token")
             return True, username, ""
-        except BearerAuthSaturated:
-            # Retryable, unlike a bad token: the caller may well be valid. Still a refusal.
-            logger.warning("Bearer validation refused: the identity-provider key fetch pool is saturated")
+        except AuthUnavailable as e:
+            # Not judged, as opposed to invalid: the identity provider's keys could not be had (or
+            # the pool that fetches them is full). Retryable, unlike a bad token; still a refusal.
+            logger.warning("Bearer validation refused, keys unavailable: %s", type(e).__name__)
             return False, None, _UNAVAILABLE_MESSAGE
         except Exception as e:
             logger.warning("Bearer auth error: %s: %s", type(e).__name__, e)
@@ -1327,7 +1335,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 # "invalid credentials" and make a client drop a good one.
                 return JSONResponse(
                     status_code=503,
-                    content={**mlflow_error_body(TEMPORARILY_UNAVAILABLE, _UNAVAILABLE_MESSAGE), "detail": _UNAVAILABLE_MESSAGE},
+                    content=auth_unavailable_body(),
                     headers={"Retry-After": str(_UNAVAILABLE_RETRY_AFTER_SECONDS)},
                 )
             return await self._deny(request, path)

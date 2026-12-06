@@ -394,7 +394,7 @@ class TestValidateTokenAsync:
 
         def validator(token):
             if auth._jwks_offline.get():
-                raise auth.JwksNeedsFetch("miss")
+                raise auth.JwksNeedsFetch("miss", lead=auth._JwksFlight())
             names.append(threading.current_thread().name)
             return {"sub": "x"}
 
@@ -407,7 +407,7 @@ class TestValidateTokenAsync:
         monkeypatch.setattr(auth, "_bearer_pending", auth._BEARER_AUTH_MAX_QUEUED + auth._BEARER_AUTH_WORKERS)
 
         def validator(token):
-            raise auth.JwksNeedsFetch("miss")
+            raise auth.JwksNeedsFetch("miss", lead=auth._JwksFlight())
 
         with pytest.raises(auth.BearerAuthSaturated):
             await auth.validate_token_async("t", validator)
@@ -416,7 +416,7 @@ class TestValidateTokenAsync:
     async def test_the_pending_count_is_released_when_validation_fails(self):
         def validator(token):
             if auth._jwks_offline.get():
-                raise auth.JwksNeedsFetch("miss")
+                raise auth.JwksNeedsFetch("miss", lead=auth._JwksFlight())
             raise ValueError("bad token")
 
         with pytest.raises(ValueError):
@@ -439,7 +439,7 @@ class TestBadSignatureIsLoggedOnce:
 
         def keys(provider, force_refresh=False):
             if force_refresh and auth._jwks_offline.get():
-                raise auth.JwksNeedsFetch("refresh needed")
+                raise auth.JwksNeedsFetch("refresh needed", lead=auth._JwksFlight())
             return {"keys": []}
 
         with (
@@ -465,7 +465,7 @@ class TestRequestHelperUsesTheSharedAsyncValidator:
 
         def validator(token):
             if auth._jwks_offline.get():
-                raise auth.JwksNeedsFetch("miss")
+                raise auth.JwksNeedsFetch("miss", lead=auth._JwksFlight())
             names.append(threading.current_thread().name)
             return {"email": "u@example.com"}
 
@@ -521,7 +521,7 @@ class TestSlotsAndWaiters:
 
         def validator(token):
             if auth._jwks_offline.get():
-                raise auth.JwksNeedsFetch("miss")
+                raise auth.JwksNeedsFetch("miss", lead=auth._JwksFlight())
             running.set()
             release.wait(WAIT)
             return {"sub": "x"}
@@ -588,3 +588,57 @@ class TestRegisteredLeadershipIsAlwaysReleased:
 
         assert await auth.validate_token_async("t", validator) == JWKS
         assert not auth._jwks_flights
+
+
+class TestNotJudgedIsRetryableNotInvalid:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [requests.exceptions.ConnectionError("down"), requests.exceptions.HTTPError("502"), TimeoutError("waited")])
+    async def test_a_failed_or_slow_key_fetch_is_unavailable(self, error):
+        def validator(token):
+            raise error
+
+        with pytest.raises(auth.JwksUnavailable) as caught:
+            await auth.validate_token_async("t", validator)
+        assert isinstance(caught.value, auth.AuthUnavailable) and caught.value.__cause__ is error
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [ValueError("Token issuer does not match any configured provider"), KeyError("kid")])
+    async def test_a_fault_of_the_token_stays_a_plain_failure(self, error):
+        def validator(token):
+            raise error
+
+        with pytest.raises(type(error)):
+            await auth.validate_token_async("t", validator)
+
+    @pytest.mark.asyncio
+    async def test_a_forged_signature_is_not_unavailable(self):
+        from joserfc.errors import BadSignatureError
+
+        def validator(token):
+            raise BadSignatureError("bad")
+
+        with pytest.raises(BadSignatureError):
+            await auth.validate_token_async("t", validator)
+
+    @pytest.mark.asyncio
+    async def test_the_failure_backoff_surfaces_as_unavailable_through_the_real_loader(self, cache):
+        idp = FakeIdP(fail=True)
+        with patch.object(auth.http_client, "get", idp.get):
+            for _ in range(3):
+                with pytest.raises(auth.JwksUnavailable):
+                    await auth.validate_token_async("t", lambda token: _load(*cache))
+        assert idp.calls == 1  # the second and third were fast-failed by the backoff
+
+    @pytest.mark.asyncio
+    async def test_retries_exhausted_without_a_lead_is_denied_not_submitted_to_the_pool(self):
+        never_done = auth._JwksFlight()
+
+        def validator(token):
+            raise auth.JwksNeedsFetch("in flight", flight=never_done)
+
+        submitted = []
+        with patch.object(auth._BEARER_AUTH_EXECUTOR, "submit", lambda *a, **k: submitted.append(a)):
+            with patch.object(auth, "_wait_flight_async", lambda flight, timeout: asyncio.sleep(0)):
+                with pytest.raises(auth.JwksUnavailable):
+                    await auth.validate_token_async("t", validator)
+        assert not submitted
