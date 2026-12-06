@@ -656,6 +656,18 @@ class TestTheExperimentListAgreesWithTheSingleCheck:
         assert {row["id"] for row in api.alice.get(EXPERIMENTS_API).json()} == set()  # READ caps the default, as before
         assert [row["name"] for row in api.alice.get(f"{USERS_API}/{ALICE}/registered-models").json()] == ["churn"]
 
+    def test_the_per_user_gateway_list_is_gated_like_every_other_list(self, api, store, monkeypatch):
+        """Header-less, DEFAULT=READ, no READ on the served workspace: no fallback rows (self branch)."""
+        monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", "READ")
+        monkeypatch.setattr("mlflow_oidc_auth.routers.user_permissions.fetch_all_gateway_endpoints", lambda: [{"name": "ep"}])
+        _clear_cache()
+
+        assert api.alice.get(f"{USERS_API}/{ALICE}/gateways/endpoints").json() == []
+
+        store.create_workspace_permission("default", ALICE, "READ")
+        _clear_cache()
+        assert [row["name"] for row in api.alice.get(f"{USERS_API}/{ALICE}/gateways/endpoints").json()] == ["ep"]
+
     def test_a_request_naming_a_workspace_lists_its_experiments(self, api, store, listing, monkeypatch):
         monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", "NO_PERMISSIONS")
         store.create_workspace_permission("team-b", ALICE, "MANAGE")

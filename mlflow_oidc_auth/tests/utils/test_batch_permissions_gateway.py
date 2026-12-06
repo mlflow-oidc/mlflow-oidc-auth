@@ -8,8 +8,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from mlflow.exceptions import MlflowException
-from mlflow.protos.databricks_pb2 import RESOURCE_DOES_NOT_EXIST
 
 from mlflow_oidc_auth.models import PermissionResult
 from mlflow_oidc_auth.permissions import MANAGE, READ
@@ -103,8 +101,8 @@ class TestFilterManageableGatewayEndpoints:
 
     @patch("mlflow_oidc_auth.utils.permissions.can_manage_gateway_endpoint")
     def test_handles_permission_check_exception(self, mock_can_manage: MagicMock) -> None:
-        """Should skip endpoints the store reports as missing during the permission check."""
-        mock_can_manage.side_effect = [True, MlflowException("gone", RESOURCE_DOES_NOT_EXIST), True]
+        """Should skip endpoints that raise exceptions during permission check."""
+        mock_can_manage.side_effect = [True, Exception("DB error"), True]
 
         endpoints = [{"name": "ep-1"}, {"name": "ep-2"}, {"name": "ep-3"}]
         result = filter_manageable_gateway_endpoints("alice", endpoints)
@@ -172,8 +170,8 @@ class TestFilterManageableGatewaySecrets:
 
     @patch("mlflow_oidc_auth.utils.permissions.can_manage_gateway_secret")
     def test_handles_exception_gracefully(self, mock_can_manage: MagicMock) -> None:
-        """Should skip secrets the store reports as missing during the permission check."""
-        mock_can_manage.side_effect = MlflowException("gone", RESOURCE_DOES_NOT_EXIST)
+        """Should skip secrets that raise exceptions during permission check."""
+        mock_can_manage.side_effect = Exception("DB error")
 
         secrets = [{"secret_name": "secret-1"}]
         result = filter_manageable_gateway_secrets("alice", secrets)
@@ -227,8 +225,8 @@ class TestFilterManageableGatewayModelDefinitions:
 
     @patch("mlflow_oidc_auth.utils.permissions.can_manage_gateway_model_definition")
     def test_handles_exception_gracefully(self, mock_can_manage: MagicMock) -> None:
-        """Should skip model definitions the store reports as missing during the permission check."""
-        mock_can_manage.side_effect = [True, MlflowException("gone", RESOURCE_DOES_NOT_EXIST)]
+        """Should skip model definitions that raise exceptions during permission check."""
+        mock_can_manage.side_effect = [True, Exception("Network error")]
 
         models = [{"name": "m-1"}, {"name": "m-2"}]
         result = filter_manageable_gateway_model_definitions("alice", models)
@@ -237,19 +235,18 @@ class TestFilterManageableGatewayModelDefinitions:
         assert result[0]["name"] == "m-1"
 
 
-class TestStoreErrors:
-    @staticmethod
-    def _failing(error):
+class TestFailuresAreLoggedOncePerRequest:
+    def test_a_failing_row_is_not_manageable_and_one_warning_names_the_exception_type(self, monkeypatch, caplog):
+        import logging
+
         def decide(ctx, resource_type, name, **kwargs):
-            raise error
+            raise RuntimeError("secret-name must not be logged")
 
-        return decide
-
-    def test_a_store_error_propagates(self, monkeypatch):
-        monkeypatch.setattr(batch_permissions, "resolve", self._failing(MlflowException("database is down")))
-        with pytest.raises(MlflowException):
-            filter_manageable_gateway_endpoints("alice", [{"name": "ep"}])
-
-    def test_a_missing_resource_is_not_manageable(self, monkeypatch):
-        monkeypatch.setattr(batch_permissions, "resolve", self._failing(MlflowException("gone", RESOURCE_DOES_NOT_EXIST)))
-        assert filter_manageable_gateway_endpoints("alice", [{"name": "ep"}]) == []
+        monkeypatch.setattr(batch_permissions, "resolve", decide)
+        with caplog.at_level(logging.WARNING):
+            result = filter_manageable_gateway_endpoints("alice", [{"name": "a"}, {"name": "b"}])
+        assert result == []
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING and "Gateway permission check failed" in r.getMessage()]
+        assert len(warnings) == 1
+        assert "RuntimeError" in warnings[0].getMessage()
+        assert "secret-name" not in warnings[0].getMessage()

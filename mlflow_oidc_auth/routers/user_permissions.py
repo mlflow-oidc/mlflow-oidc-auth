@@ -67,7 +67,9 @@ from mlflow_oidc_auth.utils.batch_permissions import (
     filter_manageable_gateway_endpoints,
     filter_manageable_gateway_model_definitions,
     filter_manageable_gateway_secrets,
+    gate_header_less,
 )
+from mlflow_oidc_auth.utils.grant_context import load_grant_context
 from mlflow_oidc_auth.utils.permissions import (
     effective_gateway_endpoint_permission,
     effective_gateway_model_definition_permission,
@@ -560,11 +562,13 @@ def _gateway_routes(
             # Drop what the caller cannot manage first, so only the survivors resolve the target user.
             resources = manageable(a.current_username, resources)
         results: list[NamedPermissionSummary] = []
+        # A header-less request's fallback rows are held to the served workspace, as every list is.
+        ctx = load_grant_context(a.username, bulk=True)
         for resource in resources:
             resource_name = name_of(resource)
             if not resource_name:
                 continue
-            perm_result = effective(resource_name, a.username)
+            perm_result = gate_header_less(ctx, effective(resource_name, a.username))
             if a.is_admin or other_user or perm_result.permission.name != NO_PERMISSIONS.name:
                 results.append(NamedPermissionSummary(name=resource_name, permission=perm_result.permission.name, kind=perm_result.kind))
         return results

@@ -39,7 +39,6 @@ from mlflow_oidc_auth.utils.grant_context import (
     REGISTERED_MODEL,
     GrantContext,
     grants_read,
-    _is_not_found,
     load_grant_context,
     resolve,
 )
@@ -51,7 +50,7 @@ logger = get_logger()
 _SCOPE_DENIED = PermissionResult(NO_PERMISSIONS, "workspace-deny")
 
 
-def _gated(ctx: GrantContext, result: PermissionResult, in_served_workspace: Optional[Callable[[], bool]] = None) -> PermissionResult:
+def gate_header_less(ctx: GrantContext, result: PermissionResult, in_served_workspace: Optional[Callable[[], bool]] = None) -> PermissionResult:
     """``result`` of a header-less list, held to what MLflow's search of the served workspace allows.
 
     Only a ``fallback`` result (the global default decided) is touched; an explicit grant of the
@@ -117,11 +116,11 @@ def resolve_experiment_permission_from_context(
     """
     result = resolve(ctx, EXPERIMENT, experiment_id, name=experiment_name, resource_workspace=experiment_workspace, record_fallback=not ctx.names_no_workspace)
     if experiment_workspace is not None or not ctx.names_no_workspace:
-        return _gated(ctx, result)
+        return gate_header_less(ctx, result)
     # No entity to say where the experiment lives: ask MLflow (once per id), as the workspace fallback always did.
     from mlflow_oidc_auth.utils.permissions import _experiment_in_request_workspace
 
-    return _gated(ctx, result, lambda: ctx.experiment_in_served_workspace(experiment_id, _experiment_in_request_workspace))
+    return gate_header_less(ctx, result, lambda: ctx.experiment_in_served_workspace(experiment_id, _experiment_in_request_workspace))
 
 
 def resolve_model_permission_from_context(ctx: GrantContext, model_name: str) -> PermissionResult:
@@ -134,7 +133,7 @@ def resolve_model_permission_from_context(ctx: GrantContext, model_name: str) ->
     Returns:
         PermissionResult with the resolved permission.
     """
-    return _gated(ctx, resolve(ctx, REGISTERED_MODEL, model_name, record_fallback=not ctx.names_no_workspace))
+    return gate_header_less(ctx, resolve(ctx, REGISTERED_MODEL, model_name, record_fallback=not ctx.names_no_workspace))
 
 
 def resolve_prompt_permission_from_context(ctx: GrantContext, prompt_name: str) -> PermissionResult:
@@ -149,7 +148,7 @@ def resolve_prompt_permission_from_context(ctx: GrantContext, prompt_name: str) 
     Returns:
         PermissionResult with the resolved permission.
     """
-    return _gated(ctx, resolve(ctx, PROMPT, prompt_name, record_fallback=not ctx.names_no_workspace))
+    return gate_header_less(ctx, resolve(ctx, PROMPT, prompt_name, record_fallback=not ctx.names_no_workspace))
 
 
 def batch_resolve_experiment_permissions(username: str, experiments: List) -> Dict[str, PermissionResult]:
@@ -261,7 +260,7 @@ def _filter_manageable_by_name(username: str, resource_type: str, items: List, n
     The workspace fallback applies in the workspace the request names, as the single-resource
     gateway checks (``can_manage_gateway_*``) decide it: a header-less request gets the global
     default. Every batch and filter in this module judges in that same workspace. An item without
-    a name, or one the store reports as missing, is not manageable; any other store error propagates.
+    a name, or one whose resolution fails, is not manageable (a warning names the exception type).
 
     The header-less served-workspace gate and cap apply to these lists too. That is deliberate: with a
     raised ``DEFAULT_MLFLOW_PERMISSION`` and no ``READ`` on the served workspace the single check may
@@ -269,19 +268,20 @@ def _filter_manageable_by_name(username: str, resource_type: str, items: List, n
     """
     ctx = load_grant_context(username, bulk=True)
     manageable = []
+    failures: set = set()
     for item in items:
         name = name_of(item)
         if not name:
             continue
         try:
-            if _gated(ctx, resolve(ctx, resource_type, name, record_fallback=not ctx.names_no_workspace)).permission.can_manage:
+            if gate_header_less(ctx, resolve(ctx, resource_type, name, record_fallback=not ctx.names_no_workspace)).permission.can_manage:
                 manageable.append(item)
         except Exception as error:
-            if not _is_not_found(error):
-                raise  # a store failure fails the request loudly instead of returning an empty list
-            # A missing resource is not manageable. The name is not logged: for a gateway secret it
-            # is the secret's name.
-            logger.debug("Error checking a gateway permission; treating the resource as not manageable")
+            # Fail closed per row: an error means the row is not manageable. Logged once per request,
+            # by exception type only: for a gateway secret the name is the secret's name.
+            failures.add(type(error).__name__)
+    if failures:
+        logger.warning("Gateway permission check failed for %d item(s) (%s); treating them as not manageable", len(items), ", ".join(sorted(failures)))
     return manageable
 
 

@@ -949,7 +949,9 @@ def resolve(
         record_fallback: Whether a decision made by ``DEFAULT_MLFLOW_PERMISSION`` is counted
             (``record_permission_fallback``). False for a probe over many resources the caller did
             not name, such as "may the caller use any gateway endpoint", which would otherwise count
-            and warn once per resource on every such request.
+            and warn once per resource on every such request. Also False for the lists of a header-less
+            request with workspaces on, which are exempt from the counters; single checks, and lists
+            with workspaces off, still count.
 
     Returns:
         The decision and the source it came from.
@@ -1044,7 +1046,7 @@ def sanitize_log_value(value: str) -> str:
     return str(value).replace("\n", "").replace("\r", "").replace("\t", "")
 
 
-def _is_not_found(error: Exception) -> bool:
+def is_not_found(error: Exception) -> bool:
     """Whether ``error`` is the store saying "no such row" — no grant, not a failure."""
     return isinstance(error, MlflowException) and error.error_code == ErrorCode.Name(RESOURCE_DOES_NOT_EXIST)
 
@@ -1104,7 +1106,7 @@ def resolve_workspace_permission(username: str, workspace: str, source_order: Op
         try:
             permission = lookup()
         except Exception as e:
-            if _is_not_found(e):
+            if is_not_found(e):
                 logger.debug("No %s workspace permission for %s@%s", source_label(source_name), sanitize_log_value(username), sanitize_log_value(workspace))
                 continue
             logger.warning(

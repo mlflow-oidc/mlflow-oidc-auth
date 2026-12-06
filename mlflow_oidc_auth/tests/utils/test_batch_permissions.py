@@ -814,10 +814,10 @@ class TestTheHeaderLessCapComparesCapabilities:
     def test_every_pair(self, default, served):
         from mlflow_oidc_auth.models import PermissionResult
         from mlflow_oidc_auth.permissions import get_permission
-        from mlflow_oidc_auth.utils.batch_permissions import _gated
+        from mlflow_oidc_auth.utils.batch_permissions import gate_header_less
 
         ctx = SimpleNamespace(names_no_workspace=True, served_scope_denied=lambda: False, served_workspace_permission=lambda: get_permission(served))
-        result = _gated(ctx, PermissionResult(get_permission(default), "fallback"))
+        result = gate_header_less(ctx, PermissionResult(get_permission(default), "fallback"))
         assert result.permission.name == self.LEVELS[min(self.LEVELS.index(default), self.LEVELS.index(served))]
         # "workspace" only when the served permission was strictly lower; otherwise the default decided.
         assert result.kind == ("workspace" if self.LEVELS.index(served) < self.LEVELS.index(default) else "fallback")

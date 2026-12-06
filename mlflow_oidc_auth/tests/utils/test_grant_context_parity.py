@@ -14,7 +14,6 @@ The required negative tests for the refactor live here too:
 """
 
 import random
-import sys
 import re
 from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
@@ -29,9 +28,6 @@ from mlflow.protos.databricks_pb2 import RESOURCE_DOES_NOT_EXIST, ErrorCode
 from mlflow_oidc_auth.bridge.user import clear_auth_context, set_auth_context
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.entities.auth_context import AuthContext
-
-# The store singleton as it was before any ``world`` fixture replaced it (the hooks bind it when first imported).
-_REAL_STORE = None
 from mlflow_oidc_auth.models import PermissionResult
 from mlflow_oidc_auth.permissions import NO_PERMISSIONS, compare_permissions, get_permission, in_regex_grant_order
 from mlflow_oidc_auth.utils import grant_context
@@ -339,7 +335,15 @@ def _legacy_grants(store, rng: random.Random) -> None:
 
 
 @pytest.fixture
-def world(tmp_path, monkeypatch):
+def real_store():
+    """The store singleton as it is before ``world`` replaces it (the hooks bind it when first imported)."""
+    import mlflow_oidc_auth.store as store_module
+
+    return store_module.store
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch, real_store):
     """A real store, made the singleton, plus a fake tracking store the resolvers both read."""
     import mlflow_oidc_auth.store as store_module
     from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
@@ -350,7 +354,6 @@ def world(tmp_path, monkeypatch):
 
     store = SqlAlchemyStore()
     store.init_db(f"sqlite:///{tmp_path / 'auth.db'}")
-    monkeypatch.setattr(sys.modules[__name__], "_REAL_STORE", store_module.store)
     monkeypatch.setattr(store_module, "store", store)
     tracking = FakeTrackingStore(EXPERIMENTS)
     monkeypatch.setattr(permissions, "_get_tracking_store", lambda: tracking)
@@ -777,10 +780,9 @@ def _manageable_both_ways(username: str, experiment_id: str):
     }
 
 
-@pytest.mark.parametrize("experiment_id", ["3"])  # in "default", the workspace MLflow serves
 @pytest.mark.parametrize("default", ["NO_PERMISSIONS", "MANAGE"])
 @pytest.mark.parametrize("granted", [True, False])
-def test_header_less_list_matches_single_check(world, default, granted, experiment_id):
+def test_header_less_list_matches_single_check(world, default, granted):
     """A header-less request is judged in the same workspace by every list and its single check.
 
     MLflow serves such a request from the provider's default workspace ("default" here), which the
@@ -799,7 +801,7 @@ def test_header_less_list_matches_single_check(world, default, granted, experime
         patch("mlflow.utils.workspace_context.get_request_workspace", return_value="default"),
         as_request("alice", None),
     ):
-        decisions = _manageable_both_ways("alice", experiment_id)
+        decisions = _manageable_both_ways("alice", "3")  # in "default", the workspace MLflow serves
 
     for resource, (single, listed) in decisions.items():
         # Without READ on the served workspace a list is narrower than the single check (it follows MLflow's
@@ -1047,14 +1049,14 @@ def test_a_list_does_not_count_default_permission_fallbacks(world, monkeypatch):
 
 @pytest.mark.parametrize("workspace_permission", [None, "NO_PERMISSIONS", "READ"])
 @pytest.mark.parametrize("served", ["default", "ws-x"])
-def test_the_list_gate_and_the_search_gate_use_the_same_served_workspace(world, served, workspace_permission, monkeypatch):
+def test_the_list_gate_and_the_search_gate_use_the_same_served_workspace(world, real_store, served, workspace_permission, monkeypatch):
     """``served_scope_denied`` answers as MLflow-search's ``_search_scope_denied`` does, whatever MLflow serves."""
     import mlflow_oidc_auth.store as store_module
 
     # The hooks bind the store singleton when first imported: import them with the real singleton in
     # place, never this test's store, so no later test inherits it.
     with monkeypatch.context() as patched:
-        patched.setattr(store_module, "store", _REAL_STORE)
+        patched.setattr(store_module, "store", real_store)
         from mlflow_oidc_auth.hooks import after_request
 
     store, _ = world
