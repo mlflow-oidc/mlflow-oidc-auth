@@ -371,6 +371,7 @@ describe("GroupsPage", () => {
       group_name: "data-team",
       external_id: null,
       member_count: 3,
+      directory_managed: false,
     };
     const scimGroup: GroupDetails = {
       group_name: "platform",

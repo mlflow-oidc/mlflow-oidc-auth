@@ -199,7 +199,7 @@ mlflow-oidc-auth/
 │       ├── core/                   # Core application infrastructure
 │       │   ├── components/         # Layout components (ProtectedRoute, etc.)
 │       │   ├── configs/            # Configuration
-│       │   │   └── api-endpoints.ts  # All API endpoint definitions
+│       │   │   └── api-endpoints.ts  # MLflow's own workspace API only
 │       │   ├── context/            # React contexts (auth, config)
 │       │   ├── hooks/              # Custom hooks for data fetching
 │       │   ├── services/           # HTTP client and API services
@@ -318,7 +318,7 @@ mlflow-oidc-auth/
 **`web-react/src/core/`:**
 - Purpose: Core frontend infrastructure — hooks, services, configs, contexts, types
 - Contains: Shared application-level code used by all features
-- Key files: `services/http.ts` (HTTP client), `configs/api-endpoints.ts` (all endpoints)
+- Key files: `services/http.ts` (HTTP client), `services/typed-http.ts` (`apiRequest`, typed by the generated contract), `configs/api-endpoints.ts` (MLflow's own workspace API only)
 
 **`web-react/src/features/`:**
 - Purpose: Feature-based modules — each feature is self-contained with components, hooks, services
@@ -395,7 +395,7 @@ mlflow-oidc-auth/
 9. Add hooks in `mlflow_oidc_auth/hooks/before_request.py` and `after_request.py`
 10. Alembic migration: `mlflow_oidc_auth/db/migrations/versions/`
 11. Frontend feature: `web-react/src/features/{resource}/`
-12. API endpoints: Add to `web-react/src/core/configs/api-endpoints.ts`
+12. API contract: regenerate `openapi.json`, then `cd web-react && yarn gen:api`; call the route with `apiRequest` from `web-react/src/core/services/typed-http.ts`
 13. Routes: Add to `web-react/src/app.tsx`
 
 **New FastAPI Router:**
@@ -412,7 +412,7 @@ mlflow-oidc-auth/
 1. Create feature directory: `web-react/src/features/{feature-name}/`
 2. Add components, hooks, services within the feature directory
 3. Add routes in `web-react/src/app.tsx`
-4. Add API endpoints in `web-react/src/core/configs/api-endpoints.ts`
+4. Call new routes with `apiRequest` (`web-react/src/core/services/typed-http.ts`); the route enters the contract through `openapi.json` and `yarn gen:api`
 
 **New Utility Function:**
 - Backend: `mlflow_oidc_auth/utils/{module}.py`

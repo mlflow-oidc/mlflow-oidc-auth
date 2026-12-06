@@ -29,9 +29,20 @@ const skills: SkillListItem[] = [
     name: "@acme/reviewer",
     organization: "acme",
     skill_name: "reviewer",
+    description: null,
+    status: null,
     latest_version: 3,
+    workspace: null,
   },
-  { name: "linter", organization: "", skill_name: "linter" },
+  {
+    name: "linter",
+    organization: "",
+    skill_name: "linter",
+    description: null,
+    status: null,
+    latest_version: null,
+    workspace: null,
+  },
 ];
 
 const renderPage = () =>

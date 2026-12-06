@@ -1,279 +1,103 @@
-import { DYNAMIC_API_ENDPOINTS } from "../../../core/configs/api-endpoints";
-import type { PermissionType } from "../../../shared/types/entity";
+import {
+  supportsRegexPermissions,
+  type PermissionType,
+} from "../../../shared/types/entity";
+import {
+  GRANT_ROUTES,
+  PATTERN_ROUTES,
+  type EntityKind,
+  type GrantBody,
+  type PatternBody,
+} from "./permission-requests";
 
-interface GetPermissionUrlParams {
-  entityKind: "user" | "group";
+interface TargetBase {
+  entityKind: EntityKind;
   entityName: string;
   type: PermissionType;
-  isPattern?: boolean;
+}
+
+/** A grant on one resource: create it (`post`), change it (`patch`) or remove it (`delete`). */
+export interface GrantTarget extends TargetBase {
+  isPattern?: false;
+  identifier: string;
+}
+
+/** A regex rule: `identifier` is the rule's id, and is absent only when creating one. */
+export interface PatternTarget extends TargetBase {
+  isPattern: true;
   identifier?: string;
 }
 
-export const getPermissionUrl = ({
-  entityKind,
-  entityName,
-  type,
-  isPattern = false,
-  identifier,
-}: GetPermissionUrlParams): string => {
-  if (type === "mcp-servers") {
-    // MCP servers have user and group grants only; there is no pattern API.
-    if (isPattern) {
-      throw new Error("Pattern permissions are not supported for MCP servers");
-    }
-    if (identifier) {
-      return entityKind === "user"
-        ? DYNAMIC_API_ENDPOINTS.USER_MCP_SERVER_PERMISSION(
-            entityName,
-            identifier,
-          )
-        : DYNAMIC_API_ENDPOINTS.GROUP_MCP_SERVER_PERMISSION(
-            entityName,
-            identifier,
-          );
-    }
-    return entityKind === "user"
-      ? DYNAMIC_API_ENDPOINTS.USER_MCP_SERVER_PERMISSIONS(entityName)
-      : DYNAMIC_API_ENDPOINTS.GROUP_MCP_SERVER_PERMISSIONS(entityName);
+/**
+ * Create, change or remove a grant or a regex rule.
+ *
+ * The route depends on the permission type, so it is picked at run time from the typed route
+ * tables in `permission-requests.ts`, where every route is one `apiRequest` call checked against
+ * the contract (path, parameters and body). The overloads tie the body to what that route takes:
+ * `{ permission }` for a grant, `{ regex, priority, permission }` for a rule.
+ */
+export function requestPermission(
+  target: GrantTarget,
+  method: "post" | "patch",
+  body: GrantBody,
+): Promise<unknown>;
+export function requestPermission(
+  target: GrantTarget,
+  method: "delete",
+): Promise<unknown>;
+export function requestPermission(
+  target: PatternTarget,
+  method: "post" | "patch",
+  body: PatternBody,
+): Promise<unknown>;
+export function requestPermission(
+  target: PatternTarget,
+  method: "delete",
+): Promise<unknown>;
+export async function requestPermission(
+  target: GrantTarget | PatternTarget,
+  method: "post" | "patch" | "delete",
+  body?: GrantBody | PatternBody,
+): Promise<unknown> {
+  const { entityKind, entityName, type } = target;
+  if (target.identifier === "") {
+    throw new Error("A permission target's identifier must not be empty");
   }
-
-  if (type === "skills") {
-    // Skills have user and group grants only; there is no pattern API.
-    if (isPattern) {
-      throw new Error("Pattern permissions are not supported for skills");
+  if (target.isPattern) {
+    // MCP servers and skills have user and group grants only; there is no pattern API.
+    if (type === "mcp-servers" || type === "skills") {
+      throw new Error(
+        `Pattern permissions are not supported for ${type === "skills" ? "skills" : "MCP servers"}`,
+      );
     }
-    if (identifier) {
-      return entityKind === "user"
-        ? DYNAMIC_API_ENDPOINTS.USER_SKILL_PERMISSION(entityName, identifier)
-        : DYNAMIC_API_ENDPOINTS.GROUP_SKILL_PERMISSION(entityName, identifier);
+    const routes = supportsRegexPermissions(type)
+      ? PATTERN_ROUTES[type]?.[entityKind]
+      : undefined;
+    if (!routes) throw new Error("Unknown permission type");
+    if (method === "post") {
+      return routes.create(entityName, body as PatternBody);
     }
-    return entityKind === "user"
-      ? DYNAMIC_API_ENDPOINTS.USER_SKILL_PERMISSIONS(entityName)
-      : DYNAMIC_API_ENDPOINTS.GROUP_SKILL_PERMISSIONS(entityName);
+    const identifier = target.identifier;
+    if (identifier === undefined) {
+      throw new Error("A regex rule id is required to change or remove it");
+    }
+    return method === "patch"
+      ? routes.update(entityName, identifier, body as PatternBody)
+      : routes.remove(entityName, identifier);
   }
-
-  if (isPattern) {
-    if (identifier) {
-      // Single pattern permission (GET, PATCH, DELETE)
-      if (type === "experiments") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_EXPERIMENT_PATTERN_PERMISSION(
-              entityName,
-              identifier,
-            )
-          : DYNAMIC_API_ENDPOINTS.GROUP_EXPERIMENT_PATTERN_PERMISSION(
-              entityName,
-              identifier,
-            );
-      }
-      if (type === "models") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_MODEL_PATTERN_PERMISSION(
-              entityName,
-              identifier,
-            )
-          : DYNAMIC_API_ENDPOINTS.GROUP_MODEL_PATTERN_PERMISSION(
-              entityName,
-              identifier,
-            );
-      }
-      if (type === "prompts") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_PROMPT_PATTERN_PERMISSION(
-              entityName,
-              identifier,
-            )
-          : DYNAMIC_API_ENDPOINTS.GROUP_PROMPT_PATTERN_PERMISSION(
-              entityName,
-              identifier,
-            );
-      }
-      if (type === "ai-endpoints") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_GATEWAY_ENDPOINT_PATTERN_PERMISSION(
-              entityName,
-              identifier,
-            )
-          : DYNAMIC_API_ENDPOINTS.GROUP_GATEWAY_ENDPOINT_PATTERN_PERMISSION(
-              entityName,
-              identifier,
-            );
-      }
-      if (type === "ai-secrets") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_GATEWAY_SECRET_PATTERN_PERMISSION(
-              entityName,
-              identifier,
-            )
-          : DYNAMIC_API_ENDPOINTS.GROUP_GATEWAY_SECRET_PATTERN_PERMISSION(
-              entityName,
-              identifier,
-            );
-      }
-      if (type === "ai-models") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_GATEWAY_MODEL_PATTERN_PERMISSION(
-              entityName,
-              identifier,
-            )
-          : DYNAMIC_API_ENDPOINTS.GROUP_GATEWAY_MODEL_PATTERN_PERMISSION(
-              entityName,
-              identifier,
-            );
-      }
-    } else {
-      // Pattern permissions collection (POST to create)
-      if (type === "experiments") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_EXPERIMENT_PATTERN_PERMISSIONS(
-              entityName,
-            )
-          : DYNAMIC_API_ENDPOINTS.GROUP_EXPERIMENT_PATTERN_PERMISSIONS(
-              entityName,
-            );
-      }
-      if (type === "models") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_MODEL_PATTERN_PERMISSIONS(entityName)
-          : DYNAMIC_API_ENDPOINTS.GROUP_MODEL_PATTERN_PERMISSIONS(entityName);
-      }
-      if (type === "prompts") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_PROMPT_PATTERN_PERMISSIONS(entityName)
-          : DYNAMIC_API_ENDPOINTS.GROUP_PROMPT_PATTERN_PERMISSIONS(entityName);
-      }
-      if (type === "ai-endpoints") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_GATEWAY_ENDPOINT_PATTERN_PERMISSIONS(
-              entityName,
-            )
-          : DYNAMIC_API_ENDPOINTS.GROUP_GATEWAY_ENDPOINT_PATTERN_PERMISSIONS(
-              entityName,
-            );
-      }
-      if (type === "ai-secrets") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_GATEWAY_SECRET_PATTERN_PERMISSIONS(
-              entityName,
-            )
-          : DYNAMIC_API_ENDPOINTS.GROUP_GATEWAY_SECRET_PATTERN_PERMISSIONS(
-              entityName,
-            );
-      }
-      if (type === "ai-models") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_GATEWAY_MODEL_PATTERN_PERMISSIONS(
-              entityName,
-            )
-          : DYNAMIC_API_ENDPOINTS.GROUP_GATEWAY_MODEL_PATTERN_PERMISSIONS(
-              entityName,
-            );
-      }
-    }
-  } else {
-    // Normal permissions
-    if (identifier) {
-      if (type === "experiments") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_EXPERIMENT_PERMISSION(
-              entityName,
-              identifier,
-            )
-          : DYNAMIC_API_ENDPOINTS.GROUP_EXPERIMENT_PERMISSION(
-              entityName,
-              identifier,
-            );
-      }
-      if (type === "models") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_MODEL_PERMISSION(entityName, identifier)
-          : DYNAMIC_API_ENDPOINTS.GROUP_MODEL_PERMISSION(
-              entityName,
-              identifier,
-            );
-      }
-      if (type === "prompts") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_PROMPT_PERMISSION(entityName, identifier)
-          : DYNAMIC_API_ENDPOINTS.GROUP_PROMPT_PERMISSION(
-              entityName,
-              identifier,
-            );
-      }
-      if (type === "ai-endpoints") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_GATEWAY_ENDPOINT_PERMISSION(
-              entityName,
-              identifier,
-            )
-          : DYNAMIC_API_ENDPOINTS.GROUP_GATEWAY_ENDPOINT_PERMISSION(
-              entityName,
-              identifier,
-            );
-      }
-      if (type === "ai-secrets") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_GATEWAY_SECRET_PERMISSION(
-              entityName,
-              identifier,
-            )
-          : DYNAMIC_API_ENDPOINTS.GROUP_GATEWAY_SECRET_PERMISSION(
-              entityName,
-              identifier,
-            );
-      }
-      if (type === "ai-models") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_GATEWAY_MODEL_PERMISSION(
-              entityName,
-              identifier,
-            )
-          : DYNAMIC_API_ENDPOINTS.GROUP_GATEWAY_MODEL_PERMISSION(
-              entityName,
-              identifier,
-            );
-      }
-    } else {
-      // Normal permissions collection
-      if (type === "experiments") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_EXPERIMENT_PERMISSIONS(entityName)
-          : DYNAMIC_API_ENDPOINTS.GROUP_EXPERIMENT_PERMISSIONS(entityName);
-      }
-      if (type === "models") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_MODEL_PERMISSIONS(entityName)
-          : DYNAMIC_API_ENDPOINTS.GROUP_MODEL_PERMISSIONS(entityName);
-      }
-      if (type === "prompts") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_PROMPT_PERMISSIONS(entityName)
-          : DYNAMIC_API_ENDPOINTS.GROUP_PROMPT_PERMISSIONS(entityName);
-      }
-      if (type === "ai-endpoints") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_GATEWAY_ENDPOINT_PERMISSIONS(entityName)
-          : DYNAMIC_API_ENDPOINTS.GROUP_GATEWAY_ENDPOINT_PERMISSIONS(
-              entityName,
-            );
-      }
-      if (type === "ai-secrets") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_GATEWAY_SECRET_PERMISSIONS(entityName)
-          : DYNAMIC_API_ENDPOINTS.GROUP_GATEWAY_SECRET_PERMISSIONS(entityName);
-      }
-      if (type === "ai-models") {
-        return entityKind === "user"
-          ? DYNAMIC_API_ENDPOINTS.USER_GATEWAY_MODEL_PERMISSIONS(entityName)
-          : DYNAMIC_API_ENDPOINTS.GROUP_GATEWAY_MODEL_PERMISSIONS(entityName);
-      }
-    }
+  const routes = GRANT_ROUTES[type]?.[entityKind];
+  if (!routes) throw new Error("Unknown permission type");
+  if (method === "post") {
+    return routes.create(entityName, target.identifier, body as GrantBody);
   }
-
-  throw new Error("Unknown permission type");
-};
+  return method === "patch"
+    ? routes.update(entityName, target.identifier, body as GrantBody)
+    : routes.remove(entityName, target.identifier);
+}
 
 /** How a pattern's workspace reads in a list: "*" (or an older server's none) is every workspace. */
-export function patternWorkspaceLabel(workspace: string | undefined): string {
+export function patternWorkspaceLabel(
+  workspace: string | null | undefined,
+): string {
   return !workspace || workspace === "*" ? "All workspaces" : workspace;
 }

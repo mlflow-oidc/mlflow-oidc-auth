@@ -1,3 +1,4 @@
+import { lookupKnown } from "../../../shared/utils/known-value";
 import type {
   WorkspaceRuleChange,
   WorkspaceRuleChangeAction,
@@ -20,6 +21,9 @@ const ACTION_CLASSES: Record<WorkspaceRuleChangeAction, string> = {
   skip: "text-amber-700 dark:text-amber-300",
   shadowed: "text-amber-700 dark:text-amber-300",
 };
+
+// The contract types `action` as a string: an unknown one shows as its raw text, neutral.
+const ACTION_WHAT = "workspace rule change action";
 
 interface RulePreviewProps {
   changes: WorkspaceRuleChange[];
@@ -77,9 +81,14 @@ export function RulePreview({ changes, caption }: RulePreviewProps) {
                   {change.workspace}
                 </td>
                 <td
-                  className={`px-2 py-1 font-medium ${ACTION_CLASSES[change.action]}`}
+                  className={`px-2 py-1 font-medium ${lookupKnown(ACTION_CLASSES, change.action, ACTION_WHAT, () => ACTION_CLASSES.keep)}`}
                 >
-                  {ACTION_LABELS[change.action]}
+                  {lookupKnown(
+                    ACTION_LABELS,
+                    change.action,
+                    ACTION_WHAT,
+                    (a) => a,
+                  )}
                 </td>
                 <td className="px-2 py-1">
                   {change.previous

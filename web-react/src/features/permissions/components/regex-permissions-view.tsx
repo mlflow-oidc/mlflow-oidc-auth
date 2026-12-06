@@ -1,8 +1,7 @@
 import { use, useState, useEffect } from "react";
-import { request } from "../../../core/services/api-utils";
 import { extractErrorMessage } from "../../../core/services/http";
 import {
-  getPermissionUrl,
+  requestPermission,
   patternWorkspaceLabel,
 } from "../utils/permission-utils";
 import { useToast } from "../../../shared/components/toast/use-toast";
@@ -150,22 +149,21 @@ export const RegexPermissionsView = ({
     try {
       const identifier = String(editingItem.id);
 
-      const url = getPermissionUrl({
-        entityKind,
-        entityName,
-        type,
-        isPattern: true,
-        identifier: String(identifier),
-      });
-
-      await request(url, {
-        method: "PATCH",
-        body: JSON.stringify({
+      await requestPermission(
+        {
+          entityKind,
+          entityName,
+          type,
+          isPattern: true,
+          identifier: String(identifier),
+        },
+        "patch",
+        {
           regex: regex ?? editingItem.regex,
           priority: priority ?? editingItem.priority,
           permission: newPermission,
-        }),
-      });
+        },
+      );
 
       showToast(
         `Permission for ${regex ?? editingItem.regex} has been updated`,
@@ -192,17 +190,11 @@ export const RegexPermissionsView = ({
 
     setIsSaving(true);
     try {
-      const url = getPermissionUrl({
-        entityKind,
-        entityName,
-        type,
-        isPattern: true,
-      });
-
-      await request(url, {
-        method: "POST",
-        body: JSON.stringify({ regex, permission, priority }),
-      });
+      await requestPermission(
+        { entityKind, entityName, type, isPattern: true },
+        "post",
+        { regex, permission, priority },
+      );
 
       showToast(`Regex rule "${regex}" has been added`, "success");
       refresh();
@@ -219,17 +211,16 @@ export const RegexPermissionsView = ({
 
     try {
       const identifier = String(item.id);
-      const url = getPermissionUrl({
-        entityKind,
-        entityName,
-        type,
-        isPattern: true,
-        identifier: String(identifier),
-      });
-
-      await request(url, {
-        method: "DELETE",
-      });
+      await requestPermission(
+        {
+          entityKind,
+          entityName,
+          type,
+          isPattern: true,
+          identifier: String(identifier),
+        },
+        "delete",
+      );
 
       showToast(`Regex rule has been removed`, "success");
       refresh();

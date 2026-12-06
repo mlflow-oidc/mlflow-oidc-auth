@@ -1,16 +1,22 @@
-import { request } from "../../../core/services/api-utils";
-import { DYNAMIC_API_ENDPOINTS } from "../../../core/configs/api-endpoints";
+import {
+  apiRequest,
+  type ApiResponse,
+} from "../../../core/services/typed-http";
 import type { UserSession } from "../../../shared/types/user";
 
-export type RevokeSessionsResult = { revoked: number };
+export type RevokeSessionsResult = ApiResponse<
+  "/api/2.0/mlflow/users/{username}/sessions",
+  "delete"
+>;
 
 export const listUserSessions = async (
   username: string,
   signal?: AbortSignal,
 ): Promise<UserSession[]> => {
-  const body = await request<{ sessions: UserSession[] }>(
-    DYNAMIC_API_ENDPOINTS.USER_SESSIONS(username),
-    { method: "GET", signal },
+  const body = await apiRequest(
+    "get",
+    "/api/2.0/mlflow/users/{username}/sessions",
+    { path: { username }, signal },
   );
   return body.sessions;
 };
@@ -18,18 +24,16 @@ export const listUserSessions = async (
 export const revokeUserSession = async (
   username: string,
   sessionPk: number,
-): Promise<RevokeSessionsResult> => {
-  return request<RevokeSessionsResult>(
-    DYNAMIC_API_ENDPOINTS.USER_SESSION(username, sessionPk),
-    { method: "DELETE" },
+): Promise<RevokeSessionsResult> =>
+  apiRequest(
+    "delete",
+    "/api/2.0/mlflow/users/{username}/sessions/{session_pk}",
+    { path: { username, session_pk: sessionPk } },
   );
-};
 
 export const revokeAllUserSessions = async (
   username: string,
-): Promise<RevokeSessionsResult> => {
-  return request<RevokeSessionsResult>(
-    DYNAMIC_API_ENDPOINTS.USER_SESSIONS(username),
-    { method: "DELETE" },
-  );
-};
+): Promise<RevokeSessionsResult> =>
+  apiRequest("delete", "/api/2.0/mlflow/users/{username}/sessions", {
+    path: { username },
+  });

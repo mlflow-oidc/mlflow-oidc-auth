@@ -1,9 +1,5 @@
-import { createPagedFetcher } from "./paged-list";
-import {
-  apiRequest,
-  type ApiRequestBody,
-  type ApiResponse,
-} from "./typed-http";
+import { createListFetcher } from "./paged-list";
+import { apiRequest, type ApiRequestBody } from "./typed-http";
 import type { CurrentUser, UserDetails } from "../../shared/types/user";
 
 const USERS = "/api/2.0/mlflow/users";
@@ -23,16 +19,13 @@ export const fetchAllServiceAccounts = (
   apiRequest("get", USERS, { query: { service: true }, signal });
 
 /** Paginated usernames for the Users list page. */
-export const fetchUsersPage = createPagedFetcher<
-  ApiResponse<typeof USERS, "get">,
-  string
->(USERS, { extract: (body) => body ?? [], displayKey: (username) => username });
+export const fetchUsersPage = createListFetcher(USERS, {
+  extract: (body) => body ?? [],
+  displayKey: (username) => username,
+});
 
 /** Paginated service-account names for the Service Accounts list page. */
-export const fetchServiceAccountsPage = createPagedFetcher<
-  ApiResponse<typeof USERS, "get">,
-  string
->(USERS, {
+export const fetchServiceAccountsPage = createListFetcher(USERS, {
   extract: (body) => body ?? [],
   displayKey: (username) => username,
   queryParams: { service: true },

@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { fetchScimActivity, fetchScimStatus } from "./scim-activity-service";
 import * as apiUtils from "../../../core/services/api-utils";
-import { STATIC_API_ENDPOINTS } from "../../../core/configs/api-endpoints";
 
 vi.mock("../../../core/services/api-utils", () => ({
   request: vi.fn(),
@@ -15,7 +14,7 @@ describe("scim-activity-service", () => {
   it("fetchScimStatus GETs the status endpoint", async () => {
     await fetchScimStatus();
     expect(apiUtils.request).toHaveBeenCalledWith(
-      STATIC_API_ENDPOINTS.SCIM_STATUS,
+      "/api/2.0/mlflow/scim/status",
       expect.objectContaining({ method: "GET" }),
     );
   });
@@ -23,7 +22,7 @@ describe("scim-activity-service", () => {
   it("fetchScimActivity passes paging and filters as query params", async () => {
     await fetchScimActivity({ limit: 50, before: 10, outcome: "client_error" });
     expect(apiUtils.request).toHaveBeenCalledWith(
-      STATIC_API_ENDPOINTS.SCIM_ACTIVITY,
+      "/api/2.0/mlflow/scim/activity",
       expect.objectContaining({
         method: "GET",
         queryParams: {
@@ -39,7 +38,7 @@ describe("scim-activity-service", () => {
   it("fetchScimActivity works without a query", async () => {
     await fetchScimActivity();
     expect(apiUtils.request).toHaveBeenCalledWith(
-      STATIC_API_ENDPOINTS.SCIM_ACTIVITY,
+      "/api/2.0/mlflow/scim/activity",
       expect.objectContaining({ method: "GET" }),
     );
   });

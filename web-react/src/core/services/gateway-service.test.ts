@@ -1,5 +1,11 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import * as gatewayService from "./gateway-service";
+import * as apiUtils from "./api-utils";
+
+vi.mock("./api-utils", () => ({
+  request: vi.fn(),
+  requestWithHeaders: vi.fn(),
+}));
 
 describe("gateway-service", () => {
   describe("static list fetchers", () => {
@@ -112,6 +118,16 @@ describe("gateway-service", () => {
 
     it("fetchGatewayModelGroupPermissions is defined", () => {
       expect(gatewayService.fetchGatewayModelGroupPermissions).toBeDefined();
+    });
+  });
+
+  describe("contract paths", () => {
+    it("lists the gateway endpoints", async () => {
+      await gatewayService.fetchAllGatewayEndpoints();
+      expect(apiUtils.request).toHaveBeenCalledWith(
+        "/api/2.0/mlflow/permissions/gateways/endpoints",
+        expect.objectContaining({ method: "GET" }),
+      );
     });
   });
 });

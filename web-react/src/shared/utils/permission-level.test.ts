@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { MockInstance } from "vitest";
 import {
   _resetPermissionWarningsForTests,
+  grants,
   isPermissionLevel,
   withPermissionLevels,
 } from "./permission-level";
@@ -64,4 +65,39 @@ describe("withPermissionLevels", () => {
       'Unrecognized permission "OWNER" in the response of GET /users; showing it as is.',
     );
   });
+});
+
+describe("grants", () => {
+  let warn: MockInstance<typeof console.warn>;
+
+  beforeEach(() => {
+    _resetPermissionWarningsForTests();
+    warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => warn.mockRestore());
+
+  it("passes rows with a known level through untouched", () => {
+    const rows = [{ name: "alice", permission: "MANAGE", kind: "user" }];
+    expect(grants(rows, "GET /x")).toEqual(rows);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("keeps a row with an unknown permission and reports it", () => {
+    const rows = [{ name: "bob", permission: "OWNER", kind: "user" }];
+    const result = grants(rows, "GET /users/bob/experiments");
+    expect(result).toEqual(rows);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain("OWNER");
+    expect(warn.mock.calls[0][0]).toContain("GET /users/bob/experiments");
+  });
+
+  it.each([null, undefined, { detail: "nope" }])(
+    "throws on a body that is not a list (%j): an empty list would read as no access",
+    (body) => {
+      expect(() =>
+        grants(body as unknown as { permission: string }[], "GET /x/y"),
+      ).toThrow("GET /x/y did not return a list of grants");
+    },
+  );
 });

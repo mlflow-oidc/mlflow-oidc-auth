@@ -1,7 +1,6 @@
 import { useState, useEffect } from "react";
-import { request } from "../../../core/services/api-utils";
 import { useToast } from "../../../shared/components/toast/use-toast";
-import { getPermissionUrl } from "../utils/permission-utils";
+import { requestPermission } from "../utils/permission-utils";
 import { EditPermissionModal } from "../../users/components/edit-permission-modal";
 import { useUserExperimentPermissions } from "../../../core/hooks/use-user-experiment-permissions";
 import { useUserRegisteredModelPermissions } from "../../../core/hooks/use-user-model-permissions";
@@ -231,12 +230,7 @@ export const NormalPermissionsView = ({
       const identifier =
         "id" in editingItem ? String(editingItem.id) : editingItem.name;
 
-      const url = getPermissionUrl({
-        entityKind,
-        entityName,
-        type,
-        identifier,
-      });
+      const target = { entityKind, entityName, type, identifier };
 
       const isTargetType =
         entityKind === "user"
@@ -244,12 +238,9 @@ export const NormalPermissionsView = ({
             editingItem.kind === "service-account"
           : editingItem.kind === "group";
       const isCreate = !isTargetType;
-      const method = isCreate ? "POST" : "PATCH";
+      const method = isCreate ? "post" : "patch";
 
-      await request(url, {
-        method,
-        body: JSON.stringify({ permission: newPermission }),
-      });
+      await requestPermission(target, method, { permission: newPermission });
 
       showToast(
         `Permission for ${editingItem.name} has been updated`,
@@ -272,17 +263,11 @@ export const NormalPermissionsView = ({
 
     setIsSaving(true);
     try {
-      const url = getPermissionUrl({
-        entityKind: "group",
-        entityName,
-        type,
-        identifier,
-      });
-
-      await request(url, {
-        method: "POST",
-        body: JSON.stringify({ permission }),
-      });
+      await requestPermission(
+        { entityKind: "group", entityName, type, identifier },
+        "post",
+        { permission },
+      );
 
       const entityDisplayName =
         type === "experiments"
@@ -307,16 +292,10 @@ export const NormalPermissionsView = ({
 
     try {
       const identifier = "id" in item ? item.id : item.name;
-      const url = getPermissionUrl({
-        entityKind,
-        entityName,
-        type,
-        identifier: String(identifier),
-      });
-
-      await request(url, {
-        method: "DELETE",
-      });
+      await requestPermission(
+        { entityKind, entityName, type, identifier: String(identifier) },
+        "delete",
+      );
 
       showToast(`Permission for ${item.name} has been removed`, "success");
       refresh();

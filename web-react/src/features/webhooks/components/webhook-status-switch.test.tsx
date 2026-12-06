@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { WebhookStatusSwitch } from "./webhook-status-switch";
+import { _resetUnknownValueWarningsForTests } from "../../../shared/utils/known-value";
 import * as useUpdateWebhookModule from "../../../core/hooks/use-update-webhook";
 import type { Webhook } from "../../../shared/types/entity";
 
@@ -54,5 +55,16 @@ describe("WebhookStatusSwitch", () => {
     await waitFor(() => {
       expect(mockOnSuccess).toHaveBeenCalledWith("DISABLED");
     });
+  });
+
+  it("reads an unknown status as off and warns once", () => {
+    _resetUnknownValueWarningsForTests();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const unknown = { ...mockWebhook, status: "PAUSED" } as unknown as Webhook;
+    const { rerender } = render(<WebhookStatusSwitch webhook={unknown} />);
+    expect(screen.getByRole("switch")).not.toBeChecked();
+    rerender(<WebhookStatusSwitch webhook={unknown} />);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 });

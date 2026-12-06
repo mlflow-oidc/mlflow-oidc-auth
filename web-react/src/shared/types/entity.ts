@@ -1,27 +1,15 @@
 import type { components } from "../../core/types/generated/openapi";
+import type { Narrow } from "./contract";
 
-export type ExperimentListItem = {
-  id: string;
-  name: string;
-  tags: Record<string, string>;
-};
+type Schemas = components["schemas"];
 
-export type ModelListItem = {
-  aliases: string;
-  description: string;
-  name: string;
-  tags: Record<string, string>;
-};
+export type ExperimentListItem = Schemas["ExperimentSummary"];
+
+export type ModelListItem = Schemas["RegisteredModelListItem"];
 
 export type PromptListItem = ModelListItem;
 
-export type GroupDetails = {
-  group_name: string;
-  external_id: string | null;
-  member_count: number;
-  /** The group, or any membership of it, is owned by a source other than manual. */
-  directory_managed?: boolean;
-};
+export type GroupDetails = Schemas["GroupDetail"];
 
 export type PermissionLevel =
   | "READ"
@@ -60,24 +48,27 @@ export const supportsRegexPermissions = (
   type: PermissionType,
 ): type is RegexPermissionType => type !== "mcp-servers" && type !== "skills";
 
-export type EntityPermission = {
-  kind: PermissionKind;
-  permission: PermissionLevel;
-  name: string;
-};
+/**
+ * A grant row as the UI reads it: the contract types `permission` and `kind` as plain strings.
+ * `grants()` narrows `permission` to a {@link GrantedPermission} at run time (a value that is not
+ * a level is kept and reported, never dropped) and `kind` to {@link PermissionKind}, which the
+ * server only ever sends; every other field stays the contract's.
+ */
+export type Granted<T extends { permission: string }> = Omit<
+  T,
+  "permission" | "kind"
+> & { permission: GrantedPermission } & ("kind" extends keyof T
+    ? { kind: PermissionKind }
+    : unknown);
 
-export type ExperimentPermission = {
-  name: string;
-  id: string;
-  permission: PermissionLevel;
-  kind: PermissionKind;
-};
+/** A user's, group's or resource's grant: a name, a level and why it applies. */
+export type EntityPermission = Granted<Schemas["NamedPermissionSummary"]>;
 
-export type ModelPermission = {
-  name: string;
-  permission: PermissionLevel;
-  kind: PermissionKind;
-};
+export type ExperimentPermission = Granted<
+  Schemas["ExperimentPermissionSummary"]
+>;
+
+export type ModelPermission = EntityPermission;
 
 export type PromptPermission = ModelPermission;
 
@@ -85,23 +76,24 @@ export type PermissionItem = ExperimentPermission | ModelPermission;
 
 export type AnyPermissionItem = PermissionItem | PatternPermissionItem;
 
-// Pattern permission types for Regex Mode
-export type BasePatternPermission = {
-  id: number;
-  permission: PermissionLevel;
-  priority: number;
-  regex: string;
-  user_id?: number;
-  group_id?: number;
-  /** The workspace the pattern applies in, or "*" for every workspace (absent from older servers). */
-  workspace?: string;
-};
+// Pattern permission types for Regex Mode. A pattern's `id` is a number, except on a user's
+// experiment patterns, where the server sends it as a string.
+export type BasePatternPermission = Granted<
+  Pick<
+    Schemas["GroupGatewayRegexPermissionItem"],
+    "permission" | "priority" | "regex" | "workspace" | "group_id"
+  > &
+    Pick<Schemas["UserGatewayRegexPermissionItem"], "user_id"> & {
+      id:
+        | Schemas["GroupGatewayRegexPermissionItem"]["id"]
+        | Schemas["ExperimentRegexPermission"]["id"];
+    }
+>;
 
 export type ExperimentPatternPermission = BasePatternPermission;
 
-export type ModelPatternPermission = BasePatternPermission & {
-  prompt: boolean;
-};
+export type ModelPatternPermission = BasePatternPermission &
+  Pick<Schemas["RegisteredModelRegexPermissionRecord"], "prompt">;
 
 export type PromptPatternPermission = ModelPatternPermission;
 
@@ -109,116 +101,45 @@ export type PatternPermissionItem =
   | ExperimentPatternPermission
   | ModelPatternPermission;
 
-export type DeletedExperiment = {
-  experiment_id: string;
-  name: string;
-  lifecycle_stage: string;
-  artifact_location: string;
-  tags: Record<string, string>;
-  creation_time: number;
-  last_update_time: number;
-};
+export type DeletedExperiment = components["schemas"]["DeletedExperiment"];
 
-export type DeletedRun = {
-  run_id: string;
-  experiment_id: string;
-  run_name: string;
-  status: string;
-  start_time: number;
-  end_time: number | null;
-  lifecycle_stage: string;
-};
-
-export type CleanupFailure = {
-  run_id?: string;
-  experiment_id?: string;
-  error: string;
-};
-
-export type CleanupTrashResponse = {
-  deleted_runs: string[];
-  deleted_experiments: string[];
-  total_deleted_runs: number;
-  total_deleted_experiments: number;
-  failed_runs?: CleanupFailure[];
-  failed_experiments?: CleanupFailure[];
-};
+export type DeletedRun = components["schemas"]["DeletedRun"];
 
 export type WebhookStatus = "ACTIVE" | "DISABLED";
 
-export type Webhook = {
-  webhook_id: string;
-  name: string;
-  url: string;
-  events: string[];
-  status: WebhookStatus;
-  description?: string;
-  secret?: string;
-  creation_timestamp: number;
-  last_updated_timestamp: number;
-};
+export type Webhook = Narrow<
+  components["schemas"]["WebhookResponse"],
+  { status: WebhookStatus }
+>;
 
-export type WebhookCreateRequest = {
-  name: string;
-  url: string;
-  events: string[];
-  status?: WebhookStatus;
-  secret?: string;
-  description?: string;
-};
+export type WebhookCreateRequest = Narrow<
+  components["schemas"]["WebhookCreateRequest"],
+  { status?: WebhookStatus }
+>;
 
 export type WebhookUpdateRequest = Partial<WebhookCreateRequest>;
 
-export type WebhookTestRequest = {
-  event?: string;
-  payload?: Record<string, unknown>;
-};
+export type WebhookTestRequest = components["schemas"]["WebhookTestRequest"];
 
-export type WebhookTestResponse = {
-  success: boolean;
-  response_status?: number;
-  response_body?: string;
-  error_message?: string;
-};
+export type WebhookTestResponse = components["schemas"]["WebhookTestResponse"];
+
+export type WebhookListResponse = Narrow<
+  components["schemas"]["WebhookListResponse"],
+  { webhooks: Webhook[] }
+>;
 
 // Gateway types
-export type GatewayEndpointListItem = {
-  name: string;
-  type: string;
-  description: string;
-  route_type: string;
-  auth_type: string;
-};
+export type GatewayEndpointListItem = Schemas["GatewayEndpointListItem"];
 
-export type GatewaySecretListItem = {
-  key: string;
-};
+export type GatewaySecretListItem = Schemas["GatewaySecretListItem"];
 
-export type GatewayModelListItem = {
-  name: string;
-  source: string;
-};
+export type GatewayModelListItem = Schemas["GatewayModelDefinitionListItem"];
 
 // MCP server registry types
-export type McpServerListItem = {
-  name: string;
-  display_name?: string | null;
-  description?: string | null;
-  status?: string | null;
-  latest_version?: string | null;
-  workspace?: string | null;
-};
+export type McpServerListItem = components["schemas"]["McpServerListItem"];
 
 // Skill registry types. `name` is the grant key: "<name>" or "@<organization>/<name>".
-export type SkillListItem = {
-  name: string;
-  organization?: string;
-  skill_name: string;
-  description?: string | null;
-  status?: string | null;
-  latest_version?: number | null;
-  workspace?: string | null;
-};
+export type SkillListItem = Schemas["SkillListItem"];
 
 // Workspace types
 export type WorkspaceListItem = {
@@ -269,25 +190,21 @@ export type WorkspaceRuleMode = "report" | "enforce";
 export type WorkspaceRulePermission = "READ" | "USE" | "EDIT" | "MANAGE";
 
 /** An admin-managed rule attaching groups to workspaces by group name (issue #418). */
-export type WorkspaceRule = {
-  id: number;
-  name: string;
-  pattern: string;
-  permission: WorkspaceRulePermission;
-  mode: WorkspaceRuleMode;
-  enabled: boolean;
-  created_by: string | null;
-  created_at: string;
-  updated_at: string;
-};
+export type WorkspaceRule = Narrow<
+  components["schemas"]["WorkspaceRuleResponse"],
+  { permission: WorkspaceRulePermission; mode: WorkspaceRuleMode }
+>;
 
-export type WorkspaceRuleList = {
-  rules: WorkspaceRule[];
-  /** WORKSPACE_RULES_MAX_PERMISSION: no rule may grant more. */
-  max_permission: WorkspaceRulePermission;
-  /** The permissions a rule may grant under the ceiling, lowest first. */
-  allowed_permissions: WorkspaceRulePermission[];
-};
+export type WorkspaceRuleList = Narrow<
+  components["schemas"]["WorkspaceRuleListResponse"],
+  {
+    rules: WorkspaceRule[];
+    /** WORKSPACE_RULES_MAX_PERMISSION: no rule may grant more. */
+    max_permission: WorkspaceRulePermission;
+    /** The permissions a rule may grant under the ceiling, lowest first. */
+    allowed_permissions: WorkspaceRulePermission[];
+  }
+>;
 
 export type WorkspaceRuleChangeAction =
   | "grant"
@@ -297,34 +214,30 @@ export type WorkspaceRuleChangeAction =
   | "skip"
   | "shadowed";
 
-/** One line of a rule's plan: what happens to one group's grant on one workspace. */
-export type WorkspaceRuleChange = {
-  action: WorkspaceRuleChangeAction;
-  group: string;
-  workspace: string;
-  permission: string | null;
-  reason: string | null;
-  previous: string | null;
-  /** Whether it was written. Always false in a preview and for a report-mode rule. */
-  applied: boolean;
-  /** The rule this line belongs to; a delete also lists grants another rule took over. */
-  rule_id: number | null;
-};
+/**
+ * One line of a rule's plan: what happens to one group's grant on one workspace. `applied` is
+ * whether it was written: always false in a preview and for a report-mode rule. `rule_id` is the
+ * rule this line belongs to; a delete also lists grants another rule took over.
+ */
+export type WorkspaceRuleChange = Narrow<
+  components["schemas"]["WorkspaceRuleChange"],
+  { action: WorkspaceRuleChangeAction }
+>;
 
-export type WorkspaceRulePlan = {
-  rule: WorkspaceRule | null;
-  changes: WorkspaceRuleChange[];
-  /** Set when the rule was saved but its grants could not be updated; saving again retries. */
-  error?: string | null;
-};
+/** `error` is set when the rule was saved but its grants could not be updated; saving again retries. */
+export type WorkspaceRulePlan = Narrow<
+  components["schemas"]["WorkspaceRulePlanResponse"],
+  { rule: WorkspaceRule | null; changes: WorkspaceRuleChange[] }
+>;
 
-export type WorkspaceRuleCreateRequest = {
-  name: string;
-  pattern: string;
-  permission: WorkspaceRulePermission;
-  mode: WorkspaceRuleMode;
-  enabled: boolean;
-};
+export type WorkspaceRuleCreateRequest = Narrow<
+  components["schemas"]["WorkspaceRuleCreateRequest"],
+  {
+    permission: WorkspaceRulePermission;
+    mode: WorkspaceRuleMode;
+    enabled: boolean;
+  }
+>;
 
 export type WorkspaceRuleUpdateRequest = Partial<WorkspaceRuleCreateRequest>;
 

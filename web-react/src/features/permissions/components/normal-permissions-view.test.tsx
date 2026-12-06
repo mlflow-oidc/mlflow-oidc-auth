@@ -163,7 +163,7 @@ describe("NormalPermissionsView", () => {
     });
     vi.spyOn(useAllModelHooks, "useAllModels").mockReturnValue({
       allModels: [
-        { name: "New Model", aliases: "", description: "", tags: {} },
+        { name: "New Model", aliases: {}, description: "", tags: {} },
       ],
       isLoading: false,
       error: null,
@@ -171,7 +171,7 @@ describe("NormalPermissionsView", () => {
     });
     vi.spyOn(useAllPromptHooks, "useAllPrompts").mockReturnValue({
       allPrompts: [
-        { name: "New Prompt", aliases: "", description: "", tags: {} },
+        { name: "New Prompt", aliases: {}, description: "", tags: {} },
       ],
       isLoading: false,
       error: null,
@@ -286,7 +286,16 @@ describe("NormalPermissionsView", () => {
       refresh: mockRefresh,
     });
     vi.spyOn(useAllMcpServers, "useAllMcpServers").mockReturnValue({
-      allMcpServers: [{ name: "com.example/new" }],
+      allMcpServers: [
+        {
+          name: "com.example/new",
+          display_name: null,
+          description: null,
+          status: null,
+          latest_version: null,
+          workspace: null,
+        },
+      ],
       isLoading: false,
       error: null,
       refresh: vi.fn(),
@@ -311,7 +320,17 @@ describe("NormalPermissionsView", () => {
       refresh: mockRefresh,
     });
     vi.spyOn(useAllSkills, "useAllSkills").mockReturnValue({
-      allSkills: [{ name: "@acme/new", skill_name: "new" }],
+      allSkills: [
+        {
+          name: "@acme/new",
+          organization: "acme",
+          skill_name: "new",
+          description: null,
+          status: null,
+          latest_version: null,
+          workspace: null,
+        },
+      ],
       isLoading: false,
       error: null,
       refresh: vi.fn(),

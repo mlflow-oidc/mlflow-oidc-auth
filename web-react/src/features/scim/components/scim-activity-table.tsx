@@ -1,5 +1,6 @@
 import { Button } from "../../../shared/components/button";
 import { Select } from "../../../shared/components/select";
+import { lookupKnown } from "../../../shared/utils/known-value";
 import { formatDateTime } from "../../../shared/utils/format-date-time";
 import type {
   ScimActivityEntry,
@@ -126,7 +127,14 @@ export function ScimActivityTable({
                   )}
                 </td>
                 <td className={`${cellClass} font-mono`}>{entry.status}</td>
-                <td className={cellClass}>{OUTCOME_LABELS[entry.outcome]}</td>
+                <td className={cellClass}>
+                  {lookupKnown(
+                    OUTCOME_LABELS,
+                    entry.outcome,
+                    "SCIM activity outcome",
+                    (o) => o,
+                  )}
+                </td>
                 <td className={`${cellClass} break-words`}>
                   {entry.error ?? ""}
                 </td>

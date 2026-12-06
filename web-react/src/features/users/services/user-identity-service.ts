@@ -1,15 +1,20 @@
-import { request } from "../../../core/services/api-utils";
-import { DYNAMIC_API_ENDPOINTS } from "../../../core/configs/api-endpoints";
+import {
+  apiRequest,
+  type ApiResponse,
+} from "../../../core/services/typed-http";
 
 /** A `(provider, subject)` identity bound to a user. */
-export type UserIdentity = { provider_id: string; subject: string };
+export type UserIdentity = ApiResponse<
+  "/api/2.0/mlflow/users/{username}/identities",
+  "get"
+>[number];
 
 export const listUserIdentities = async (
   username: string,
   signal?: AbortSignal,
 ): Promise<UserIdentity[]> =>
-  request<UserIdentity[]>(DYNAMIC_API_ENDPOINTS.USER_IDENTITIES(username), {
-    method: "GET",
+  apiRequest("get", "/api/2.0/mlflow/users/{username}/identities", {
+    path: { username },
     signal,
   });
 
@@ -17,13 +22,8 @@ export const listUserIdentities = async (
 export const unbindUserIdentity = async (
   username: string,
   identity: UserIdentity,
-): Promise<{ deleted: number }> => {
-  const params = new URLSearchParams({
-    provider_id: identity.provider_id,
-    subject: identity.subject,
+) =>
+  apiRequest("delete", "/api/2.0/mlflow/users/{username}/identities", {
+    path: { username },
+    query: { provider_id: identity.provider_id, subject: identity.subject },
   });
-  return request<{ deleted: number }>(
-    `${DYNAMIC_API_ENDPOINTS.USER_IDENTITIES(username)}?${params.toString()}`,
-    { method: "DELETE" },
-  );
-};
