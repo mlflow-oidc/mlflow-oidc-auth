@@ -84,7 +84,7 @@ MAX_TOKEN_LIFETIME = timedelta(days=366)
 #: tell a live token from a forgotten one.
 LAST_USED_RESOLUTION_SECONDS = 60
 # A verification that ends this long after its lookup (a queue wait, a slow hash) re-reads the row even when its
-# ``last_used_at`` is fresh (a read, never a write): a maintainer-approved exception to the statement budget.
+# ``last_used_at`` is fresh (a read, never a write): an exception to the statement budget approved by the maintainer on 2026-12-06 in the review of #529.
 STALE_LOOKUP_SECONDS = 1.0
 
 MAX_NAME_LENGTH = 255
@@ -841,7 +841,7 @@ class UserTokenRepository:
         When ``last_used_at`` is stale the write is matched on the id and the hash, so a token revoked or replaced since
         the lookup is refused. When it is fresh and more than ``STALE_LOOKUP_SECONDS`` passed since the lookup (a queue wait),
         one read-only ``SELECT`` on the id and the hash runs instead, and the token is refused if no row is found. This is a
-        deliberate, maintainer-approved exception to the statement budget: a 4th statement only on basic-auth requests that
+        deliberate exception to the statement budget, approved by the maintainer on 2026-12-06 in the review of #529: a 4th statement only on basic-auth requests that
         queued for more than a second, which the unqueued perf gate does not measure. Otherwise nothing is read or written.
 
         Parameters:

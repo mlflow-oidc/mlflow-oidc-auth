@@ -16,6 +16,7 @@ from starlette.middleware.sessions import (
     SessionMiddleware as StarletteSessionMiddleware,
 )
 
+from mlflow_oidc_auth.daemon_pool import DaemonThreadPool
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.exceptions import register_exception_handlers, register_skill_registry_exception_handlers
 from mlflow_oidc_auth.graphql import install_mlflow_graphql_authorization_middleware
@@ -67,6 +68,11 @@ SHUTDOWN_DRAIN_SECONDS = 10.0
 _store_warmup_task: Optional["asyncio.Task"] = None
 
 
+# Daemon threads, not the loop's default executor: that one is joined at interpreter exit, so a store initialisation stuck in
+# a database retry loop would hold shutdown up.
+_WARMUP_POOL = DaemonThreadPool(1, "mlflow-oidc-store-warmup")
+
+
 async def _warm_the_store(lazy_store) -> None:
     """Initialise the lazy store in a thread, then revive the legacy-secret scan if none is recorded.
 
@@ -77,11 +83,11 @@ async def _warm_the_store(lazy_store) -> None:
         lazy_store: The lazy store proxy.
     """
     try:
-        await asyncio.to_thread(lazy_store._get_instance)
+        await asyncio.wrap_future(_WARMUP_POOL.submit(lazy_store._get_instance))
         from mlflow_oidc_auth.repository import user_token as _user_token
 
         if _user_token._refresher.get("thread") is None:
-            await asyncio.to_thread(lazy_store.user_token_repo.warm_legacy_flag)
+            await asyncio.wrap_future(_WARMUP_POOL.submit(lazy_store.user_token_repo.warm_legacy_flag))
     except asyncio.CancelledError:
         raise
     except Exception as e:

@@ -3904,7 +3904,13 @@ class TestPass48:
                     assert _time.monotonic() - began < 2.0  # startup finished while the initialisation is still blocked
                     task = app_module._store_warmup_task
                     assert task is not None and not task.done()
+                    for _ in range(100):
+                        if entered.is_set():
+                            break
+                        await asyncio.sleep(0.02)
                 assert task.done() and app_module._store_warmup_task is None
+                assert _time.monotonic() - began < 5.0  # shutdown did not wait for the blocked initialisation
+                assert entered.is_set() and not release.is_set()  # it was still blocked when shutdown returned
         finally:
             release.set()
 

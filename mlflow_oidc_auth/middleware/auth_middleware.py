@@ -2030,12 +2030,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
             ``denial_reason`` is ``""`` when the user may authenticate, and otherwise names why not, so the caller can report a deleted
             account differently from a deactivated one (issue #306).
 
-            Any failure yields ``(False, False, ...)``: an account that cannot be read is not an
+            Any failure that is not an outage yields ``(False, False, ...)``: an account that cannot be read is not an
             account that may authenticate. Erring the other way would let a lookup error grant
             access, which is the fallback this repository forbids.
 
         Raises:
-            AuthUnavailable: The database is unreachable or its pool timed out. That is no verdict on
+            AuthUnavailable: The database is unreachable or its pool timed out (an outage, which never yields the denial tuple). That is no verdict on
                 the account, so it is not a ``lookup_error`` denial; the request path answers a
                 retryable 503. The caller answers the 503.
         """
