@@ -148,6 +148,7 @@ def _reset_auth_process_state():
     _auth._jwks_flights.clear()
     _auth._jwks_history.clear()
     _auth._fetch_fault_log.clear()
+    _auth._bad_signature_log.clear()
     _auth._unknown_kid_log.update(start=None, suppressed=0)
     _auth._bearer_pending = 0
     _pool._pending = 0

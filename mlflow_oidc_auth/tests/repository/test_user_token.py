@@ -867,3 +867,21 @@ def test_replacing_the_refresher_installs_the_new_owner_in_the_same_critical_sec
         second.init_db(f"sqlite:///{tmp_path / 'b.db'}")
     assert observed and all(observed)
     assert user_token._refresher["owner"]() is second.user_token_repo
+
+
+def test_the_refresher_is_restarted_on_first_use_after_a_fork(tmp_path):
+    import os
+
+    from mlflow_oidc_auth.repository import user_token
+    from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
+
+    store = SqlAlchemyStore()
+    store.init_db(f"sqlite:///{tmp_path / 'f.db'}")
+    first = user_token._refresher["thread"]
+    assert user_token._refresher["pid"] == os.getpid()
+    user_token.legacy_padding_seconds()
+    assert user_token._refresher["thread"] is first, "same process: no restart"
+    user_token._refresher["pid"] = os.getpid() + 1  # as inherited across a fork
+    user_token.legacy_padding_seconds()
+    assert user_token._refresher["thread"] is not first and user_token._refresher["pid"] == os.getpid()
+    assert user_token._refresher["thread"].is_alive()

@@ -28,7 +28,7 @@ from starlette.types import ASGIApp
 from mlflow_oidc_auth import basic_auth_pool
 from mlflow_oidc_auth.bounded_pool import BoundedPool
 from mlflow_oidc_auth.audit import emit_audit_event
-from mlflow_oidc_auth.auth import AuthUnavailable, JwksFetchPermanent, validate_token, validate_token_async
+from mlflow_oidc_auth.auth import AuthUnavailable, JwksFetchPermanent, JwksRefreshSuppressed, validate_token, validate_token_async
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.entities.auth_context import (
     AUTH_CONTEXT_KEY,
@@ -76,7 +76,21 @@ _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 # auth facts) run here, off the event loop, in a copy of the request's context. They never write the
 # ContextVars the request needs (``_WORKLOAD_BEARER``, ``_BEARER_IDENTITY``): those are set on the
 # loop from what the lookups return. The statement count is unchanged: the same calls, elsewhere.
-_AUTH_DB_POOL = BoundedPool(workers=8, name="mlflow-oidc-auth-db", max_queued=lambda: config.AUTH_DB_MAX_QUEUED)
+def _auth_db_workers() -> int:
+    """Threads for the auth-facts pool: at most 8, and never more than the database pool can serve.
+
+    Each worker holds a connection while it queries, and the 2 provisioning threads and the basic-auth
+    thread need theirs, so the workers get the SQLAlchemy pool's capacity (``size + max_overflow``,
+    SQLAlchemy's own defaults of 5 and 10 where a setting is 0) less those 3, and at least 1. A
+    thread without a connection waits for ``pool_timeout`` and then fails as a 503. SQLite uses the
+    same arithmetic; its connections are cheap.
+    """
+    size = int(getattr(config, "DB_POOL_SIZE", 0) or 0) or 5
+    overflow = int(getattr(config, "DB_POOL_MAX_OVERFLOW", 0) or 0) or 10
+    return max(1, min(8, size + overflow - 3))
+
+
+_AUTH_DB_POOL = BoundedPool(workers=_auth_db_workers(), name="mlflow-oidc-auth-db", max_queued=lambda: config.AUTH_DB_MAX_QUEUED)
 # First-request provisioning waits on per-username locks (and writes), so it gets its own small pool:
 # a burst of first logins for one account must not occupy the threads that read every other
 # user's auth facts. Only the accounts that do not exist yet come here: every request first looks the account up on
@@ -122,6 +136,9 @@ class _NeedsProvisioning(Exception):
 
 # Striped, so memory is bounded however many usernames appear: first-request provisioning of one account is serialized.
 _PROVISION_LOCKS = [threading.Lock() for _ in range(64)]
+# A separate family for the external-binding step: it must never wait behind group detection (a plugin that
+# hangs would otherwise park auth-facts threads), and the bound steady state takes no lock at all.
+_BINDING_LOCKS = [threading.Lock() for _ in range(64)]
 
 
 # Misconfiguration or a missing schema: waiting does not fix it, so it is a 401 logged at ERROR.
@@ -667,7 +684,7 @@ def _external_binding_denial(username: str, provider, subject: str, is_admin: bo
         # The slow path, once per account: serialized per username (the stripe provisioning uses), so
         # two first tokens with different subjects cannot both bind. The bound steady state above
         # never gets here and takes no lock.
-        with _PROVISION_LOCKS[hash(username) % len(_PROVISION_LOCKS)]:
+        with _BINDING_LOCKS[hash(username) % len(_BINDING_LOCKS)]:
             current = [
                 s for p, s in store.user_identity_repo.list_identities_for_username(username) if p == provider.id and not (p == "default" and s == username)
             ]
@@ -1325,6 +1342,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
             _BEARER_IDENTITY.set((provider, subject.strip() if isinstance(subject, str) else ""))
             logger.debug(f"User {username} authenticated via bearer token")
             return True, username, ""
+        except JwksRefreshSuppressed:
+            _log_refusal("bearer_refresh", "Bearer token signature not verifiable against current keys; refresh suppressed")
+            return False, None, _UNAVAILABLE_MESSAGE
         except AuthUnavailable as e:
             # Not judged, as opposed to invalid: the identity provider's keys could not be had (or
             # the pool that fetches them is full). Retryable, unlike a bad token; still a refusal.
@@ -1335,6 +1355,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
             _log_refusal("bearer_source", "Bearer validation refused: the identity provider's key source is misconfigured (see the fetch error)")
             return False, None, "Invalid token"
         except Exception as e:
+            if _is_store_unavailable(e):
+                # A database outage while looking the account up is not an invalid token.
+                _log_refusal("bearer_store", "Bearer lookup refused, the user store is unavailable: %s" % type(e).__name__)
+                return False, None, _UNAVAILABLE_MESSAGE
             logger.warning("Bearer auth error: %s", _describe_error(e))
             _log_traceback("Bearer auth error traceback", e)
             return False, None, "Invalid token"
@@ -1532,9 +1556,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 # Not logged here at all — ``dispatch`` logs the denial once, with the path and
                 # the reason, and two lines per request is twice the volume for one event.
                 return False, False, DENIAL_UNKNOWN_USER, (False, None)
+            if _is_store_unavailable(e.__cause__):
+                raise AuthUnavailable("the user store is unavailable") from e
             logger.error("Error reading auth state for %s: %s", username, _describe_error(e))
             return False, False, DENIAL_LOOKUP_ERROR, (False, None)
         except Exception as e:
+            if _is_store_unavailable(e) or _is_store_unavailable(e.__cause__):
+                # The database is unreachable or its pool timed out: not a denial of this account,
+                # so not a ``lookup_error`` either. The caller answers a retryable 503.
+                raise AuthUnavailable("the user store is unavailable") from e
             logger.error("Error reading auth state for %s: %s", username, _describe_error(e))
             return False, False, DENIAL_LOOKUP_ERROR, (False, None)
 

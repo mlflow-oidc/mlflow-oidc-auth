@@ -1072,3 +1072,143 @@ class TestMissingJwksUriIsPermanentAndThrottled:
                 with pytest.raises(auth_module.JwksFetchPermanent):
                     auth_module._fetch_jwks("https://idp.example.com/.well-known", label="provider p1", direct=False, verify=None, auth_token=None)
         assert len([r for r in caplog.records if r.levelno >= logging.ERROR]) == 1
+
+
+class TestDatabaseOutageIsUnavailableNotDenied:
+    def test_a_pool_timeout_in_the_auth_facts_raises_unavailable(self, middleware):
+        from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+        with patch.object(mw, "store", MagicMock(get_user_profile=MagicMock(side_effect=PoolTimeout("QueuePool limit reached")))):
+            with pytest.raises(auth_module.AuthUnavailable):
+                middleware._get_user_auth_facts("a@example.com")
+
+    def test_a_transient_operational_error_in_the_auth_facts_raises_unavailable(self, middleware):
+        from sqlalchemy.exc import OperationalError
+
+        with patch.object(
+            mw, "store", MagicMock(get_user_profile=MagicMock(side_effect=OperationalError("s", {}, Exception("server closed the connection unexpectedly"))))
+        ):
+            with pytest.raises(auth_module.AuthUnavailable):
+                middleware._get_user_auth_facts("a@example.com")
+
+    def test_a_permanent_store_fault_is_still_a_lookup_error_denial(self, middleware):
+        from sqlalchemy.exc import OperationalError
+
+        with patch.object(mw, "store", MagicMock(get_user_profile=MagicMock(side_effect=OperationalError("s", {}, Exception("no such table: users"))))):
+            assert middleware._get_user_auth_facts("a@example.com")[2] == mw.DENIAL_LOOKUP_ERROR
+
+    @pytest.mark.asyncio
+    async def test_a_bearer_path_database_outage_is_503_not_an_invalid_token(self, middleware):
+        from sqlalchemy.exc import OperationalError
+
+        async def fake_validate(token, validator=None):
+            return {"email": "user@example.com"}
+
+        async def outage(*a, **k):
+            raise OperationalError("s", {}, Exception("could not connect to server"))
+
+        with (
+            patch.object(mw, "validate_token_async", fake_validate),
+            patch.object(AuthMiddleware, "_provider_for", return_value=None),
+            patch.object(mw.config.AUTH_PROVIDERS, "providers", [MagicMock(), MagicMock()]),
+            patch.object(mw._AUTH_DB_POOL, "run", outage),
+        ):
+            assert await middleware._authenticate_bearer_token("Bearer tok") == (False, None, mw._UNAVAILABLE_MESSAGE)
+
+    @pytest.mark.asyncio
+    async def test_the_facts_outage_reaches_the_client_as_503(self):
+        import httpx
+        from fastapi import FastAPI
+        from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+        app = FastAPI()
+        app.add_middleware(AuthMiddleware)
+
+        async def fake_validate(token, validator=None):
+            return {"email": "user@example.com"}
+
+        with (
+            patch.object(mw, "validate_token_async", fake_validate),
+            patch.object(AuthMiddleware, "_provider_for", return_value=None),
+            patch.object(mw, "store", MagicMock(get_user_profile=MagicMock(side_effect=PoolTimeout("QueuePool limit reached")))),
+        ):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.get("/api/2.0/mlflow/experiments/search", headers={"Authorization": "Bearer tok"})
+        assert response.status_code == 503 and response.headers["Retry-After"]
+
+
+class TestAuthDbWorkersFollowTheDatabasePool:
+    @pytest.mark.parametrize("size,overflow,expected", [(0, 0, 8), (20, 20, 8), (1, 1, 1), (3, 3, 3), (2, 2, 1)])
+    def test_workers_are_the_pool_capacity_less_three_capped_at_eight(self, size, overflow, expected):
+        # 0 means SQLAlchemy's defaults (5 and 10) for that setting, so (1, 1) is 1 + 1 = 2 -> 1 worker.
+        with patch.object(mw.config, "DB_POOL_SIZE", size), patch.object(mw.config, "DB_POOL_MAX_OVERFLOW", overflow):
+            assert mw._auth_db_workers() == expected
+
+
+class TestSuppressedRefreshHasItsOwnRefusalKind:
+    @pytest.mark.asyncio
+    async def test_it_is_logged_apart_from_keys_unavailable(self, middleware, caplog):
+        async def refuse(token, validator=None):
+            raise auth_module.JwksRefreshSuppressed("rotated")
+
+        with patch.object(mw, "validate_token_async", refuse), caplog.at_level(logging.WARNING):
+            assert await middleware._authenticate_bearer_token("Bearer tok") == (False, None, mw._UNAVAILABLE_MESSAGE)
+        assert "refresh suppressed" in caplog.text and "keys unavailable" not in caplog.text
+
+
+class TestFetchConfigurationFaultsArePermanentAndThrottled:
+    def test_a_missing_ca_bundle_is_permanent_and_n_requests_give_one_error(self, caplog):
+        auth_module._fetch_fault_log.clear()
+
+        def no_bundle():
+            raise ValueError("no CA bundle")
+
+        with caplog.at_level(logging.DEBUG):
+            for _ in range(10):
+                with pytest.raises(auth_module.JwksFetchPermanent):
+                    auth_module._fetch_jwks("https://k8s/jwks", label="provider k8s", direct=True, verify=no_bundle, auth_token=None)
+        assert len([r for r in caplog.records if r.levelno >= logging.ERROR]) == 1
+
+    def test_a_discovery_document_that_is_not_an_object_is_permanent(self, caplog):
+        auth_module._fetch_fault_log.clear()
+        response = MagicMock()
+        response.json.return_value = ["not", "an", "object"]
+        with patch.object(auth_module.http_client, "get", return_value=response), caplog.at_level(logging.DEBUG):
+            for _ in range(5):
+                with pytest.raises(auth_module.JwksFetchPermanent):
+                    auth_module._fetch_jwks("https://idp/.well-known", label="provider p1", direct=False, verify=None, auth_token=None)
+        assert len([r for r in caplog.records if r.levelno >= logging.ERROR]) == 1
+
+
+class TestBadSignatureIsLoggedOncePerWindowPerIssuer:
+    def test_error_once_then_debug_and_issuers_are_independent(self, caplog):
+        from joserfc.errors import BadSignatureError
+
+        auth_module._bad_signature_log.clear()
+        with caplog.at_level(logging.DEBUG, logger=auth_module.logger.name):
+            for _ in range(5):
+                auth_module._log_signature_failure(MagicMock(id="p1"), BadSignatureError("bad"))
+            auth_module._log_signature_failure(MagicMock(id="p2"), BadSignatureError("bad"))
+        levels = [r.levelno for r in caplog.records if "bad signature" in r.getMessage()]
+        assert levels == [logging.ERROR] + [logging.DEBUG] * 4 + [logging.ERROR]
+
+
+class TestBindingUsesItsOwnLocks:
+    def test_a_hung_group_detection_stripe_does_not_block_the_binding_step(self):
+        from mlflow_oidc_auth.middleware.auth_middleware import _external_binding_denial
+
+        username = "svc@x"
+        repo = MagicMock()
+        rows = []
+        repo.list_identities_for_username.side_effect = lambda n: list(rows)
+        repo.link.side_effect = lambda p, s, n, allow_additional_provider=False: rows.append((p, s))
+        cache = MagicMock()
+        cache.get.return_value = None
+        provider = MagicMock(id="p1")
+        with (
+            mw._PROVISION_LOCKS[hash(username) % len(mw._PROVISION_LOCKS)],  # held, as by a plugin that hangs
+            patch.object(mw, "store", MagicMock(user_identity_repo=repo)),
+            patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
+            patch.object(mw, "emit_audit_event"),
+        ):
+            assert _external_binding_denial(username, provider, "sub-1", False) == ""

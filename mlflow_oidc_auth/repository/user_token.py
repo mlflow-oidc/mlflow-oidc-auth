@@ -17,6 +17,7 @@ prefixed token, and prefix-less rows are never created again.
 The plaintext is returned exactly once, from :meth:`create` and :meth:`replace`, and never again.
 """
 
+import os
 import secrets
 import threading
 import weakref
@@ -219,7 +220,7 @@ def _measure_legacy_hashes(hashes: List[str]) -> Tuple[bool, float]:
 _unmeasurable_warned: set = set()
 
 
-_refresher: dict = {"thread": None, "stop": None, "owner": None}
+_refresher: dict = {"thread": None, "stop": None, "owner": None, "pid": None}
 _refresher_lock = threading.Lock()
 
 
@@ -269,7 +270,7 @@ def _start_refresher(repo: "UserTokenRepository") -> None:
     # moment at which a scan that finishes finds no owner (or the old one) and writes the state.
     with _refresher_lock:
         previous_stop = _refresher["stop"]
-        _refresher.update(thread=thread, stop=stop, owner=owner)
+        _refresher.update(thread=thread, stop=stop, owner=owner, pid=os.getpid())
     if previous_stop is not None:
         previous_stop.set()
     thread.start()
@@ -283,11 +284,38 @@ def stop_legacy_refresher(join: bool = False) -> None:
     """
     with _refresher_lock:
         thread, stop = _refresher["thread"], _refresher["stop"]
-        _refresher.update(thread=None, stop=None, owner=None)
+        _refresher.update(thread=None, stop=None, owner=None, pid=None)
     if stop is not None:
         stop.set()
     if join and thread is not None and thread is not threading.current_thread():
         thread.join(timeout=5)
+
+
+def _restart_refresher_if_forked() -> None:
+    """Start the scan again in a process that inherited the state across ``fork`` (a worker of a pre-forking server).
+
+    Threads do not survive a fork, so the child has a refresher that is recorded but dead. The first
+    use in the child notices the changed PID and starts a fresh one for the same repository.
+    """
+    with _refresher_lock:
+        recorded = _refresher.get("pid")
+        owner = _refresher.get("owner")
+        if recorded is None or recorded == os.getpid():
+            return
+    repo = owner() if owner is not None else None
+    if repo is not None:
+        _start_refresher(repo)
+
+
+def _reinit_locks_in_child() -> None:
+    """A lock another thread held at ``fork`` stays held in the child forever: replace both."""
+    global _legacy_lock, _refresher_lock
+    _legacy_lock = threading.Lock()
+    _refresher_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reinit_locks_in_child)
 
 
 def legacy_padding_seconds() -> float:
@@ -301,6 +329,7 @@ def legacy_padding_seconds() -> float:
         The measured cost while legacy secrets exist; before the first scan the default-method cost, or a
         conservative constant while that is not yet measured; else 0.0.
     """
+    _restart_refresher_if_forked()
     with _legacy_lock:
         exists = _legacy_state.get("exists")
         if exists is None:

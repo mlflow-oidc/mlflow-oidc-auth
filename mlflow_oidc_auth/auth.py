@@ -164,6 +164,10 @@ class JwksUnavailable(AuthUnavailable):
     """The identity provider's keys could not be fetched (network or HTTP error, timeout, backoff)."""
 
 
+class JwksRefreshSuppressed(JwksUnavailable):
+    """A signature the held keys reject, while the refresh window refused a fetch: not judged (retryable)."""
+
+
 # In-flight fetches and per-key history, keyed by ``(scope, cache_key)``, where ``scope`` names
 # the cache the caller uses (stable; not ``id()``, which can be reused). Guarded by
 # ``_jwks_flights_lock``, held only for memory operations and never across I/O. It may take a
@@ -518,18 +522,19 @@ def _fetch_jwks(
         requests.exceptions.RequestException: A request failed.
     """
     timeout = config.OIDC_HTTP_TIMEOUT_SECONDS
-    # Resolved here, only now that a fetch is certain: reading a cluster's CA or token is file I/O
-    # that a cache hit must not pay for.
-    if callable(verify):
-        verify = verify()
-    if callable(auth_token):
-        auth_token = auth_token()
-    if verify is None:
-        verify = config.OIDC_VERIFY_SSL
-    # Only sent when there is one: the API server needs the pod's credential, a public IdP must
-    # never be handed it, and the ordinary call keeps its exact shape.
-    extra = {"headers": {"Authorization": f"Bearer {auth_token}"}} if auth_token else {}
+    # Resolved inside the classified ``try`` below, only now that a fetch is certain: reading a
+    # cluster's CA or token is file I/O that a cache hit must not pay for, and a missing CA bundle
+    # (a ``ValueError``) is configuration, answered like any other permanent fault.
     try:
+        if callable(verify):
+            verify = verify()
+        if callable(auth_token):
+            auth_token = auth_token()
+        if verify is None:
+            verify = config.OIDC_VERIFY_SSL
+        # Only sent when there is one: the API server needs the pod's credential, a public IdP must
+        # never be handed it, and the ordinary call keeps its exact shape.
+        extra = {"headers": {"Authorization": f"Bearer {auth_token}"}} if auth_token else {}
         if direct:
             # ``url`` is already the key set — a cluster that does not serve discovery anonymously
             # but whose JWKS endpoint is known (#314).
@@ -537,6 +542,8 @@ def _fetch_jwks(
         else:
             logger.debug("Fetching OIDC discovery metadata for %s", label)
             metadata = _get_json(url, timeout=timeout, verify=verify, **extra)
+            if not isinstance(metadata, dict):
+                raise JwksFetchPermanent(f"OIDC discovery metadata for {label} is not a JSON object")  # logged by the handler below
             jwks_uri = metadata.get("jwks_uri")
             if not jwks_uri:
                 raise JwksFetchPermanent(f"No jwks_uri found in OIDC discovery metadata for {label}")  # logged by the handler below, once per window
@@ -1170,6 +1177,31 @@ _unknown_kid_log_lock = threading.Lock()
 _UNKNOWN_KID_LOG_WINDOW_SECONDS = 60.0
 
 
+_bad_signature_log: dict = {}
+_bad_signature_log_lock = threading.Lock()
+
+
+def _log_bad_signature(provider) -> None:
+    """A bad signature: ERROR once per window per issuer, DEBUG after (anyone can send forged tokens)."""
+    now = time.monotonic()
+    with _bad_signature_log_lock:
+        state = _bad_signature_log.setdefault(provider.id, {"start": None, "suppressed": 0})
+        if state["start"] is None or now - state["start"] >= _UNKNOWN_KID_LOG_WINDOW_SECONDS:
+            held_back, state["start"], state["suppressed"] = state["suppressed"], now, 0
+            loud = True
+        else:
+            state["suppressed"] += 1
+            loud, held_back = False, 0
+    if loud:
+        logger.error(
+            "Token validation failed with bad signature for provider %s%s",
+            provider.id,
+            f" ({held_back} similar events in the previous window logged at DEBUG)" if held_back else "",
+        )
+    else:
+        logger.debug("Token validation failed with bad signature for provider %s", provider.id)
+
+
 def _log_signature_failure(provider, error: BaseException) -> None:
     """Log why a signature could not be checked, by the type of the failure.
 
@@ -1181,7 +1213,7 @@ def _log_signature_failure(provider, error: BaseException) -> None:
         error: The ``BadSignatureError`` or ``UnknownKeyId``.
     """
     if not isinstance(error, UnknownKeyId):
-        logger.error("Token validation failed with bad signature for provider %s: %s", provider.id, str(error))
+        _log_bad_signature(provider)
         return
     now = time.monotonic()
     with _unknown_kid_log_lock:
@@ -1257,7 +1289,7 @@ def _validate_token(token: str):
             # (an unknown kid, the same kid re-keyed, a single key replaced), so the token is not
             # judged: a retryable 503 once the window allows a refresh. Nothing is granted either way.
             if (_jwks_refresh_suppressed.get() or {}).get("yes"):
-                raise JwksUnavailable("signing keys may have rotated; retry shortly") from None
+                raise JwksRefreshSuppressed("signing keys may have rotated; retry shortly") from None
             raise
         payload.validate()
         return payload
