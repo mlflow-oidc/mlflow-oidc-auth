@@ -440,10 +440,6 @@ class TestUnprotectedPrefixesAreNotAnAuthenticationPath:
         assert response.status_code == 401
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestIdentityIsTiedToItsScheme(unittest.TestCase):
     """A username the middleware set for one credential is not handed out as another's."""
 
@@ -471,3 +467,7 @@ class TestIdentityIsTiedToItsScheme(unittest.TestCase):
             self.assertEqual(asyncio.run(get_username_from_bearer_token(self._request(ok))), "alice", ok)
         for other in ("basic", "session", None):
             self.assertIsNone(asyncio.run(get_username_from_bearer_token(self._request(other))), other)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -26,17 +26,18 @@ import asyncio
 import os
 import threading
 import time
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from typing import Any, Callable, Tuple
 
 from mlflow_oidc_auth.auth import AuthUnavailable
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.bounded_pool import BoundedPool
+from mlflow_oidc_auth.daemon_pool import DaemonThreadPool
 from mlflow_oidc_auth.repository.user_token import TokenCheck, cheap_verification_seconds, legacy_padding_seconds
 
 # One verification at a time; at most ``config.BASIC_AUTH_MAX_QUEUED`` more may wait (0: unbounded).
 # Beyond it: 503, never 401.
-_BASIC_AUTH_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlflow-oidc-basic-auth")
+_BASIC_AUTH_EXECUTOR = DaemonThreadPool(1, "mlflow-oidc-basic-auth")
 _pending = 0
 _pending_lock = threading.Lock()
 # The cheap lookup stage of a staged verification (see :func:`verify_basic_credential_staged`): junk is answered from here.
@@ -147,9 +148,13 @@ async def verify_basic_credential_staged(
         The outcome (truthy only when valid).
 
     Raises:
-        AuthUnavailable: :class:`BasicAuthSaturated` (the verification queue is full) or
+        AuthUnavailable: :class:`BasicAuthSaturated` (the verification queue is full, checked before the lookup and again for a candidate) or
             :class:`~mlflow_oidc_auth.bounded_pool.AuthPoolSaturated` (the lookup queue is full): not judged.
     """
+    # Saturation is decided before the lookup, and again for a candidate below: with a full queue every
+    # request (junk included) is the same 503, so the answer says nothing about the account.
+    if verifier_saturated():
+        raise BasicAuthSaturated("too many basic-auth verifications are waiting")
     found, looked_up = await _LOOKUP_POOL.run(_timed_seconds, lookup, username, password)
     if found is RUN_UNSPLIT:
         return await verify_basic_credential(unsplit, username, password)
@@ -170,10 +175,32 @@ async def verify_basic_credential_staged(
     return outcome
 
 
+def shutdown() -> None:
+    """Stop the verification and lookup threads without waiting for a call in progress; queued work is cancelled.
+
+    Both take work again afterwards (fresh executors, threads started on demand).
+    """
+    global _BASIC_AUTH_EXECUTOR
+    old, _BASIC_AUTH_EXECUTOR = _BASIC_AUTH_EXECUTOR, DaemonThreadPool(1, "mlflow-oidc-basic-auth")
+    old.shutdown(wait=False, cancel_futures=True)
+    _LOOKUP_POOL.shutdown()
+
+
+def verifier_saturated() -> bool:
+    """Whether the verification queue is full (only ever with ``BASIC_AUTH_MAX_QUEUED`` set).
+
+    Returns:
+        True when the next verification would be refused as saturated.
+    """
+    with _pending_lock:
+        limit = int(config.BASIC_AUTH_MAX_QUEUED)
+        return limit > 0 and _pending >= 1 + limit
+
+
 def _reset_after_fork() -> None:
     """In a forked child: fresh lock, counter and executors (threads do not survive a fork; the new ones start on first use)."""
     global _BASIC_AUTH_EXECUTOR, _pending, _pending_lock
-    _BASIC_AUTH_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlflow-oidc-basic-auth")
+    _BASIC_AUTH_EXECUTOR = DaemonThreadPool(1, "mlflow-oidc-basic-auth")
     _pending = 0
     _pending_lock = threading.Lock()
     _LOOKUP_POOL.reset_after_fork()

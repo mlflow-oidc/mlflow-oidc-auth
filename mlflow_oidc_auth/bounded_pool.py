@@ -14,10 +14,11 @@ answered as a retryable 503), never that its credentials are wrong.
 import asyncio
 import contextvars
 import threading
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from typing import Any, Callable, Optional
 
 from mlflow_oidc_auth.auth import AuthUnavailable
+from mlflow_oidc_auth.daemon_pool import DaemonThreadPool
 from mlflow_oidc_auth.logger import get_logger
 
 logger = get_logger()
@@ -50,7 +51,7 @@ class BoundedPool:
         self._workers = workers
         self._name = name
         self._max_queued = max_queued
-        self._executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix=name)
+        self._executor = DaemonThreadPool(workers, name)
         self._pending = 0
         self._lock = threading.Lock()
 
@@ -61,9 +62,18 @@ class BoundedPool:
         lock and the pending count are replaced by fresh ones; the new executor starts its threads on
         first use.
         """
-        self._executor = ThreadPoolExecutor(max_workers=self._workers, thread_name_prefix=self._name)
+        self._executor = DaemonThreadPool(self._workers, self._name)
         self._pending = 0
         self._lock = threading.Lock()
+
+    def shutdown(self) -> None:
+        """Stop the workers without waiting for a call in progress, and cancel queued work.
+
+        The pool takes work again afterwards (on a fresh executor, its threads started on demand), so an
+        application that restarts in one process keeps working.
+        """
+        old, self._executor = self._executor, DaemonThreadPool(self._workers, self._name)
+        old.shutdown(wait=False, cancel_futures=True)
 
     async def run(self, fn: Callable[..., Any], *args: Any, timeout: Optional[float] = None) -> Any:
         """Run ``fn(*args)`` on a worker thread in a copy of the current context and return its result.

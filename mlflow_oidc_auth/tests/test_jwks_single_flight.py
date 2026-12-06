@@ -11,6 +11,7 @@ depend on how fast the machine is.
 
 import asyncio
 import threading
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -980,10 +981,32 @@ class TestOnlyTheFetchPathIsRetryable:
         with pytest.raises(auth.JwksFetchPermanent):
             self._fetch(get)
 
-    @pytest.mark.parametrize("status", [400, 401, 403, 404])
-    def test_other_4xx_is_permanent(self, status):
-        with pytest.raises(auth.JwksFetchPermanent):
+    @pytest.mark.parametrize("status", [301, 302, 400, 401, 403, 404])
+    def test_every_other_non_2xx_is_transient_too(self, status):
+        with pytest.raises(auth.JwksFetchFailed) as caught:
             self._fetch(lambda url, **kw: self._response(status))
+        assert caught.value.status == status
+
+    def test_a_4xx_is_logged_at_error_once_per_window_naming_the_status(self, caplog):
+        import logging
+
+        auth._fetch_fault_log.clear()
+        with caplog.at_level(logging.DEBUG, logger=auth.logger.name):
+            for _ in range(3):
+                with pytest.raises(auth.JwksFetchFailed):
+                    self._fetch(lambda url, **kw: self._response(404))
+        lines = [(r.levelno, r.getMessage()) for r in caplog.records if "key source" in r.getMessage()]
+        assert [level for level, _ in lines] == [logging.ERROR, logging.DEBUG, logging.DEBUG]
+        assert "answered 404; check the URL" in lines[0][1]
+
+    def test_a_429_is_not_reported_as_a_wrong_url(self, caplog):
+        import logging
+
+        auth._fetch_fault_log.clear()
+        with caplog.at_level(logging.DEBUG, logger=auth.logger.name):
+            with pytest.raises(auth.JwksFetchFailed):
+                self._fetch(lambda url, **kw: self._response(429))
+        assert not [r for r in caplog.records if "check the URL" in r.getMessage()]
 
     @pytest.mark.parametrize(
         "failure",
@@ -1074,7 +1097,7 @@ class TestOnlyTheFetchPathIsRetryable:
         with caplog.at_level(logging.DEBUG, logger=auth.logger.name):
             for _ in range(3):
                 with pytest.raises(auth.JwksFetchPermanent):
-                    self._fetch(lambda url, **kw: self._response(404))
+                    self._fetch(lambda url, **kw: self._response(200, json_error=True))
         levels = [r.levelno for r in caplog.records if "provider p1 cannot be used" in r.getMessage() or "provider p1 still cannot" in r.getMessage()]
         assert levels == [logging.ERROR, logging.DEBUG, logging.DEBUG]
 
@@ -1257,8 +1280,8 @@ class TestMisconfiguredSourceIsLoggedOnce:
         import logging
 
         auth._fetch_fault_log.clear()
-        response = MagicMock(status_code=404)
-        response.raise_for_status.side_effect = requests.exceptions.HTTPError(response=response)
+        response = MagicMock(status_code=200)
+        response.json.side_effect = requests.exceptions.JSONDecodeError("Expecting value", "<html>", 0)
 
         def get(url, **kw):
             return response
@@ -1378,3 +1401,46 @@ class TestClockSkewAndOrigin:
         finally:
             auth._jwks_validation_origin.reset(marker)
         assert seen == [12345]
+
+
+class TestAFetchFailureIsLoggedOnce:
+    def test_validate_token_adds_no_second_error_for_a_fetch_that_already_logged(self, caplog):
+        import logging
+
+        auth._fetch_fault_log.clear()
+        provider = MagicMock(id="p1", jwks_inline=None, jwks_uri=None, in_cluster=False, discovery_url=URL, ca_bundle_path=None)
+        down = FakeIdP(fail=True)
+        with (
+            patch.object(auth, "_resolve_provider", return_value=provider),
+            patch.object(auth, "_claims_options_for", return_value=None),
+            patch.object(auth, "_jwt_for", return_value=MagicMock()),
+            patch.object(
+                auth,
+                "_get_provider_jwks",
+                side_effect=lambda p, force_refresh=False: auth._fetch_jwks(URL, label="provider p1", direct=True, verify=None, auth_token=None),
+            ),
+            patch.object(auth.http_client, "get", down.get),
+            caplog.at_level(logging.DEBUG, logger=auth.logger.name),
+        ):
+            with pytest.raises(requests.exceptions.RequestException):
+                auth.validate_token("a.b.c")
+        assert len([r for r in caplog.records if r.levelno >= logging.ERROR]) <= 1
+
+
+class TestTheCooldownIsJudgedAtTheCurrentTime:
+    def test_a_validation_that_waited_twenty_seconds_is_not_held_by_a_window_that_closed(self, cache):
+        """A refresh began 1s before the validation did; 20s later it asks to refresh: the 5s window is long over."""
+        idp = FakeIdP()
+        with patch.object(auth.http_client, "get", idp.get):
+            _load(*cache)  # keys cached; a refresh window recorded below
+            now = time.monotonic_ns()
+            history = auth._jwks_history[("test", "k")]
+            history["refresh_start"] = now - int(21e9)  # 1s before the validation (began 20s ago)
+            history["start"] = now - int(21e9)
+            started = auth._jwks_validation_started.set(now - int(20e9))
+            try:
+                before = idp.calls
+                _load(*cache, force_refresh=True)
+            finally:
+                auth._jwks_validation_started.reset(started)
+        assert idp.calls > before, "the cooldown counts from now, so this refresh fetches"

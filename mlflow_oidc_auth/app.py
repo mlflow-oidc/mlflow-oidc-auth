@@ -121,6 +121,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await asyncio.to_thread(stop_guard)
     except Exception:
         logger.warning("Issue detection schedule guard could not stop", exc_info=True)
+    try:
+        from mlflow_oidc_auth.middleware.auth_middleware import shutdown_auth_pools
+
+        shutdown_auth_pools()  # never waits for a call in progress
+    except Exception:
+        logger.warning("Authentication pools could not be shut down", exc_info=True)
     logger.info("Shutting down MLflow OIDC Auth Plugin...")
 
 

@@ -140,11 +140,11 @@ audit trail.
 ## Bearer requests fail with 503 TEMPORARILY_UNAVAILABLE
 
 The token was not judged, so nothing was granted and the client should retry (the response carries
-`Retry-After`). A bad, expired or forged token is still a 401. The 503 means the identity
+`Retry-After`). An expired or malformed token is a 401, and so is a bad signature, except inside the 5-second key refresh window under the conditions stated below, where the token is not judged yet. The 503 means the identity
 provider's signing keys could not be had, for one of these reasons:
 
-- the discovery or JWKS fetch failed transiently (a connection error, a timeout, a handshake reset or broken body, or a 5xx, 408, 425 or 429
-  answer) — and callers fail
+- the discovery or JWKS fetch failed transiently (a connection error, a timeout, a handshake reset or broken body, or any non-2xx
+  answer from the key source) — and callers fail
   fast with that error for up to 5 seconds afterwards rather than each retrying against an IdP
   that is down;
 - a request waited longer than `2 * OIDC_HTTP_TIMEOUT_SECONDS + 5` seconds on a fetch already in
@@ -152,7 +152,7 @@ provider's signing keys could not be had, for one of these reasons:
 - the bounded pool that performs fetches is full;
 - only if you set them (both default to `0`, unbounded): the basic-auth verification queue (`BASIC_AUTH_MAX_QUEUED`) or the database-lookup queue (`AUTH_DB_MAX_QUEUED`) is full. A flood of bad credentials is what fills the first; under one, set `BASIC_AUTH_MAX_QUEUED` (for example `512`) so excess requests are shed with a 503 instead of queueing.
 
-A key source that is misconfigured (an invalid URL, a certificate that does not verify or a hostname mismatch, a proxy fault, a 4xx answer other than 408, 425 and 429, or a body that is not JSON, e.g. an HTML error page) is not retryable: tokens are refused with a 401 and an ERROR line (once a minute per source) names the provider; fix the provider's discovery or JWKS URL.
+A key source that is misconfigured (an invalid URL, a certificate that does not verify or a hostname mismatch, a proxy authentication fault, a missing `jwks_uri`, or a body that is not JSON, e.g. an HTML error page) is not retryable: tokens are refused with a 401 and an ERROR line (once a minute per source) names the provider. A key source that answers with a 3xx or 4xx status (other than 408, 425 and 429) is most often a wrong URL, but the answer may clear (an IdP behind a gateway that is restarting), so it is a 503 like any other non-2xx answer; an ERROR line (once a minute per source, `the key source for ... answered <status>; check the URL`) tells you to check the discovery or JWKS URL.
 
 Tokens whose keys are already cached are unaffected, and the keys are refreshed at most once per key per 5 seconds (whether the fetch succeeded or failed). A token is a 401 only when a key set fetched after the request began still rejects it. The request whose own refresh fetch fails is not judged (503). Inside the window a token the held keys reject is answered `503` with `Retry-After` only if it could have been signed by a key rotated since they were fetched: its `kid` is unknown to them, or its `iat`/`nbf` is within 60 seconds of the fetch or later. A token with a known `kid` and an `iat` from before the fetch, or with no `iat`/`nbf`, is a `401` at once. Clients should cap their retries on a `503` with `TEMPORARILY_UNAVAILABLE`: a token that keeps getting `503` for longer than one window (about 5 seconds) is answered `401`. A token signed with a newly rotated key can therefore wait up to 5 seconds after a previous refresh, and retries succeed. The window starts only when a refresh fetch actually runs (a refused attempt never renews it), so a sustained probe with forged tokens delays a just-rotated key by at most one window (about 5 seconds) plus one fetch. Check that the IdP's discovery and JWKS URLs
 are reachable from the server and `OIDC_HTTP_TIMEOUT_SECONDS`. The FastAPI helpers

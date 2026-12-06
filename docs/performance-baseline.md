@@ -105,6 +105,8 @@ the event loop. Which pool does what, and what bounds its queue (`0`, the defaul
 | `mlflow-oidc-auth-db` | up to 8 | bearer and facts lookups: identity binding read, the user's auth facts, service-account checks; the lock-free already-bound steady state | `AUTH_DB_MAX_QUEUED` |
 | `mlflow-oidc-auth-provision` | 2 | first-use provisioning, first-use adoption of an unbound account, the first binding of an external service account | `AUTH_PROVISION_MAX_QUEUED` |
 
+All authentication pools run daemon threads and are stopped, without waiting for a call in progress, when the application shuts down (the lifespan end and `atexit`): a worker stuck in a database or identity-provider call never keeps the process from exiting.
+
 The provisioning pool is the only one that takes the per-username stripe lock (one lock family serializes provisioning and
 its identity link, adoption and external-service-account binding for a username), because a group-detection
 plugin can hold it for a long time; a request waits at most 30 seconds for it and then gets the retryable 503. A hung

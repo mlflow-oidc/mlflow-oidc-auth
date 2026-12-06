@@ -5,11 +5,12 @@ import contextvars
 import copy
 import hashlib
 import json
+import logging
 import threading
 import os
 import re
 import time
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from typing import Any, Callable, Iterator, Optional, Union
 
 import requests
@@ -21,6 +22,7 @@ from joserfc.jws import JWSRegistry
 
 from mlflow_oidc_auth import http_client
 from mlflow_oidc_auth.config import config
+from mlflow_oidc_auth.daemon_pool import DaemonThreadPool
 from mlflow_oidc_auth.kubernetes import in_cluster_credentials, load_inline_jwks
 from mlflow_oidc_auth.logger import get_logger
 
@@ -140,7 +142,7 @@ _JWKS_FAILURE_BACKOFF_SECONDS = 5.0
 # more may wait before further ones are refused with ``BearerAuthSaturated`` (fail closed, and
 # retryable: the middleware answers 503).
 _BEARER_AUTH_WORKERS = 8
-_BEARER_AUTH_EXECUTOR = ThreadPoolExecutor(max_workers=_BEARER_AUTH_WORKERS, thread_name_prefix="mlflow-oidc-bearer-auth")
+_BEARER_AUTH_EXECUTOR = DaemonThreadPool(_BEARER_AUTH_WORKERS, "mlflow-oidc-bearer-auth")
 _BEARER_AUTH_MAX_QUEUED = 64
 # Most flights one request will wait out before giving up (it is bounded by the deadline too).
 _MAX_FLIGHT_WAITS = 32
@@ -287,12 +289,15 @@ def _load_jwks(
     flight_key = (scope, cache_key)
     asked_at = time.monotonic_ns()
     # A refresh inside one validation accepts a fetch completed since that validation began (a cold
-    # cache followed by a bad signature is one fetch, not two).
+    # cache followed by a bad signature is one fetch, not two). That start is used for this comparison
+    # only (``fresh_enough``, and whether a flight began before the caller asked); the cooldown and the
+    # failure backoff are judged against the current time, however long this validation has waited.
     asked_at = min(asked_at, _jwks_validation_started.get() or asked_at)
     offline = _jwks_offline.get()
     # One deadline for everything this call waits for, however many flights it waits out.
     deadline = time.monotonic() + _jwks_wait_limit()
     while True:
+        now_ns = time.monotonic_ns()
         with _jwks_flights_lock:
             history = _jwks_history.get(flight_key, {})
             with lock:
@@ -304,10 +309,10 @@ def _load_jwks(
                 fresh_enough = history.get("start", 0) > asked_at
                 if cached is not None and (
                     fresh_enough
-                    or asked_at - history.get("refresh_start", -(10**18)) < _JWKS_REFRESH_COOLDOWN_SECONDS * 1e9
+                    or now_ns - history.get("refresh_start", -(10**18)) < _JWKS_REFRESH_COOLDOWN_SECONDS * 1e9
                     # An IdP that is failing: do not add a refresh to it. The caller is answered
                     # against the keys already held, so its token is simply judged by them.
-                    or _failed_recently(history, asked_at)
+                    or _failed_recently(history, now_ns)
                 ):
                     if not fresh_enough:
                         suppressed = _jwks_refresh_suppressed.get()
@@ -324,7 +329,7 @@ def _load_jwks(
                 leader = True  # registered for this very call on the event loop
             elif leader:
                 failure = history.get("failure")
-                if _failed_recently(history, asked_at):
+                if _failed_recently(history, now_ns):
                     recent_failure = failure[1]
                 else:
                     flight = _JwksFlight(refresh=force_refresh)
@@ -409,18 +414,18 @@ def _release_flight(flight: _JwksFlight) -> None:
             pass
 
 
-def _failed_recently(history: dict, asked_at: int) -> bool:
+def _failed_recently(history: dict, now_ns: int) -> bool:
     """Whether a cache-miss fetch for this key failed within the backoff window (see ``_JWKS_FAILURE_BACKOFF_SECONDS``).
 
     Parameters:
         history: The key's record in ``_jwks_history``.
-        asked_at: Monotonic nanoseconds at which the caller asked.
+        now_ns: The current ``time.monotonic_ns()`` (not when a validation began).
 
     Returns:
         True while the recorded failure is recent enough that another fetch should not be started.
     """
     failure = history.get("failure")
-    return failure is not None and asked_at - failure[0] < min(_JWKS_FAILURE_BACKOFF_SECONDS, float(config.OIDC_HTTP_TIMEOUT_SECONDS)) * 1e9
+    return failure is not None and now_ns - failure[0] < min(_JWKS_FAILURE_BACKOFF_SECONDS, float(config.OIDC_HTTP_TIMEOUT_SECONDS)) * 1e9
 
 
 def _abandon_flight(flight: _JwksFlight) -> None:
@@ -470,7 +475,15 @@ class JwksFetchPermanent(Exception):
 
 
 class JwksFetchFailed(requests.exceptions.RequestException):
-    """Stands in for a fetch error that cannot be copied, so waiters still see a fetch failure (a 503, not a 401)."""
+    """A fetch that did not produce keys, for a reason that may clear: a 503, never a 401.
+
+    Also stands in for a fetch error that cannot be copied, so waiters still see a fetch failure.
+
+    Attributes:
+        status: The HTTP status the key source answered, when it answered one.
+    """
+
+    status = None
 
 
 def _copy_error(error: BaseException) -> BaseException:
@@ -625,11 +638,10 @@ def _fetch_jwks(
         raise
     except requests.exceptions.HTTPError as e:
         status = getattr(getattr(e, "response", None), "status_code", None)
-        if status is None or (isinstance(status, int) and (status >= 500 or status in _TRANSIENT_STATUSES)):
-            _log_transient_fetch_fault(label, e)
-            raise JwksFetchFailed(f"JWKS source answered {status or 'with an error'}") from e
-        _log_permanent_fetch_fault(label, e)
-        raise JwksFetchPermanent(f"JWKS source for {label} is misconfigured: HTTPError") from e
+        failure = JwksFetchFailed(f"JWKS source answered {status or 'with an error'}")
+        failure.status = status if isinstance(status, int) else None
+        _log_transient_fetch_fault(label, failure)  # any non-2xx answer is the source's state: not judged
+        raise failure from e
     except (requests.exceptions.RequestException, ValueError) as e:
         # A fault that retrying cannot fix (a bad URL, a 4xx, a body that is not JSON): the token is
         # refused, and the operator is told which provider is misconfigured.
@@ -732,16 +744,19 @@ def _get_json(url: str, **kwargs: Any) -> Any:
         The decoded body.
 
     Raises:
-        JwksFetchFailed: A 5xx or 429 answer: the IdP is unwell or rate-limiting; retryable.
-        JwksFetchPermanent: Any other non-success status, or a body that is not JSON.
+        JwksFetchFailed: Any non-2xx answer (``status`` is set): retryable, and logged at ERROR when it
+            looks like a wrong URL (a 3xx or a 4xx other than 408, 425, 429).
+        JwksFetchPermanent: A body that is not JSON.
         requests.exceptions.RequestException: Transport failures, classified by the caller.
     """
     response = http_client.get(url, allow_redirects=False, **kwargs)
     status = getattr(response, "status_code", 200)
-    if isinstance(status, int) and (status >= 500 or status in _TRANSIENT_STATUSES):
-        raise JwksFetchFailed(f"JWKS source answered {status}")
-    if isinstance(status, int) and status >= 400:
-        raise JwksFetchPermanent(f"JWKS source answered {status}")
+    if isinstance(status, int) and not 200 <= status < 300:
+        # Any non-2xx answer is the source's current state, not a verdict on a token: not judged (503). A 4xx
+        # or a redirect is what a wrong URL looks like, so the fetch's handler logs it at ERROR (throttled).
+        failure = JwksFetchFailed(f"JWKS source answered {status}")
+        failure.status = status
+        raise failure
     try:
         return response.json()
     except ValueError as e:  # includes requests' JSONDecodeError: an HTML or truncated body
@@ -762,10 +777,13 @@ def _log_transient_fetch_fault(label: str, error: BaseException) -> None:
         loud = last is None or now - last >= 60.0
         if loud:
             _fetch_fault_log[("transient", label)] = now
-    if loud:
-        logger.error("Failed to fetch JWKS for %s: %s", label, error)
+    status = getattr(error, "status", None)
+    wrong_url = isinstance(status, int) and 300 <= status < 500 and status not in _TRANSIENT_STATUSES
+    if wrong_url:
+        message, args = "The key source for %s answered %s; check the URL", (label, status)
     else:
-        logger.debug("Failed to fetch JWKS for %s: %s", label, error)
+        message, args = "Failed to fetch JWKS for %s: %s", (label, error)
+    logger.log(logging.ERROR if loud else logging.DEBUG, message, *args)
 
 
 def _log_permanent_fetch_fault(label: str, error: BaseException) -> None:
@@ -1389,12 +1407,8 @@ def _validate_token(token: str):
         return payload
     except JwksNeedsFetch:
         raise
-    except JwksFetchPermanent:
-        raise  # already logged, once per window, by the fetch; a per-request ERROR would be a flood
-    except (requests.exceptions.RequestException, JwksFetchFailed, TimeoutError) as e:
-        # The key source could not be reached: an outage, logged throttled like the fetch itself.
-        _log_transient_fetch_fault(f"provider {provider.id}", e)
-        raise
+    except (JwksFetchPermanent, requests.exceptions.RequestException, JwksFetchFailed, TimeoutError):
+        raise  # a key-source fault was already logged, once per window, by the fetch itself: not again per request
     except Exception as e:
         logger.error("Unexpected error during token validation: %s", str(e))
         raise
@@ -1563,7 +1577,17 @@ def _reset_after_fork() -> None:
     _bearer_pending_lock = threading.Lock()
     _bearer_pending = 0
     _jwks_flights.clear()
-    _BEARER_AUTH_EXECUTOR = ThreadPoolExecutor(max_workers=_BEARER_AUTH_WORKERS, thread_name_prefix="mlflow-oidc-bearer-auth")
+    _BEARER_AUTH_EXECUTOR = DaemonThreadPool(_BEARER_AUTH_WORKERS, "mlflow-oidc-bearer-auth")
+
+
+def shutdown_bearer_pool() -> None:
+    """Stop the bearer-validation threads without waiting for a fetch in progress; queued work is cancelled.
+
+    The pool takes work again afterwards (a fresh executor, threads started on demand).
+    """
+    global _BEARER_AUTH_EXECUTOR
+    old, _BEARER_AUTH_EXECUTOR = _BEARER_AUTH_EXECUTOR, DaemonThreadPool(_BEARER_AUTH_WORKERS, "mlflow-oidc-bearer-auth")
+    old.shutdown(wait=False, cancel_futures=True)
 
 
 if hasattr(os, "register_at_fork"):

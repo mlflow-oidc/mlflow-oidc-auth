@@ -1900,3 +1900,84 @@ class TestHtmlUnavailableBody:
             response = middleware._unavailable(request, "/some/page")
         assert response.status_code == 503
         assert response.body.decode() == f"<!doctype html><title>Service unavailable</title><h1>Service unavailable</h1><p>{mw._UNAVAILABLE_MESSAGE}</p>"
+
+
+class TestSaturationIsNotAnOracle:
+    """With a full verifier queue every basic request is the same 503, whatever the account is."""
+
+    @staticmethod
+    async def _answer(middleware, username):
+        import base64
+
+        header = "Basic " + base64.b64encode(f"{username}:secret".encode()).decode()
+        return await middleware._authenticate_basic_auth(header)
+
+    @pytest.mark.asyncio
+    async def test_a_full_queue_gives_junk_and_a_candidate_the_same_503_and_a_free_queue_gives_junk_a_401(self):
+        from mlflow_oidc_auth import basic_auth_pool
+
+        store = MagicMock()
+        store.lookup_user_token.side_effect = lambda u, p: TokenCheck.UNKNOWN_USER if u == "nobody" else "candidate"
+        store.verify_user_token.return_value = TokenCheck.MISMATCH
+        middleware = AuthMiddleware(MagicMock())
+        mw._refusal_log.clear()
+        with (
+            patch.object(mw, "_real_store", return_value=store),
+            patch.object(basic_auth_pool.config, "BASIC_AUTH_MAX_QUEUED", 1),
+            patch.object(basic_auth_pool, "_pending", 5),
+        ):
+            junk = await self._answer(middleware, "nobody")
+            real = await self._answer(middleware, "alice")
+        assert junk == real == (False, None, mw._UNAVAILABLE_MESSAGE)
+        store.lookup_user_token.assert_not_called()  # decided before the lookup
+        with patch.object(mw, "_real_store", return_value=store), patch.object(basic_auth_pool.config, "BASIC_AUTH_MAX_QUEUED", 1):
+            free = await self._answer(middleware, "nobody")
+        assert free[0] is False and free[2] != mw._UNAVAILABLE_MESSAGE
+
+    @pytest.mark.asyncio
+    async def test_unbounded_by_default_nothing_is_refused_for_load(self):
+        from mlflow_oidc_auth import basic_auth_pool
+
+        assert basic_auth_pool.config.BASIC_AUTH_MAX_QUEUED == 0
+        with patch.object(basic_auth_pool, "_pending", 10**6):
+            assert basic_auth_pool.verifier_saturated() is False
+            basic_auth_pool._pending = 10**6
+
+
+class TestShutdownNeverWaitsForAHungWorker:
+    def test_the_pools_stop_at_once_with_a_worker_stuck_and_take_work_again(self):
+        import time as _time
+
+        from mlflow_oidc_auth.bounded_pool import BoundedPool, DaemonThreadPool
+
+        hang = threading.Event()
+        pool = DaemonThreadPool(1, "t")
+        running = pool.submit(hang.wait, 30)
+        queued = pool.submit(lambda: "never")
+        _time.sleep(0.1)
+        began = _time.monotonic()
+        pool.shutdown(wait=False, cancel_futures=True)
+        assert _time.monotonic() - began < 1
+        assert queued.cancelled() and not running.done()
+        with pytest.raises(RuntimeError):
+            pool.submit(lambda: 1)
+        assert all(t.daemon for t in pool._threads), "a stuck worker cannot keep the process from exiting"
+        hang.set()
+
+        bounded = BoundedPool(workers=1, name="b")
+        gate = threading.Event()
+        bounded._executor.submit(gate.wait, 30)
+        began = _time.monotonic()
+        bounded.shutdown()
+        assert _time.monotonic() - began < 1
+        assert bounded._executor.submit(lambda: 7).result(5) == 7  # a fresh executor
+        gate.set()
+
+    def test_shutdown_auth_pools_stops_every_pool_quickly_and_they_work_afterwards(self):
+        import time as _time
+
+        began = _time.monotonic()
+        mw.shutdown_auth_pools()
+        assert _time.monotonic() - began < 2
+        assert mw._AUTH_DB_POOL._executor.submit(lambda: 1).result(5) == 1
+        assert auth_module._BEARER_AUTH_EXECUTOR.submit(lambda: 2).result(5) == 2

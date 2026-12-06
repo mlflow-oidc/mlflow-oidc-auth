@@ -6,6 +6,7 @@ user context in request state for use by downstream middleware and handlers.
 Authorization (what the user can do) is handled by RBACMiddleware.
 """
 
+import atexit
 import base64
 import contextlib
 import hashlib
@@ -25,6 +26,7 @@ from mlflow.protos.databricks_pb2 import PERMISSION_DENIED, RESOURCE_DOES_NOT_EX
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
+from mlflow_oidc_auth import auth as auth_module
 from mlflow_oidc_auth import basic_auth_pool
 from mlflow_oidc_auth.bounded_pool import BoundedPool
 from mlflow_oidc_auth.audit import emit_audit_event
@@ -2147,6 +2149,23 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # send `application/json` or `*/*`; navigations send `text/html,...`.
         accept = request.headers.get("accept", "").lower()
         return "text/html" in accept
+
+
+def shutdown_auth_pools() -> None:
+    """Stop every authentication thread pool without waiting for a call in progress; queued work is cancelled.
+
+    Registered with ``atexit`` and called when the application's lifespan ends. Never blocks, however long a
+    worker's database or identity-provider call takes (the workers are daemon threads). The pools take work
+    again afterwards, so an application restarted in the same process keeps working.
+    """
+    for stop in (_AUTH_DB_POOL.shutdown, _PROVISION_POOL.shutdown, basic_auth_pool.shutdown, auth_module.shutdown_bearer_pool):
+        try:
+            stop()
+        except Exception:  # one pool failing to stop must not leave the others running
+            logger.debug("An authentication pool could not be shut down", exc_info=True)
+
+
+atexit.register(shutdown_auth_pools)
 
 
 def _reset_after_fork() -> None:
