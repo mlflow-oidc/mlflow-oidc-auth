@@ -1889,3 +1889,14 @@ class TestStoreOutagesAreUnavailableNotDecisions:
             assert AuthMiddleware(MagicMock())._maybe_provision_bearer_user("a@example.com", "tok", {"sub": "s"}) is False
             with pytest.raises(mw._ProvisioningUndecided):
                 AuthMiddleware(MagicMock())._provision_and_bind(provider, {"sub": "s"}, "a@example.com", "tok", True)
+
+
+class TestHtmlUnavailableBody:
+    def test_the_message_is_rendered_once_with_no_extra_sentence(self):
+        request = MagicMock()
+        request.headers = {"accept": "text/html", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document"}
+        middleware = AuthMiddleware(MagicMock())
+        with patch.object(AuthMiddleware, "_is_document_request", return_value=True):
+            response = middleware._unavailable(request, "/some/page")
+        assert response.status_code == 503
+        assert response.body.decode() == f"<!doctype html><title>Service unavailable</title><h1>Service unavailable</h1><p>{mw._UNAVAILABLE_MESSAGE}</p>"

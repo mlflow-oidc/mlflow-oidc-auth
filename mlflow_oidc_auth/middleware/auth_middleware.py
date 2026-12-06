@@ -698,7 +698,12 @@ def _bearer_identity(provider, payload, username: str, slow: bool = True) -> Tup
         return cached or None, False
     resolved, creating = _resolve_bearer_identity(provider, subject, payload, username, slow)
     if not creating:
-        cache.set(key, resolved or "")
+        if resolved is None and _is_provisioning(username):
+            # Never remember a refusal decided while the account is being created: the row may be half made.
+            if not slow:
+                raise _NeedsSlowPath()
+        else:
+            cache.set(key, resolved or "")
     return resolved, creating
 
 
@@ -966,6 +971,13 @@ def _resolve_bearer_identity(provider, subject: str, payload, username: str, slo
     from mlflow_oidc_auth.provisioning_policy import apply_provisioning_policy
 
     try:
+        if _is_provisioning(username):
+            # A row seen now may be half created (no binding yet): decide only once its provisioning is over,
+            # under the stripe it holds, never from this moment's state.
+            if not slow:
+                raise _NeedsSlowPath()
+            with _PROVISION_LOCKS[hash(username) % len(_PROVISION_LOCKS)]:
+                pass
         if not subject:
             if provider.id != DEFAULT_PROVIDER_ID:
                 logger.warning("Refusing a bearer token from provider '%s': it asserts no subject", provider.id)
@@ -985,7 +997,10 @@ def _resolve_bearer_identity(provider, subject: str, payload, username: str, slo
                 return ["<unknown>"]
 
         if decision.resolution is not Resolution.MATCHED and provider.id != DEFAULT_PROVIDER_ID and store.has_user(username):
-            # An existing account this identity is not bound to.
+            # An existing account this identity is not bound to... unless it was bound since the decision above
+            # (the same identity racing itself): then the binding is its own and the decision is stale.
+            if subject and store.user_identity_repo.get_username_by_identity(provider.id, subject) == username:
+                return username, False
             if _is_service_account(username):
                 # A service account's own setting decides, once the request is authenticated
                 # (_service_account_denial): which provider and subject it accepts.
@@ -1003,6 +1018,8 @@ def _resolve_bearer_identity(provider, subject: str, payload, username: str, slo
                 # lock: of two identities racing for one unbound account exactly one binds it. An
                 # account already bound never gets here, so the bound steady state takes no lock.
                 with _PROVISION_LOCKS[hash(username) % len(_PROVISION_LOCKS)]:
+                    if store.user_identity_repo.get_username_by_identity(provider.id, subject) == username:
+                        return username, False  # our own binding, made by this identity's other request
                     if not _adoptable_by(provider, username):
                         logger.warning("Refusing a bearer token from provider '%s': the account was bound to another identity first", provider.id)
                         return None, False  # a genuine decision: cached by the caller
@@ -2075,7 +2092,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return HTMLResponse(
                 status_code=503,
                 headers=headers,
-                content=f"<!doctype html><title>Service unavailable</title><h1>Service unavailable</h1><p>{_UNAVAILABLE_MESSAGE}. Please retry shortly.</p>",
+                content=f"<!doctype html><title>Service unavailable</title><h1>Service unavailable</h1><p>{_UNAVAILABLE_MESSAGE}</p>",
             )
         return JSONResponse(status_code=503, content=auth_unavailable_body(), headers=headers)
 
