@@ -121,7 +121,8 @@ class TestFailedBasicAuthCredentials:
         if outcome in (TokenCheck.UNKNOWN, TokenCheck.MISMATCH, TokenCheck.EXPIRED):
             assert kwargs["detail"]["claimed_username"] == "mallory@example.com"  # a real account: as typed
         else:
-            assert kwargs["detail"]["claimed_username"].startswith("redacted(len=19,sha256=")
+            assert kwargs["detail"]["claimed_username"] == "redacted(len=16-63)"
+            assert "sha256" not in repr(kwargs)
             assert "mallory" not in repr(kwargs)
         assert kwargs["status"] == "denied"
         assert kwargs["detail"]["reason"] == (outcome.value if isinstance(outcome, TokenCheck) else "invalid")
@@ -339,35 +340,6 @@ class TestNotJudgedAnswersRetryable503:
         with patch.object(mw, "validate_token_async", invalid):
             assert await middleware._authenticate_bearer_token("Bearer tok") == (False, None, "Invalid token")
 
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("error", [auth_module.BearerAuthSaturated("full"), auth_module.JwksUnavailable("down")])
-    async def test_the_fastapi_dependency_answers_503_with_retry_after(self, error):
-        from fastapi import HTTPException
-        from fastapi.security import HTTPAuthorizationCredentials
-
-        from mlflow_oidc_auth.utils import request_helpers_fastapi as helpers
-
-        async def unavailable(token, validator=None):
-            raise error
-
-        with patch.object(helpers, "validate_token_async", unavailable):
-            with pytest.raises(HTTPException) as caught:
-                await helpers.get_username_from_bearer_token(HTTPAuthorizationCredentials(scheme="Bearer", credentials="t"))
-        assert caught.value.status_code == 503
-        assert caught.value.headers["Retry-After"] == str(mw._UNAVAILABLE_RETRY_AFTER_SECONDS)
-
-    @pytest.mark.asyncio
-    async def test_the_fastapi_dependency_still_returns_none_for_an_invalid_token(self):
-        from fastapi.security import HTTPAuthorizationCredentials
-
-        from mlflow_oidc_auth.utils import request_helpers_fastapi as helpers
-
-        async def invalid(token, validator=None):
-            raise ValueError("bad")
-
-        with patch.object(helpers, "validate_token_async", invalid):
-            assert await helpers.get_username_from_bearer_token(HTTPAuthorizationCredentials(scheme="Bearer", credentials="t")) is None
-
 
 class TestSeparateBudgetsForRealAndMadeUpAccounts:
     @pytest.mark.asyncio
@@ -431,32 +403,54 @@ class TestBasicAuthVerificationIsBoundedAndNeverStarvedByDummies:
         assert basic_auth_pool._pending == before
 
     @pytest.mark.asyncio
-    async def test_a_burst_of_failures_does_not_delay_a_valid_verification(self):
+    async def test_a_failure_is_padded_with_asyncio_sleep_only_while_legacy_secrets_exist(self):
         from mlflow_oidc_auth import basic_auth_pool
-        from mlflow_oidc_auth.repository import user_token
 
-        dummies_started = threading.Semaphore(0)
-        release_dummies = threading.Event()
+        sleeps = []
 
-        def blocked_dummy(password):
-            dummies_started.release()
-            release_dummies.wait(20)
+        async def fake_sleep(seconds):
+            sleeps.append(seconds)
 
-        def failing_with_legacy_rows_present(username, password):
-            # What the repository does while legacy secrets exist: it owes a scrypt dummy.
-            user_token._dummy_deferral.owed = True
-            return TokenCheck.UNKNOWN_USER
+        with patch.object(basic_auth_pool.asyncio, "sleep", fake_sleep):
+            with patch.object(basic_auth_pool, "legacy_padding_seconds", return_value=0.0):
+                assert await basic_auth_pool.verify_basic_credential(lambda u, p: TokenCheck.UNKNOWN_USER, "a", "b") is TokenCheck.UNKNOWN_USER
+            assert sleeps == [], "nothing is padded when the flag is false"
+            with patch.object(basic_auth_pool, "legacy_padding_seconds", return_value=0.5):
+                assert await basic_auth_pool.verify_basic_credential(lambda u, p: TokenCheck.OK, "a", "b") is TokenCheck.OK
+                assert sleeps == [], "a success is never padded"
+                await basic_auth_pool.verify_basic_credential(lambda u, p: TokenCheck.MISMATCH, "a", "b")
+        assert len(sleeps) == 1 and 0.4 < sleeps[0] <= 0.5, "the remaining time to the measured legacy cost"
 
-        with patch.object(basic_auth_pool, "spend_legacy_dummy", blocked_dummy):
-            failures = [asyncio.create_task(basic_auth_pool.verify_basic_credential(failing_with_legacy_rows_present, f"u{i}", "x")) for i in range(8)]
-            for _ in range(2):  # the two dummy slots fill; the other failures skip theirs
-                assert await asyncio.to_thread(dummies_started.acquire, True, 10)
-            valid = await asyncio.wait_for(basic_auth_pool.verify_basic_credential(lambda u, p: TokenCheck.OK, "a", "b"), timeout=5)
-            assert valid is TokenCheck.OK, "the valid verification must not queue behind dummies"
-            skipped = [t for t in failures if t.done()]
-            assert len(skipped) >= 6
-            release_dummies.set()
-            assert all(r is TokenCheck.UNKNOWN_USER for r in await asyncio.gather(*failures))
+    @pytest.mark.asyncio
+    async def test_a_failure_already_as_slow_as_a_legacy_verify_is_not_padded(self):
+        from mlflow_oidc_auth import basic_auth_pool
+
+        sleeps = []
+
+        async def fake_sleep(seconds):
+            sleeps.append(seconds)
+
+        def slow(u, p):
+            time.sleep(0.05)
+            return TokenCheck.MISMATCH
+
+        with patch.object(basic_auth_pool.asyncio, "sleep", fake_sleep), patch.object(basic_auth_pool, "legacy_padding_seconds", return_value=0.01):
+            await basic_auth_pool.verify_basic_credential(slow, "a", "b")
+        assert sleeps == []
+
+    @pytest.mark.asyncio
+    async def test_the_padding_holds_no_thread_so_a_valid_verification_is_not_delayed(self):
+        from mlflow_oidc_auth import basic_auth_pool
+
+        with patch.object(basic_auth_pool, "legacy_padding_seconds", return_value=1.5):
+            failures = [asyncio.create_task(basic_auth_pool.verify_basic_credential(lambda u, p: TokenCheck.UNKNOWN_USER, f"u{i}", "x")) for i in range(20)]
+            await asyncio.sleep(0.1)  # every failure has been verified and is now sleeping on the loop
+            started = time.perf_counter()
+            assert await basic_auth_pool.verify_basic_credential(lambda u, p: TokenCheck.OK, "a", "b") is TokenCheck.OK
+            assert time.perf_counter() - started < 0.5, "the single verification thread is free while failures are padded"
+            for t in failures:
+                t.cancel()
+            await asyncio.gather(*failures, return_exceptions=True)
 
     @pytest.mark.asyncio
     async def test_the_cap_is_a_setting_and_zero_never_sheds(self):
@@ -470,23 +464,6 @@ class TestBasicAuthVerificationIsBoundedAndNeverStarvedByDummies:
             assert await basic_auth_pool.verify_basic_credential(lambda u, p: TokenCheck.OK, "a", "b") is TokenCheck.OK
             basic_auth_pool._pending = 10**6  # the patched value is restored on exit; keep the counter honest
 
-    @pytest.mark.asyncio
-    async def test_a_failed_dummy_submit_releases_its_slot(self):
-        from mlflow_oidc_auth import basic_auth_pool
-        from mlflow_oidc_auth.repository import user_token
-
-        def owes(username, password):
-            user_token._dummy_deferral.owed = True
-            return TokenCheck.UNKNOWN_USER
-
-        with patch.object(basic_auth_pool._DUMMY_EXECUTOR, "submit", side_effect=RuntimeError("shut down")):
-            with pytest.raises(RuntimeError):
-                await basic_auth_pool.verify_basic_credential(owes, "a", "b")
-        for _ in range(basic_auth_pool._DUMMY_WORKERS):  # every slot is still free
-            assert basic_auth_pool._DUMMY_SLOTS.acquire(blocking=False)
-        for _ in range(basic_auth_pool._DUMMY_WORKERS):
-            basic_auth_pool._DUMMY_SLOTS.release()
-
 
 class TestWindowClosedNoticeText:
     def test_the_log_line_follows_the_notice_state(self, caplog):
@@ -498,3 +475,33 @@ class TestWindowClosedNoticeText:
             middleware._record_bad_credentials("x", TokenCheck.UNKNOWN_USER, None)
         assert "dropped 7 events in the previous window" in caplog.text
         assert "exceeded the audit budget" not in caplog.text
+
+
+class TestRefusalLogsAreRateLimited:
+    def test_first_per_window_is_a_warning_the_rest_debug_with_a_suppressed_count(self, caplog):
+        mw._refusal_log.clear()
+        with caplog.at_level(logging.DEBUG, logger=mw.logger.name):
+            for _ in range(5):
+                mw._log_refusal("basic", "queue full")
+        levels = [r.levelno for r in caplog.records if "queue full" in r.getMessage()]
+        assert levels == [logging.WARNING] + [logging.DEBUG] * 4
+        mw._refusal_log["basic"]["start"] -= mw.DENIAL_AUDIT_WINDOW_SECONDS + 1
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG, logger=mw.logger.name):
+            mw._log_refusal("basic", "queue full")
+        assert caplog.records[-1].levelno == logging.WARNING and "4 similar refusals" in caplog.records[-1].getMessage()
+
+    def test_kinds_have_their_own_windows(self, caplog):
+        mw._refusal_log.clear()
+        with caplog.at_level(logging.DEBUG, logger=mw.logger.name):
+            mw._log_refusal("basic", "a")
+            mw._log_refusal("bearer", "b")
+        assert [r.levelno for r in caplog.records if r.getMessage() in ("a", "b")] == [logging.WARNING, logging.WARNING]
+
+
+class TestUnknownAccountRecordCarriesNoHash:
+    @pytest.mark.parametrize("name,bucket", [("x" * 5, "<16"), ("x" * 20, "16-63"), ("x" * 80, "64+")])
+    def test_only_a_length_bucket(self, name, bucket):
+        recorded = mw._claimed_for_record(name, False)
+        assert recorded == f"redacted(len={bucket})"
+        assert "sha256" not in recorded and name not in recorded

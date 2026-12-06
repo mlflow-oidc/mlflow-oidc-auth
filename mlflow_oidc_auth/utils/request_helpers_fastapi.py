@@ -5,12 +5,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBasic, HTTPBasicC
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE, UNAUTHENTICATED
 
-from mlflow_oidc_auth.auth import AuthUnavailable, validate_token, validate_token_async
-from mlflow_oidc_auth.basic_auth_pool import verify_basic_credential
 from mlflow_oidc_auth.logger import get_logger
-from mlflow_oidc_auth.responses.client_error import AUTH_UNAVAILABLE_MESSAGE, AUTH_UNAVAILABLE_RETRY_AFTER_SECONDS
 from mlflow_oidc_auth.store import store
-from mlflow_oidc_auth.utils.oidc_field_extraction import extract_username, BEARER_TOKEN_SOURCE
 
 # Initialize security schemes
 basic_security = HTTPBasic(auto_error=False)
@@ -89,51 +85,26 @@ async def get_username_from_basic_auth(
     request: Request = None,  # type: ignore[assignment]
 ) -> Optional[str]:
     """
-    Extract and verify the username from basic authentication.
+    The username ``AuthMiddleware`` authenticated from basic auth for this request, if any.
 
-    The typed username is never trusted by itself. The identity ``AuthMiddleware`` already
-    verified is used when there is one; otherwise (an endpoint on a prefix the middleware does not
-    protect) the credential is verified here, as an access token, and an unverified name yields None.
+    This helper never authenticates anything itself. A typed username is not an identity, and an
+    endpoint on a prefix the middleware does not protect must not become a second authentication
+    path: only the identity the middleware established (after verifying the credential and that the
+    account is active) is returned.
 
     Parameters:
     -----------
     credentials : Optional[HTTPBasicCredentials]
-        The parsed basic auth credentials.
+        The parsed basic auth credentials; deliberately not used to authenticate.
     request : Optional[Request]
         The request, to read the identity the middleware established.
 
     Returns:
     --------
     Optional[str]
-        The authenticated username or None if basic auth is not provided or does not verify.
+        The middleware's verified username, or None.
     """
-    established = _identity_from_middleware(request)
-    if established:
-        return established
-    if not credentials:
-        return None
-
-    try:
-        username = credentials.username.lower()
-        verified = await verify_basic_credential(lambda u, p: store.check_user_token(u, p), username, credentials.password)
-        if not verified:
-            logger.debug("Basic auth credentials did not verify")
-            return None
-        user = store.get_user_profile(username)
-        if user and user.username and getattr(user, "active", True) is not False:
-            logger.debug(f"Username from basic auth: {user.username}")
-            return user.username
-    except AuthUnavailable as e:
-        logger.warning("Basic auth refused, verification queue full: %s", type(e).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=AUTH_UNAVAILABLE_MESSAGE,
-            headers={"Retry-After": str(AUTH_UNAVAILABLE_RETRY_AFTER_SECONDS)},
-        ) from e
-    except Exception as e:
-        logger.debug(f"Error validating basic auth credentials: {e}")
-
-    return None
+    return _identity_from_middleware(request)
 
 
 async def get_username_from_bearer_token(
@@ -141,89 +112,42 @@ async def get_username_from_bearer_token(
     request: Request = None,  # type: ignore[assignment]
 ) -> Optional[str]:
     """
-    Extract and validate username from bearer token.
+    The username ``AuthMiddleware`` authenticated from a bearer token for this request, if any.
+
+    Like :func:`get_username_from_basic_auth`, this never validates a token itself: a bearer header
+    on a prefix the middleware does not protect does not authenticate the request.
 
     Parameters:
     -----------
     credentials : Optional[HTTPAuthorizationCredentials]
-        The parsed bearer token credentials.
+        The parsed bearer token credentials; deliberately not used to authenticate.
     request : Optional[Request]
-        The request; when ``AuthMiddleware`` already authenticated it, that identity is used and the
-        token is not validated a second time.
+        The request, to read the identity the middleware established.
 
     Returns:
     --------
     Optional[str]
-        The authenticated username or None if token is not provided or invalid.
-
-    Raises:
-    -------
-    HTTPException
-        503 with ``Retry-After`` when the token could not be judged because the identity
-        provider's keys are unavailable (not for an invalid token, which returns None).
+        The middleware's verified username, or None.
     """
-    established = _identity_from_middleware(request)
-    if established:
-        return established
-    if not credentials:
-        return None
-
-    try:
-        token_data = await validate_token_async(credentials.credentials, validate_token)
-        username, error_msg = extract_username(token_data, source=BEARER_TOKEN_SOURCE)
-        if username:
-            logger.debug(f"Username from bearer token: {username}")
-            return username
-        if error_msg:
-            logger.debug(f"Error extracting username from bearer token: {error_msg}")
-    except AuthUnavailable as e:
-        # Not judged (the IdP's keys could not be had), which is not the same as an invalid token:
-        # retryable, and nothing is granted.
-        logger.warning("Bearer validation refused, keys unavailable: %s", type(e).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=AUTH_UNAVAILABLE_MESSAGE,
-            headers={"Retry-After": str(AUTH_UNAVAILABLE_RETRY_AFTER_SECONDS)},
-        ) from e
-    except Exception as e:
-        logger.debug(f"Error validating bearer token: {e}")
-
-    return None
-
-
-async def _no_identity() -> Optional[str]:
-    """A dependency that yields None, so a parameter is injected by FastAPI rather than read from the query string."""
-    return None
+    return _identity_from_middleware(request)
 
 
 async def get_authenticated_username(
     request: Request,
-    basic_username: Optional[str] = Depends(_no_identity),
-    bearer_username: Optional[str] = Depends(_no_identity),
-    basic_credentials: Optional[HTTPBasicCredentials] = Depends(basic_security),
-    bearer_credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_security),
+    basic_username: Optional[str] = Depends(get_username_from_basic_auth),
+    bearer_username: Optional[str] = Depends(get_username_from_bearer_token),
 ) -> str:
     """
-    Get authenticated username using multiple authentication methods.
-
-    This function tries to authenticate the user in the following order, and stops at the first
-    that yields one, so a later (and costlier, or fallible) method is not even attempted:
-    1. The identity ``AuthMiddleware`` established, or the server-side session
-    2. Basic authentication (an access token, verified here when the middleware did not)
-    3. Bearer token authentication (JWT/OIDC)
+    Get the authenticated username: the server-side session or the identity the middleware set.
 
     Parameters:
     -----------
     request : Request
         The FastAPI request object.
     basic_username : Optional[str]
-        A username already verified by the caller (not read from the request).
+        The middleware identity (injected by dependency).
     bearer_username : Optional[str]
-        A username already verified by the caller (not read from the request).
-    basic_credentials : Optional[HTTPBasicCredentials]
-        The parsed basic credentials, verified only if nothing earlier authenticated.
-    bearer_credentials : Optional[HTTPAuthorizationCredentials]
-        The parsed bearer token, validated only if nothing earlier authenticated.
+        The middleware identity (injected by dependency).
 
     Returns:
     --------
@@ -233,22 +157,13 @@ async def get_authenticated_username(
     Raises:
     -------
     HTTPException
-        401 if no valid authentication is provided; 503 with ``Retry-After`` if nothing else
-        authenticated and a bearer token could not be judged because the IdP's keys are unavailable.
+        If no valid authentication is established.
     """
     username = await get_username_from_session(request)
-
-    if not username:
+    if not username and basic_username:
         username = basic_username
-    if not username and isinstance(basic_credentials, HTTPBasicCredentials):
-        username = await get_username_from_basic_auth(basic_credentials, request)
-
-    if not username:
+    if not username and bearer_username:
         username = bearer_username
-    if not username and isinstance(bearer_credentials, HTTPAuthorizationCredentials):
-        # Reached only without a session or a verified basic credential, so an IdP that cannot be
-        # reached does not turn a request that is already authenticated into a 503.
-        username = await get_username_from_bearer_token(bearer_credentials, request)
 
     # If all authentication methods failed
     if not username:

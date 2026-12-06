@@ -460,27 +460,6 @@ class TestBadSignatureIsLoggedOnce:
         assert len([r for r in caplog.records if r.getMessage().startswith("Token validation failed with bad signature")]) == 1
 
 
-class TestRequestHelperUsesTheSharedAsyncValidator:
-    @pytest.mark.asyncio
-    async def test_the_fastapi_dependency_validates_off_the_loop_when_keys_are_missing(self):
-        from fastapi.security import HTTPAuthorizationCredentials
-
-        from mlflow_oidc_auth.utils import request_helpers_fastapi as helpers
-
-        names = []
-
-        def validator(token):
-            if auth._jwks_offline.get():
-                raise auth.JwksNeedsFetch("miss", lead=auth._JwksFlight())
-            names.append(threading.current_thread().name)
-            return {"email": "u@example.com"}
-
-        with patch.object(helpers, "validate_token", validator):
-            username = await helpers.get_username_from_bearer_token(HTTPAuthorizationCredentials(scheme="Bearer", credentials="t"))
-        assert username == "u@example.com"
-        assert names[0].startswith("mlflow-oidc-bearer-auth")
-
-
 def test_a_refresh_waiting_out_flight_after_flight_is_bounded_by_one_deadline(cache, monkeypatch):
     monkeypatch.setattr(auth.config, "OIDC_HTTP_TIMEOUT_SECONDS", -2.4)  # overall bound = 2 * -2.4 + 5 = 0.2s
     stuck = auth._JwksFlight()
@@ -865,7 +844,7 @@ class TestRotationByUnknownKidAndColdCache:
             assert (await auth.validate_token_async("new-kid"))["sub"] == "ok"
             assert idp.calls == 2  # one refresh: discovery + jwks
             for _ in range(5):
-                with pytest.raises(auth.UnknownKeyId):
+                with pytest.raises(auth.JwksUnavailable):  # not judged: likely a rotation the window will not refresh yet
                     await auth.validate_token_async("forged-kid")
             assert idp.calls == 2, "inside the window a forged kid causes no further fetch"
         finally:
@@ -911,3 +890,25 @@ class TestRotationByUnknownKidAndColdCache:
         loop.call_later(0.2, lambda: foreign.future.set_result(None))
         assert await auth.validate_token_async("t", validator) == "granted"
         assert calls == [False, True, False]
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_kid_inside_the_window_is_503_a_known_kid_with_a_bad_signature_is_401_and_fetches_stay_bounded(self):
+        from joserfc.errors import BadSignatureError
+
+        idp = FakeIdP()
+        patches, key = self._setup(idp)
+        try:
+            auth._provider_jwks_cache[key] = {"keys": [{"kid": "v0"}]}
+            idp.version = 1
+            assert (await auth.validate_token_async("new-kid"))["sub"] == "ok"  # one refresh; the window is open now
+            fetched = idp.calls
+            for _ in range(4):
+                with pytest.raises(auth.JwksUnavailable):  # unknown kid, refresh suppressed: not judged
+                    await auth.validate_token_async("forged-kid")
+                with pytest.raises(BadSignatureError):  # a key the set holds, wrongly signed: judged
+                    await auth.validate_token_async("forged-sig")
+            assert idp.calls == fetched, "the window still bounds refresh fetches to one per key per 5 seconds"
+        finally:
+            for p in patches:
+                p.stop()
+            auth._provider_jwks_cache.pop(key, None)

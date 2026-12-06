@@ -285,13 +285,18 @@ def _load_jwks(
                 # Fresh keys are wanted: whatever is cached is accepted only if it came from a
                 # fetch that began after this caller asked (a burst of refreshes shares one), or
                 # if a refresh was started so recently that another would be a free amplifier.
+                fresh_enough = history.get("start", 0) > asked_at
                 if cached is not None and (
-                    history.get("start", 0) > asked_at
+                    fresh_enough
                     or asked_at - history.get("refresh_start", -(10**18)) < _JWKS_REFRESH_COOLDOWN_SECONDS * 1e9
                     # An IdP that is failing: do not add a refresh to it. The caller is answered
                     # against the keys already held, so its token is simply judged by them.
                     or _failed_recently(history, asked_at)
                 ):
+                    if not fresh_enough:
+                        suppressed = _jwks_refresh_suppressed.get()
+                        if suppressed is not None:
+                            suppressed["yes"] = True  # the refresh was refused by the window, not performed
                     return cached
             elif cached is not None:
                 return cached
@@ -955,6 +960,9 @@ def _jwt_for(provider) -> _TokenDecoder:
     return _TokenDecoder(algorithms)
 
 
+# Set by ``validate_token`` to a dict that ``_load_jwks`` marks when a refresh it asked for was
+# suppressed by the window (it was answered with the keys already held, not fresh ones).
+_jwks_refresh_suppressed: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("jwks_refresh_suppressed", default=None)
 _jwks_validation_started: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("jwks_validation_started", default=None)
 
 
@@ -974,9 +982,11 @@ def validate_token(token: str):
         Exception: Whatever joserfc raises for a token that does not validate.
     """
     started = _jwks_validation_started.set(time.monotonic_ns())
+    marker = _jwks_refresh_suppressed.set({})
     try:
         return _validate_token(token)
     finally:
+        _jwks_refresh_suppressed.reset(marker)
         _jwks_validation_started.reset(started)
 
 
@@ -1003,7 +1013,15 @@ def _validate_token(token: str):
             logger.error("Token validation failed with bad signature for provider %s: %s", provider.id, str(e))
             raise
         logger.error("Token validation failed with bad signature for provider %s: %s", provider.id, str(e))
-        payload = decoder.decode(token, jwks, claims_options=claims_options)
+        try:
+            payload = decoder.decode(token, jwks, claims_options=claims_options)
+        except UnknownKeyId:
+            if (_jwks_refresh_suppressed.get() or {}).get("yes"):
+                # The kid is not in the keys held and the window forbade a fetch: most likely a
+                # rotation seen before the next refresh may run. Not judged, retryable; a known kid
+                # with a bad signature never gets here and stays a 401.
+                raise JwksUnavailable("signing key not known yet; retry shortly") from None
+            raise
         payload.validate()
         return payload
     except JwksNeedsFetch:

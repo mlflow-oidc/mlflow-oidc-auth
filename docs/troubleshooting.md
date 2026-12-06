@@ -116,7 +116,7 @@ logged at INFO (`Basic auth credentials rejected for '<username>' (<reason>)`) a
 | `invalid` | The store returned a plain failure with no reason (a store that predates the reasons) |
 
 The username is the one the caller claimed; it may not exist or may belong to someone else, so
-it is recorded as `detail.claimed_username` only when the store says the name is a real account. For an unknown account, or an empty secret (`malformed`), the field is `redacted(len=N,sha256=XXXXXXXX)` — the length and a short hash, no leading characters — in the log as well as the audit event. People paste passwords and tokens into the username field and no text heuristic can tell those from a name, so the rule is by fact; it costs no query, because the account lookup already happens in the credential check. The value is recorded in `detail`, never as the event's actor (which is `anonymous`) or
+it is recorded as `detail.claimed_username` only when the store says the name is a real account. For an unknown account, or an empty secret (`malformed`), the field is `redacted(len=<16)`, `redacted(len=16-63)` or `redacted(len=64+)` — a length bucket only; no hash (a digest of a short string is a verifier) and no leading characters — in the log as well as the audit event. People paste passwords and tokens into the username field and no text heuristic can tell those from a name, so the rule is by fact; it costs no query, because the account lookup already happens in the credential check. The value is recorded in `detail`, never as the event's actor (which is `anonymous`) or
 resource. `detail.client` carries the caller's address when known: the address forwarded by a trusted proxy when `TRUSTED_PROXIES` is configured and the connection comes from one, otherwise the direct peer (which behind a proxy is the proxy itself). The secret is never logged.
 
 Audit events are rate-limited, separately from the other `auth.denied_*` events
@@ -152,9 +152,9 @@ provider's signing keys could not be had, for one of these reasons:
 - for basic-auth credentials: the queue of waiting verifications (`BASIC_AUTH_MAX_QUEUED`, default 512) is full, which only a flood of bad credentials causes.
 
 Tokens whose keys are already cached are unaffected, and a token with a bad signature inside the 5-second refresh window (one refresh fetch per key per 5 seconds, whether it succeeded or failed) is a plain 401 against the keys held. The request whose own refresh fetch fails gets the 503: it was not judged. A token signed with a newly rotated key can therefore get a 401 for up to 5 seconds after a previous refresh. Check that the IdP's discovery and JWKS URLs
-are reachable from the server and `OIDC_HTTP_TIMEOUT_SECONDS`. The FastAPI endpoints answer the
-same 503 with `Retry-After`; their body is FastAPI's `{"detail": ...}` rather than MLflow's error
-shape.
+are reachable from the server and `OIDC_HTTP_TIMEOUT_SECONDS`. The FastAPI helpers
+(`get_authenticated_username` and friends) never validate a credential themselves: they use only the
+identity the middleware established, or the session.
 
 ## Artifact downloads are slow
 

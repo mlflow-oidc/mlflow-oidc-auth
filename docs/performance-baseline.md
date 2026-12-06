@@ -90,19 +90,17 @@ worker thread cannot write back, and the statement budget above is unchanged.
 A failed access-token credential is made to cost the same time whichever way it fails, but only while
 the timing difference exists. Carried-over legacy secrets keep werkzeug's default scrypt hash, which
 is far slower than the pbkdf2 of current tokens, so an unknown account or a wrong secret on a cheap
-row returns measurably sooner than one on a legacy row. While any legacy hash remains, a failure
-therefore also verifies a dummy of the cost class it has not paid for (at most 2 of these scrypt
-dummies at once; beyond that the dummy is skipped and the identical generic 401 is returned at
-once, so a flood of bad credentials cannot pin the workers). Whether any legacy hash remains is one
-lookup, taken at start-up and re-taken every hour whatever the answer was (no code path writes a
-legacy hash any more, but a restored or imported table could bring one back); while it is false the
-scrypt dummy does not run. The trade-off: equalisation lasts only while legacy secrets remain, and each
-failure then costs about one scrypt; run the token migration (re-issue or delete the carried-over
-secrets) to remove both the timing difference and that cost. The cheap pbkdf2 dummy always runs.
+row returns measurably sooner than one on a legacy row. The cheap pbkdf2 dummy always runs. While any
+legacy hash remains, a failed response is also padded, in the async layer, with `asyncio.sleep` up to
+the measured cost of one legacy verification (measured once, when legacy secrets are first seen).
+Whether any legacy hash remains is one lookup, taken at start-up and re-taken every hour whatever
+the answer was (no code path writes a legacy hash any more, but a restored or imported table could
+bring one back); while it is false nothing is padded.
 
-The scrypt dummy never runs on the verification thread. It runs on a separate two-thread pool and is
-skipped when that pool is busy, so equalisation is best-effort under flood: it degrades first, and
-a valid verification never queues behind it.
+The padding costs no CPU per junk request (a timer, not a hash) and holds no thread, so it cannot
+be switched off by keeping workers busy and a valid verification never queues behind it. Run the
+token migration (re-issue or delete the carried-over secrets) to remove the timing difference
+altogether.
 
 The verification queue itself is bounded by `BASIC_AUTH_MAX_QUEUED` (default 512, `0` for unbounded
 as before). Past the bound a request gets the retryable 503, never a 401.

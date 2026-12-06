@@ -8,6 +8,7 @@ Authorization (what the user can do) is handled by RBACMiddleware.
 
 import base64
 import hashlib
+import os
 import threading
 import time
 from collections import OrderedDict
@@ -130,6 +131,38 @@ DENIAL_AUDIT_EVENTS = {
 }
 
 
+_refusal_log: dict = {}
+_refusal_log_lock = threading.Lock()
+
+
+def _log_refusal(kind: str, message: str) -> None:
+    """Log a request refused as unavailable (not judged): WARNING once per window per kind, DEBUG after.
+
+    A flood that fills a queue would otherwise write a warning per request. The first refusal of a
+    window is loud; the rest are at DEBUG, and the first one of the next window says how many were
+    held back.
+
+    Parameters:
+        kind: What refused (``"basic"`` or ``"bearer"``); each has its own window.
+        message: The log text (no credential, no token).
+    """
+    now = time.monotonic()
+    with _refusal_log_lock:
+        state = _refusal_log.setdefault(kind, {"start": None, "suppressed": 0})
+        if state["start"] is None or now - state["start"] >= DENIAL_AUDIT_WINDOW_SECONDS:
+            held_back = state["suppressed"]
+            state.update(start=now, suppressed=0)
+            loud = True
+        else:
+            state["suppressed"] += 1
+            loud = False
+            held_back = 0
+    if loud:
+        logger.warning("%s%s", message, f" ({held_back} similar refusals in the previous window logged at DEBUG)" if held_back else "")
+    else:
+        logger.debug("%s", message)
+
+
 def _claimed_for_record(username: str, known_account: bool) -> str:
     """The claimed username as it may be logged or audited.
 
@@ -137,8 +170,8 @@ def _claimed_for_record(username: str, known_account: bool) -> str:
     legacy 24-character token, a password, a secret that happens to contain ``@``. No text
     heuristic separates those from a username, so the rule is by fact, not by shape: the name is
     recorded as typed only when the store says it is a real account. Anything else is reduced to
-    its length and a short SHA-256 prefix — no leading characters — enough to correlate repeats
-    without recording any of it.
+    a length bucket. No hash and no exact length: a digest of a short or guessable string is a
+    verifier anyone with the log could test candidates against.
 
     Parameters:
         username: The claimed, lower-cased username.
@@ -146,12 +179,13 @@ def _claimed_for_record(username: str, known_account: bool) -> str:
             already ran (no extra query).
 
     Returns:
-        ``username`` for a real account, otherwise ``redacted(len=N,sha256=XXXXXXXX)``.
+        ``username`` for a real account, otherwise ``redacted(len<16)``, ``redacted(len=16-63)`` or ``redacted(len=64+)``.
     """
     if known_account and len(username) <= 254:
         return username
-    digest = hashlib.sha256(username.encode("utf-8", "replace")).hexdigest()[:8]
-    return f"redacted(len={len(username)},sha256={digest})"
+    length = len(username)
+    bucket = "<16" if length < 16 else "16-63" if length < 64 else "64+"
+    return f"redacted(len={bucket})"
 
 
 # A revoked-but-unexpired cookie keeps arriving: a browser tab left open on the SPA issues
@@ -201,7 +235,22 @@ def _new_bad_credentials_state() -> dict:
 _bad_credentials_state = {"known": _new_bad_credentials_state(), "unknown": _new_bad_credentials_state()}
 
 
-def _should_audit_bad_credentials(claimed: str, reason: str, known_account: bool = False) -> Tuple[bool, list, int]:
+_DEDUPE_SALT = os.urandom(16)
+
+
+def _dedupe_key(username: str, claimed: str, known_account: bool) -> str:
+    """The key repeats are counted under: the account itself, or a per-process salted digest of a made-up name.
+
+    The digest is only ever held in memory (never logged or audited, and unusable as a verifier
+    without the process's salt); it keeps distinct made-up names apart for rate limiting even though
+    what is recorded about them is only a length bucket.
+    """
+    if known_account:
+        return claimed
+    return claimed + ":" + hashlib.blake2b(username.encode("utf-8", "replace"), key=_DEDUPE_SALT, digest_size=8).hexdigest()
+
+
+def _should_audit_bad_credentials(claimed: str, reason: str, known_account: bool = False, dedupe: Optional[str] = None) -> Tuple[bool, list, int]:
     """Decide whether to write an audit event for a failed credential.
 
     Parameters:
@@ -219,7 +268,7 @@ def _should_audit_bad_credentials(claimed: str, reason: str, known_account: bool
         count, emitted by the first failure after a window that dropped events (there is no timer).
         Without them a flood could exhaust the budget and hide a real brute force.
     """
-    key = (claimed, reason)
+    key = (dedupe or claimed, reason)
     now = time.monotonic()
     accounts = "known" if known_account else "unknown"
     notices: list = []
@@ -629,7 +678,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 return False, None, "Invalid basic auth credentials"
         except AuthUnavailable as e:
             # The verification queue is full: the credential was not judged. Retryable, not a 401.
-            logger.warning("Basic auth refused, verification queue full: %s", type(e).__name__)
+            _log_refusal("basic", "Basic auth refused, verification queue full: %s" % type(e).__name__)
             return False, None, _UNAVAILABLE_MESSAGE
         except Exception as e:
             logger.warning("Basic auth error: %s: %s", type(e).__name__, e)
@@ -657,7 +706,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         reason = getattr(outcome, "value", None) or "invalid"
         known = bool(getattr(outcome, "account_exists", False))
         claimed = _claimed_for_record(username, known)
-        emit, notices, repeats = _should_audit_bad_credentials(claimed, reason, known)
+        emit, notices, repeats = _should_audit_bad_credentials(claimed, reason, known, _dedupe_key(username, claimed, known))
         for notice in notices:
             if notice["state"] == "window_closed":
                 logger.warning(
@@ -997,7 +1046,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         except AuthUnavailable as e:
             # Not judged, as opposed to invalid: the identity provider's keys could not be had (or
             # the pool that fetches them is full). Retryable, unlike a bad token; still a refusal.
-            logger.warning("Bearer validation refused, keys unavailable: %s", type(e).__name__)
+            _log_refusal("bearer", "Bearer validation refused, keys unavailable or pool saturated: %s" % type(e).__name__)
             return False, None, _UNAVAILABLE_MESSAGE
         except Exception as e:
             logger.warning("Bearer auth error: %s: %s", type(e).__name__, e)

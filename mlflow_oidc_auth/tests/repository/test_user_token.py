@@ -453,6 +453,7 @@ class TestEveryFailurePathCostsTheSame:
         record, expired = store.create_user_token(ALICE, "old", _in(30), created_by=ALICE)
         _expire(store, record.id)
         _write_scrypt_secret(store, BOB, LEGACY_SECRET)
+        store.user_token_repo.warm_legacy_flag()  # measures the legacy cost now, not inside the patched calls below
         wrong = good[:-1] + ("a" if good[-1] != "a" else "b")
         failures = {
             "mismatch_cheap": (ALICE, wrong),
@@ -467,7 +468,10 @@ class TestEveryFailurePathCostsTheSame:
             with patch.object(user_token, "check_password_hash", side_effect=real) as verify:
                 assert not store.user_token_repo.check(user, secret)
             kinds[name] = sorted(user_token._hash_kind(c.args[0]) for c in verify.call_args_list)
-        assert all(k == ["cheap", "legacy"] for k in kinds.values()), kinds
+        # No scrypt dummy is ever hashed: the legacy cost is equalised by waiting (basic_auth_pool).
+        assert kinds.pop("mismatch_legacy") == ["cheap", "legacy"]  # the real legacy verify plus the cheap dummy
+        assert all(k == ["cheap"] for k in kinds.values()), kinds
+        assert user_token.legacy_padding_seconds() > 0
         for ok in ((ALICE, good), (BOB, LEGACY_SECRET)):
             with patch.object(user_token, "check_password_hash", side_effect=real) as verify:
                 assert store.user_token_repo.check(*ok)
@@ -484,7 +488,7 @@ class TestEveryFailurePathCostsTheSame:
         assert user_token._hash_kind(user_token._DUMMY_LEGACY_HASH) == "legacy"
 
 
-class TestLegacyDummyOnlyWhileLegacySecretsExist:
+class TestLegacyPaddingOnlyWhileLegacySecretsExist:
     def _scrypt_calls(self, user_token, verify):
         return [c for c in verify.call_args_list if user_token._hash_kind(c.args[0]) == "legacy"]
 
@@ -507,13 +511,14 @@ class TestLegacyDummyOnlyWhileLegacySecretsExist:
             assert len(verify.call_args_list) >= 1  # the cheap verification still runs
         assert user_token._legacy_state["exists"] is False
 
-    def test_with_legacy_secrets_each_failure_branch_runs_the_dummy(self, store):
+    def test_with_legacy_secrets_no_scrypt_runs_and_the_padding_is_positive(self, store):
         from unittest.mock import patch
 
         from mlflow_oidc_auth.repository import user_token
 
         _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
         _write_scrypt_secret(store, BOB, LEGACY_SECRET)
+        store.user_token_repo.warm_legacy_flag()
         real = user_token.check_password_hash
         for user, secret in (
             (ALICE, good[:-1] + ("A" if good[-1] != "A" else "B")),
@@ -523,8 +528,9 @@ class TestLegacyDummyOnlyWhileLegacySecretsExist:
         ):
             with patch.object(user_token, "check_password_hash", side_effect=real) as verify:
                 assert not store.user_token_repo.check(user, secret)
-            assert len(self._scrypt_calls(user_token, verify)) == 1, (user, secret)
+            assert self._scrypt_calls(user_token, verify) == [], (user, secret)
         assert user_token._legacy_state["exists"] is True
+        assert user_token.legacy_padding_seconds() > 0
 
     def test_the_answer_is_retaken_after_the_ttl_whatever_it_was(self, store):
         from mlflow_oidc_auth.repository import user_token
@@ -547,18 +553,19 @@ class TestLegacyDummyOnlyWhileLegacySecretsExist:
         user_token.note_legacy_hash_written()
         assert user_token._legacy_state["exists"] is None
 
-    def test_a_deferred_dummy_is_owed_not_run_on_the_calling_thread(self, store):
+    def test_an_empty_secret_opens_no_session_while_the_flag_is_cached(self, store):
         from unittest.mock import patch
 
         from mlflow_oidc_auth.repository import user_token
 
-        _write_scrypt_secret(store, BOB, LEGACY_SECRET)
-        real = user_token.check_password_hash
-        with patch.object(user_token, "check_password_hash", side_effect=real) as verify:
-            with user_token.defer_legacy_dummy() as owed:
-                assert not store.user_token_repo.check("nobody@example.com", "x")
-                assert owed() is True
-        assert [user_token._hash_kind(c.args[0]) for c in verify.call_args_list] == ["cheap"]
+        store.user_token_repo.warm_legacy_flag()
+        assert user_token._legacy_flag_is_fresh()
+        with patch.object(store.user_token_repo, "_Session", side_effect=AssertionError("a session was opened")):
+            assert store.user_token_repo.check(ALICE, "") is user_token.TokenCheck.MALFORMED
+            assert store.user_token_repo.check(ALICE, None) is user_token.TokenCheck.MALFORMED
+        user_token._legacy_state["checked"] -= user_token.LEGACY_FLAG_TTL_SECONDS + 1
+        assert store.user_token_repo.check(ALICE, "") is user_token.TokenCheck.MALFORMED  # the hourly refresh may open one
+        assert user_token._legacy_flag_is_fresh()
 
     def test_the_lookup_is_cached_between_failures(self, store):
         _write_scrypt_secret(store, BOB, LEGACY_SECRET)
@@ -570,24 +577,6 @@ class TestLegacyDummyOnlyWhileLegacySecretsExist:
         first = len(statements)
         store.user_token_repo.check("nobody@example.com", "x")
         assert len(statements) - first == first - 1, "the second failure repeats the lookup but not the flag query"
-
-    def test_beyond_the_cap_the_dummy_is_skipped_and_the_answer_is_the_same(self, store):
-        from unittest.mock import patch
-
-        from mlflow_oidc_auth.repository import user_token
-
-        _write_scrypt_secret(store, BOB, LEGACY_SECRET)
-        held = [user_token._SCRYPT_DUMMY_SLOTS.acquire(blocking=False) for _ in range(2)]
-        assert all(held)
-        try:
-            real = user_token.check_password_hash
-            with patch.object(user_token, "check_password_hash", side_effect=real) as verify:
-                outcome = store.user_token_repo.check("nobody@example.com", "x")
-            assert outcome is user_token.TokenCheck.UNKNOWN_USER
-            assert self._scrypt_calls(user_token, verify) == []
-        finally:
-            for _ in held:
-                user_token._SCRYPT_DUMMY_SLOTS.release()
 
 
 def test_the_flag_is_warmed_at_start_up_so_a_failed_credential_adds_no_statement(tmp_path):
