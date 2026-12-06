@@ -563,7 +563,8 @@ def _fetch_jwks(
         The decoded JWKS payload.
 
     Raises:
-        JwksFetchPermanent: The discovery document names no ``jwks_uri``.
+        JwksFetchFailed: A non-2xx answer, or a 2xx body that is not JSON or not the expected shape.
+        JwksFetchPermanent: The JSON discovery document names no ``jwks_uri`` (or a fault of the URL or TLS).
         requests.exceptions.RequestException: A request failed.
     """
     timeout = config.OIDC_HTTP_TIMEOUT_SECONDS
@@ -588,7 +589,9 @@ def _fetch_jwks(
             logger.debug("Fetching OIDC discovery metadata for %s", label)
             metadata = _get_json(url, timeout=timeout, verify=verify, **extra)
             if not isinstance(metadata, dict):
-                raise JwksFetchPermanent(f"OIDC discovery metadata for {label} is not a JSON object")  # logged by the handler below
+                raise JwksFetchFailed(
+                    f"OIDC discovery metadata for {label} is not a JSON object"
+                )  # a shapeless 200 may be a gateway's page: logged below, retried
             jwks_uri = metadata.get("jwks_uri")
             if not jwks_uri:
                 raise JwksFetchPermanent(f"No jwks_uri found in OIDC discovery metadata for {label}")  # logged by the handler below, once per window
@@ -598,7 +601,7 @@ def _fetch_jwks(
         # so a 302 must be a visible configuration error rather than a silent change of source.
         jwks = _get_json(jwks_uri, timeout=timeout, verify=verify, **extra)
         if not isinstance(jwks, dict) or not isinstance(jwks.get("keys"), list):
-            raise JwksFetchPermanent(f"JWKS source for {label} did not return a key set")  # logged by the handler below
+            raise JwksFetchFailed(f"JWKS source for {label} did not return a key set")  # as above: not a verdict, logged below
         return jwks
     except requests.exceptions.SSLError as e:
         if _ssl_fault_is_permanent(e):
@@ -746,7 +749,7 @@ def _get_json(url: str, **kwargs: Any) -> Any:
     Raises:
         JwksFetchFailed: Any non-2xx answer (``status`` is set): retryable, and logged at ERROR when it
             looks like a wrong URL (a 3xx or a 4xx other than 408, 425, 429).
-        JwksFetchPermanent: A body that is not JSON.
+        JwksFetchFailed: Also a 2xx body that is not JSON (no status): retryable, logged at ERROR (throttled).
         requests.exceptions.RequestException: Transport failures, classified by the caller.
     """
     response = http_client.get(url, allow_redirects=False, **kwargs)
@@ -760,7 +763,8 @@ def _get_json(url: str, **kwargs: Any) -> Any:
     try:
         return response.json()
     except ValueError as e:  # includes requests' JSONDecodeError: an HTML or truncated body
-        raise JwksFetchPermanent("JWKS source returned a body that is not JSON") from e
+        # A 200 that is not JSON is most often a gateway or login page in front of the source: it may clear.
+        raise JwksFetchFailed("JWKS source returned a body that is not JSON") from e
 
 
 # Not 5xx but still "try again": too many requests, request timeout, too early.

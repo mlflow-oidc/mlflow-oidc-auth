@@ -14,6 +14,7 @@ answered as a retryable 503), never that its credentials are wrong.
 import asyncio
 import contextvars
 import threading
+import time
 from concurrent.futures import Future
 from typing import Any, Callable, Optional
 
@@ -22,6 +23,20 @@ from mlflow_oidc_auth.daemon_pool import DaemonThreadPool
 from mlflow_oidc_auth.logger import get_logger
 
 logger = get_logger()
+
+#: ``time.monotonic()`` by which the caller of :meth:`BoundedPool.run` stops waiting (None: it waits for as long as it takes).
+#: Set in the worker's context copy, so the work can tell when its caller has already given up.
+call_deadline: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar("mlflow_oidc_auth_call_deadline", default=None)
+
+
+def _consume(future: "asyncio.Future") -> None:
+    """Mark an asyncio future's outcome as retrieved, whoever awaits it (so an abandoned one is never reported).
+
+    Parameters:
+        future: The wrapped worker future.
+    """
+    if not future.cancelled():
+        future.exception()
 
 
 def _retrieve(future: Future) -> None:
@@ -103,6 +118,8 @@ class BoundedPool:
                 self._pending -= 1
 
         context = contextvars.copy_context()
+        if timeout is not None:
+            context.run(call_deadline.set, time.monotonic() + timeout)
         try:
             work = self._executor.submit(context.run, fn, *args)
         except Exception as e:
@@ -113,6 +130,9 @@ class BoundedPool:
             raise
         work.add_done_callback(release)
         waiting = asyncio.wrap_future(work)
+        # Retrieved on every path, however the wait ends (an outer cancel included): the outcome is never left unread.
+        work.add_done_callback(_retrieve)
+        waiting.add_done_callback(_consume)
         if timeout is None:
             return await waiting
         try:
@@ -122,6 +142,4 @@ class BoundedPool:
             # Work that has not started is withdrawn (it would only run for a caller that has gone); work
             # that has keeps running to its end. Whatever it ends with is retrieved, so nothing is left unretrieved.
             work.cancel()
-            work.add_done_callback(_retrieve)
-            waiting.add_done_callback(lambda f: f.cancelled() or f.exception())  # the asyncio side of the same outcome
             raise AuthPoolSaturated("the authentication lookup did not finish in time") from None

@@ -1086,9 +1086,29 @@ class TestOnlyTheFetchPathIsRetryable:
                     self._fetch(get)
         assert [r.levelno for r in caplog.records if "Failed to fetch JWKS" in r.getMessage()] == [logging.ERROR, logging.DEBUG, logging.DEBUG]
 
-    def test_an_html_or_bad_json_body_is_permanent(self):
-        with pytest.raises(auth.JwksFetchPermanent):
-            self._fetch(lambda url, **kw: self._response(200, json_error=True))
+    def test_an_html_or_bad_json_or_shapeless_200_is_transient_with_a_throttled_error(self, caplog):
+        import logging
+
+        auth._fetch_fault_log.clear()
+        with caplog.at_level(logging.DEBUG, logger=auth.logger.name):
+            for _ in range(3):
+                with pytest.raises(auth.JwksFetchFailed):
+                    self._fetch(lambda url, **kw: self._response(200, json_error=True))
+        assert [r.levelno for r in caplog.records if "provider p1" in r.getMessage()] == [logging.ERROR, logging.DEBUG, logging.DEBUG]
+        for body in ({"no": "keys"}, {"keys": "nope"}, ["a"]):
+            with pytest.raises(auth.JwksFetchFailed):
+                self._fetch(lambda url, body=body, **kw: self._response(200, body=body))
+
+    def test_a_discovery_document_that_is_not_an_object_is_transient_and_one_without_jwks_uri_is_permanent(self):
+        def get(body):
+            return lambda url, **kw: self._response(200, body=body)
+
+        with patch.object(auth.http_client, "get", get(["x"])):
+            with pytest.raises(auth.JwksFetchFailed):
+                auth._fetch_jwks("https://idp.example.com/.well-known", label="provider p1", direct=False, verify=None, auth_token=None)
+        with patch.object(auth.http_client, "get", get({"issuer": "x"})):
+            with pytest.raises(auth.JwksFetchPermanent):
+                auth._fetch_jwks("https://idp.example.com/.well-known", label="provider p1", direct=False, verify=None, auth_token=None)
 
     def test_a_permanent_fault_logs_an_error_naming_the_provider_once_per_window(self, caplog):
         import logging
@@ -1097,7 +1117,7 @@ class TestOnlyTheFetchPathIsRetryable:
         with caplog.at_level(logging.DEBUG, logger=auth.logger.name):
             for _ in range(3):
                 with pytest.raises(auth.JwksFetchPermanent):
-                    self._fetch(lambda url, **kw: self._response(200, json_error=True))
+                    self._fetch(lambda url, **kw: (_ for _ in ()).throw(requests.exceptions.MissingSchema("no scheme")))
         levels = [r.levelno for r in caplog.records if "provider p1 cannot be used" in r.getMessage() or "provider p1 still cannot" in r.getMessage()]
         assert levels == [logging.ERROR, logging.DEBUG, logging.DEBUG]
 
@@ -1289,10 +1309,10 @@ class TestMisconfiguredSourceIsLoggedOnce:
         provider = MagicMock(id="p1")
         with patch.object(auth.http_client, "get", get), caplog.at_level(logging.DEBUG):
             for _ in range(10):
-                with pytest.raises(auth.JwksFetchPermanent):
+                with pytest.raises(auth.JwksFetchFailed):
                     try:
                         auth._fetch_jwks("https://idp.example.com/jwks", label=f"provider {provider.id}", direct=True, verify=None, auth_token=None)
-                    except auth.JwksFetchPermanent:
+                    except auth.JwksFetchFailed:
                         # what validate_token does with it: no per-request log of its own
                         raise
         errors = [r for r in caplog.records if r.levelno >= logging.ERROR]

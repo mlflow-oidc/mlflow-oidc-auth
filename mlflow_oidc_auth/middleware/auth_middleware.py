@@ -6,9 +6,11 @@ user context in request state for use by downstream middleware and handlers.
 Authorization (what the user can do) is handled by RBACMiddleware.
 """
 
+import asyncio
 import atexit
 import base64
 import contextlib
+import contextvars
 import hashlib
 import logging
 import os
@@ -28,7 +30,7 @@ from starlette.types import ASGIApp
 
 from mlflow_oidc_auth import auth as auth_module
 from mlflow_oidc_auth import basic_auth_pool
-from mlflow_oidc_auth.bounded_pool import BoundedPool
+from mlflow_oidc_auth.bounded_pool import BoundedPool, call_deadline
 from mlflow_oidc_auth.audit import emit_audit_event
 from mlflow_oidc_auth.auth import AuthUnavailable, JwksFetchPermanent, JwksRefreshSuppressed, validate_token, validate_token_async
 from mlflow_oidc_auth.config import config
@@ -172,12 +174,86 @@ class _NeedsProvisioning(Exception):
 _PROVISION_LOCKS = [threading.Lock() for _ in range(64)]
 
 
+_STRIPE_MARGIN_SECONDS = 0.25
+
+# The group-detection plugin is the operator's code and may hang. It never runs on a pool worker and never under a
+# stripe: each call gets its own daemon thread, the request waits for it at most PROVISION_WAIT_SECONDS, and past
+# that the call is abandoned (the thread runs on, harmlessly, and is counted until it ends). At most this many
+# may be alive at once; beyond it a request is refused at once instead of starting another.
+_PLUGIN_MAX_ALIVE = 8
+_plugin_alive = 0
+_plugin_alive_lock = threading.Lock()
+_PLUGIN_FAILED = object()  # the plugin raised: provisioning failed (not a ruling)
+_UNSET = object()  # no groups computed ahead: the claims (or an inline call) decide
+
+
+async def _detect_groups(token: str, payload) -> object:
+    """Run the group-detection plugin (when one applies) on its own daemon thread, under a hard deadline.
+
+    Parameters:
+        token: The raw bearer token (the plugin's input).
+        payload: The validated claims.
+
+    Returns:
+        The normalized group names; :data:`_UNSET` when no plugin applies (the caller reads the claims);
+        :data:`_PLUGIN_FAILED` when the plugin raised.
+
+    Raises:
+        AuthUnavailable: The plugin did not finish within :data:`PROVISION_WAIT_SECONDS` (abandoned), or
+            :data:`_PLUGIN_MAX_ALIVE` calls are already alive: a 503, never remembered.
+    """
+    global _plugin_alive
+    plugin = config.OIDC_GROUP_DETECTION_PLUGIN
+    if not (config.OIDC_PROVISION_ON_BEARER_AUTH and plugin):
+        return _UNSET
+    with _plugin_alive_lock:
+        if _plugin_alive >= _PLUGIN_MAX_ALIVE:
+            _log_refusal("group_plugin_cap", "Group detection refused: %d calls are still running (a hung plugin?)" % _plugin_alive, level=logging.ERROR)
+            raise AuthUnavailable("too many group-detection calls are running")
+        _plugin_alive += 1
+    loop = asyncio.get_running_loop()
+    outcome: asyncio.Future = loop.create_future()
+    context = contextvars.copy_context()
+
+    def deliver(result) -> None:
+        if not outcome.done():
+            outcome.set_result(result)
+
+    def run() -> None:
+        global _plugin_alive
+        try:
+            result = (True, normalize_group_values(context.run(call_group_detection_plugin, plugin, token, {"access_token": token, "claims": payload})))
+        except BaseException as e:  # the plugin's own failure
+            result = (False, type(e).__name__)
+        finally:
+            with _plugin_alive_lock:
+                _plugin_alive -= 1
+        try:
+            loop.call_soon_threadsafe(deliver, result)
+        except RuntimeError:  # the loop is gone (shutdown)
+            pass
+
+    threading.Thread(target=run, name="mlflow-oidc-group-plugin", daemon=True).start()
+    try:
+        ok, value = await asyncio.wait_for(outcome, PROVISION_WAIT_SECONDS)
+    except asyncio.TimeoutError:
+        _log_refusal(
+            "group_plugin_hung", "Group detection abandoned after %.0f seconds; the plugin call is still running" % PROVISION_WAIT_SECONDS, level=logging.ERROR
+        )
+        raise AuthUnavailable("group detection did not finish in time") from None
+    if not ok:
+        logger.warning("Failed to read groups for bearer provisioning: %s", value)
+        return _PLUGIN_FAILED
+    return value
+
+
 @contextlib.contextmanager
 def _stripe(username: str):
-    """Hold ``username``'s stripe of :data:`_PROVISION_LOCKS`, waiting at most :data:`PROVISION_WAIT_SECONDS` for it.
+    """Hold ``username``'s stripe of :data:`_PROVISION_LOCKS`, waiting for it only while the caller still waits.
 
-    The stripe may be held by a slow or hung group-detection plugin. A caller that has waited as long as
-    its own request will gives up here rather than park a pool thread behind it indefinitely.
+    The wait is at most :data:`PROVISION_WAIT_SECONDS` and at most what is left of the calling request's own
+    deadline (``call_deadline``, set by ``BoundedPool.run``) less a small margin; a caller that has already
+    given up does not wait at all. A pool worker is therefore never parked behind a stripe for a request that is gone.
 
     Parameters:
         username: The account whose stripe to hold.
@@ -189,7 +265,12 @@ def _stripe(username: str):
         AuthUnavailable: The stripe was not free in time (nothing was done; the caller's request is a 503).
     """
     lock = _PROVISION_LOCKS[hash(username) % len(_PROVISION_LOCKS)]
-    if not lock.acquire(timeout=PROVISION_WAIT_SECONDS):
+    wait = PROVISION_WAIT_SECONDS
+    deadline = call_deadline.get()
+    if deadline is not None:
+        # Only as long as the caller is still waiting (less a margin); once it has given up there is nothing to wait for.
+        wait = max(0.0, min(wait, deadline - time.monotonic() - _STRIPE_MARGIN_SECONDS))
+    if not (lock.acquire(timeout=wait) if wait > 0 else lock.acquire(blocking=False)):
         raise AuthUnavailable("another provisioning of this account did not finish in time")
     try:
         yield
@@ -1239,7 +1320,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         else:
             logger.debug("Basic auth credentials rejected for %r (%s)", claimed, reason)
 
-    def _provision_and_bind(self, provider, payload, username: str, token: str, creating: bool, provision: bool = True) -> bool:
+    def _provision_and_bind(self, provider, payload, username: str, token: str, creating: bool, provision: bool = True, user_groups: object = _UNSET) -> bool:
         """Provision the account on first bearer use and check the identity is bound to it, as one unit.
 
         Serialized per username (striped locks, so memory is bounded): of several first requests for
@@ -1283,7 +1364,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return not creating or _bound_to_identity(provider, payload, username)
         with _stripe(username):
             with _provisioning(username):
-                decided = self._maybe_provision_bearer_user(username, token, payload)
+                decided = self._maybe_provision_bearer_user(username, token, payload, user_groups)
             bound = not creating or _bound_to_identity(provider, payload, username)
             if decided == _DECLINED and not creating:
                 raise _ProvisioningDeclined()  # policy said no to creating it: remembered by the caller (nothing was written)
@@ -1293,8 +1374,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 raise _ProvisioningUndecided()
             return bound
 
-    def _maybe_provision_bearer_user(self, username: str, token: str, payload) -> str:
+    def _maybe_provision_bearer_user(self, username: str, token: str, payload, user_groups: object = _UNSET) -> str:
         """Issue #262 (Layer 2): create a permission-DB record on first bearer authentication.
+
+        ``user_groups`` is what :func:`_detect_groups` computed ahead of the stripe (the request path always
+        does when a group-detection plugin is configured); a direct caller may leave it unset, and the plugin is
+        then called inline.
 
         API-first users who never logged in through the browser have no user record, so the
         after-request MANAGE grant on their first create fails and leaves an ownerless
@@ -1366,11 +1451,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # ``claims``; a plugin written against the original single-argument signature is
         # unaffected (#250).
         try:
-            if config.OIDC_GROUP_DETECTION_PLUGIN:
-                user_groups = call_group_detection_plugin(config.OIDC_GROUP_DETECTION_PLUGIN, token, {"access_token": token, "claims": payload})
-            else:
-                user_groups = payload.get(config.OIDC_GROUPS_ATTRIBUTE, [])
-            user_groups = normalize_group_values(user_groups)
+            if user_groups is _PLUGIN_FAILED:
+                return _FAILED  # the plugin raised (already logged by _detect_groups)
+            if user_groups is _UNSET:
+                if config.OIDC_GROUP_DETECTION_PLUGIN:
+                    # Not computed ahead (a direct caller). The request path always does, off the pool and outside the stripe.
+                    user_groups = call_group_detection_plugin(config.OIDC_GROUP_DETECTION_PLUGIN, token, {"access_token": token, "claims": payload})
+                else:
+                    user_groups = payload.get(config.OIDC_GROUPS_ATTRIBUTE, [])
+                user_groups = normalize_group_values(user_groups)
         except Exception as e:
             logger.warning("Failed to read groups for bearer provisioning of %s: %s", username, type(e).__name__)
             return _FAILED
@@ -1666,8 +1755,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
                         bound = _NOT_PROVISIONABLE[refused]  # decided a moment ago: no hop, no plugin call, the same answer
                     else:
                         try:
+                            # The plugin first: on its own daemon thread, outside any stripe, never on a pool worker.
+                            groups = await _detect_groups(token, payload)
                             bound = await _PROVISION_POOL.run(
-                                self._provision_and_bind, provider, payload, username, token, creating, timeout=PROVISION_WAIT_SECONDS
+                                self._provision_and_bind, provider, payload, username, token, creating, True, groups, timeout=PROVISION_WAIT_SECONDS
                             )
                             if not bound:
                                 _NOT_PROVISIONABLE[refused] = False  # a ruling: policy refused, or another identity owns the name
@@ -2225,6 +2316,9 @@ def _reset_after_fork() -> None:
     global _provisioning_lock, _refusal_log_lock, _denial_audit_lock, _bad_credentials_lock
     _provisioning_lock = threading.Lock()
     _PROVISIONING.clear()
+    global _plugin_alive, _plugin_alive_lock
+    _plugin_alive = 0
+    _plugin_alive_lock = threading.Lock()
     _NOT_PROVISIONABLE.clear()
     _PROVISION_LOCKS[:] = [threading.Lock() for _ in range(len(_PROVISION_LOCKS))]
     _refusal_log_lock = threading.Lock()

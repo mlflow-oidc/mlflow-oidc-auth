@@ -964,6 +964,21 @@ class TestRevokedOrReplacedBetweenLookupAndVerify:
             conn.execute(SqlUserToken.__table__.update().where(SqlUserToken.__table__.c.id == record.id).values(token_hash="pbkdf2:sha256:1000$x$y"))
         assert store.user_token_repo.verify(candidate, good) is user_token_module.TokenCheck.UNKNOWN
 
+    def test_a_revocation_during_a_long_queue_wait_is_caught_even_with_a_fresh_last_used(self, store):
+        import dataclasses
+        import time as _time
+
+        record, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
+        assert store.user_token_repo.verify(store.user_token_repo.lookup(ALICE, good), good) is user_token_module.TokenCheck.OK  # last_used_at is fresh now
+        candidate = store.user_token_repo.lookup(ALICE, good)
+        assert candidate.last_used_at is not None
+        store.delete_user_token(ALICE, record.id)
+        # Quick: the budgeted fast path records nothing and cannot see the revocation (the documented bound).
+        assert store.user_token_repo.verify(candidate, good) is user_token_module.TokenCheck.OK
+        # After a 2s wait between lookup and verify the row is re-checked and the revoked token is refused.
+        waited = dataclasses.replace(candidate, looked_up_at=_time.monotonic() - 2.0)
+        assert store.user_token_repo.verify(waited, good) is user_token_module.TokenCheck.UNKNOWN
+
     def test_a_live_token_still_verifies(self, store):
         _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
         assert store.user_token_repo.verify(store.user_token_repo.lookup(ALICE, good), good) is user_token_module.TokenCheck.OK

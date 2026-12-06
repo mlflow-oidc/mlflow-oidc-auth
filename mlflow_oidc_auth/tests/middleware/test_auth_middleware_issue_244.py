@@ -1,6 +1,7 @@
 """Issue #244: bearer validation off the event loop, and failed basic-auth credentials audited."""
 
 import asyncio
+import contextlib
 import base64
 import logging
 import threading
@@ -1177,13 +1178,13 @@ class TestFetchConfigurationFaultsArePermanentAndThrottled:
                     auth_module._fetch_jwks("https://k8s/jwks", label="provider k8s", direct=True, verify=no_bundle, auth_token=None)
         assert len([r for r in caplog.records if r.levelno >= logging.ERROR]) == 1
 
-    def test_a_discovery_document_that_is_not_an_object_is_permanent(self, caplog):
+    def test_a_discovery_document_that_is_not_an_object_is_transient_and_logged_once(self, caplog):
         auth_module._fetch_fault_log.clear()
         response = MagicMock()
         response.json.return_value = ["not", "an", "object"]
         with patch.object(auth_module.http_client, "get", return_value=response), caplog.at_level(logging.DEBUG):
             for _ in range(5):
-                with pytest.raises(auth_module.JwksFetchPermanent):
+                with pytest.raises(auth_module.JwksFetchFailed):
                     auth_module._fetch_jwks("https://idp/.well-known", label="provider p1", direct=False, verify=None, auth_token=None)
         assert len([r for r in caplog.records if r.levelno >= logging.ERROR]) == 1
 
@@ -1768,13 +1769,13 @@ class TestOnlyARealDecisionIsRemembered:
 
 class TestJwksBodyShape:
     @pytest.mark.parametrize("body", [None, [], "keys", {"keys": None}, {"keys": "x"}, {"nokeys": []}])
-    def test_a_body_that_is_not_a_key_set_is_permanent_and_logged_once(self, body, caplog):
+    def test_a_body_that_is_not_a_key_set_is_transient_and_logged_once(self, body, caplog):
         auth_module._fetch_fault_log.clear()
         response = MagicMock()
         response.json.return_value = body
         with patch.object(auth_module.http_client, "get", return_value=response), caplog.at_level(logging.DEBUG):
             for _ in range(5):
-                with pytest.raises(auth_module.JwksFetchPermanent):
+                with pytest.raises(auth_module.JwksFetchFailed):
                     auth_module._fetch_jwks("https://idp/jwks", label="provider p1", direct=True, verify=None, auth_token=None)
         assert len([r for r in caplog.records if r.levelno >= logging.ERROR]) == 1
 
@@ -2145,3 +2146,173 @@ class TestDaemonPoolKeepsNothingWhileIdle:
             threading.Event().wait(0.02)
         assert ref() is None and result_refs[0]() is None, "an idle worker frame still holds the call"
         pool.shutdown()
+
+
+class TestAHungGroupPluginParksNothing:
+    @staticmethod
+    def _provider():
+        from types import SimpleNamespace
+
+        return SimpleNamespace(id="default", interactive=True, type="oidc", audience="aud", issuer="iss", provisioning="jit", admin_source="groups")
+
+    def _patches(self, plugin, store):
+        provider = self._provider()
+
+        async def fake_validate(token, validator=None):
+            return {"email": f"{token}@example.com", "sub": token}
+
+        return provider, [
+            patch.object(mw, "validate_token_async", fake_validate),
+            patch.object(AuthMiddleware, "_provider_for", return_value=provider),
+            patch.object(mw.config.AUTH_PROVIDERS, "providers", [provider]),
+            patch.object(mw.config, "OIDC_PROVISION_ON_BEARER_AUTH", True),
+            patch.object(mw.config, "OIDC_GROUP_DETECTION_PLUGIN", "plugin"),
+            patch.object(mw, "store", store),
+            patch.object(mw, "call_group_detection_plugin", plugin),
+            patch("mlflow_oidc_auth.auth.resolve_token_provider", return_value=provider),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_plugin_runs_outside_the_stripe_and_off_the_pool(self):
+        seen = []
+
+        def plugin(plugin_name, token, kwargs):
+            seen.append(
+                (
+                    mw._PROVISION_LOCKS[hash(f"{token}@example.com") % 64].locked(),
+                    threading.current_thread().name,
+                )
+            )
+            return []
+
+        store = MagicMock()
+        store.has_user.return_value = False
+        mw._NOT_PROVISIONABLE.clear()
+        provider, patches = self._patches(plugin, store)
+        with contextlib.ExitStack() as stack:
+            for p in patches:
+                stack.enter_context(p)
+            await AuthMiddleware(MagicMock())._authenticate_bearer_token("Bearer ok1")
+        assert seen == [(False, "mlflow-oidc-group-plugin")], seen
+
+    @pytest.mark.asyncio
+    async def test_hung_plugin_calls_are_abandoned_503_others_proceed_and_the_cap_fails_fast(self):
+        import time as _time
+
+        hang = threading.Event()
+
+        def plugin(plugin_name, token, kwargs):
+            if token.startswith("hang"):
+                hang.wait(20)
+            return []
+
+        store = MagicMock()
+        store.has_user.return_value = False
+        mw._NOT_PROVISIONABLE.clear()
+        mw._refusal_log.clear()
+        provider, patches = self._patches(plugin, store)
+        middleware = AuthMiddleware(MagicMock())
+        try:
+            with contextlib.ExitStack() as stack:
+                for p in patches:
+                    stack.enter_context(p)
+                stack.enter_context(patch.object(mw, "PROVISION_WAIT_SECONDS", 0.3))
+                stack.enter_context(patch.object(mw, "_PLUGIN_MAX_ALIVE", 2))
+                first = await middleware._authenticate_bearer_token("Bearer hang1")
+                second = await middleware._authenticate_bearer_token("Bearer hang2")
+                assert first == second == (False, None, mw._UNAVAILABLE_MESSAGE)
+                assert not mw._NOT_PROVISIONABLE, "an abandoned call is not remembered"
+                assert mw._plugin_alive == 2
+                began = _time.monotonic()
+                third = await middleware._authenticate_bearer_token("Bearer hang3")  # past the cap: no thread started
+                assert third == (False, None, mw._UNAVAILABLE_MESSAGE) and _time.monotonic() - began < 0.25
+                assert mw._plugin_alive == 2
+                # With room under the cap provisioning for another user is not held up by the hung calls.
+                stack.enter_context(patch.object(mw, "_PLUGIN_MAX_ALIVE", 3))
+                began = _time.monotonic()
+                other = await middleware._authenticate_bearer_token("Bearer fine")
+                assert other[0] in (True, False) and _time.monotonic() - began < 0.25
+                assert ("default", "fine@example.com", "fine") in mw._NOT_PROVISIONABLE  # decided (declined), not stuck
+        finally:
+            hang.set()
+            for _ in range(100):
+                if mw._plugin_alive == 0:
+                    break
+                await asyncio.sleep(0.02)
+        assert mw._plugin_alive == 0
+
+
+class TestTheStripeWaitFollowsTheCaller:
+    def test_a_caller_that_has_given_up_does_not_wait_at_all(self):
+        import time as _time
+
+        from mlflow_oidc_auth.bounded_pool import call_deadline
+
+        stripe = mw._PROVISION_LOCKS[hash("a@example.com") % 64]
+        stripe.acquire()
+        try:
+            token = call_deadline.set(_time.monotonic() - 1.0)
+            try:
+                began = _time.monotonic()
+                with pytest.raises(auth_module.AuthUnavailable):
+                    with mw._stripe("a@example.com"):
+                        pytest.fail("held elsewhere")
+                assert _time.monotonic() - began < 0.1
+            finally:
+                call_deadline.reset(token)
+        finally:
+            stripe.release()
+
+    @pytest.mark.asyncio
+    async def test_the_wait_is_capped_by_the_callers_remaining_time(self):
+        import time as _time
+
+        from mlflow_oidc_auth.bounded_pool import BoundedPool
+
+        stripe = mw._PROVISION_LOCKS[hash("b@example.com") % 64]
+        stripe.acquire()
+        pool = BoundedPool(workers=1, name="t")
+        ended = []
+
+        def task():
+            try:
+                with mw._stripe("b@example.com"):
+                    pass
+            except auth_module.AuthUnavailable:
+                ended.append(_time.monotonic())
+
+        try:
+            began = _time.monotonic()
+            await pool.run(task, timeout=3.0)  # returns when the worker has given up (it caught the refusal itself)
+        finally:
+            stripe.release()
+        assert ended and ended[0] - began < 3.5, "the worker stopped waiting at its caller's deadline, not after 30 seconds"
+
+
+class TestAbandonedWorkIsRetrievedOnEveryPath:
+    @pytest.mark.asyncio
+    async def test_an_outer_cancel_with_a_worker_that_raises_leaves_nothing_unretrieved(self):
+        import gc
+
+        from mlflow_oidc_auth.bounded_pool import BoundedPool
+
+        reported = []
+        loop = asyncio.get_running_loop()
+        loop.set_exception_handler(lambda l, ctx: reported.append(ctx.get("message")))
+        pool = BoundedPool(workers=1, name="t")
+        gate = threading.Event()
+
+        def boom():
+            gate.wait(5)
+            raise RuntimeError("late failure")
+
+        task = asyncio.create_task(pool.run(boom))
+        await asyncio.sleep(0.1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        gate.set()
+        await asyncio.sleep(0.3)
+        gc.collect()
+        await asyncio.sleep(0.1)
+        assert not [m for m in reported if m and "never retrieved" in m], reported

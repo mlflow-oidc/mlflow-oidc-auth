@@ -23,7 +23,7 @@ import threading
 import weakref
 import time
 from enum import Enum
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable, List, Optional, Tuple, Union
 
@@ -83,6 +83,9 @@ MAX_TOKEN_LIFETIME = timedelta(days=366)
 #: turn every basic-authenticated read into a write; to the minute is all an operator needs to
 #: tell a live token from a forgotten one.
 LAST_USED_RESOLUTION_SECONDS = 60
+# A verification that ends this long after its lookup (a queue wait, a slow hash) re-checks the row even when its
+# ``last_used_at`` is fresh: the revocation window is then wider than the budgeted statements assume.
+STALE_LOOKUP_SECONDS = 1.0
 
 MAX_NAME_LENGTH = 255
 
@@ -400,6 +403,7 @@ class TokenCandidate:
     token_hash: str
     expires_at: datetime
     last_used_at: Optional[datetime]
+    looked_up_at: float = field(default_factory=time.monotonic)  # ``time.monotonic()`` when the row was read
 
 
 class TokenCheck(str, Enum):
@@ -765,7 +769,8 @@ class UserTokenRepository:
             return TokenCheck.MISMATCH
         if candidate.expires_at <= now:
             return TokenCheck.EXPIRED
-        if candidate.last_used_at is None or (now - candidate.last_used_at).total_seconds() >= LAST_USED_RESOLUTION_SECONDS:
+        stale = time.monotonic() - candidate.looked_up_at > STALE_LOOKUP_SECONDS
+        if stale or candidate.last_used_at is None or (now - candidate.last_used_at).total_seconds() >= LAST_USED_RESOLUTION_SECONDS:
             with self._Session(read_only=False) as session:
                 # Matched on the hash as well as the id: a token revoked or replaced since the lookup
                 # (rotation deletes the row and writes a new one) updates nothing, and is refused.
