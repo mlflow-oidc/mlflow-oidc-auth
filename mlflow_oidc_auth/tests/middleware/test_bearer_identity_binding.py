@@ -865,18 +865,17 @@ class TestSteadyStateBearerRequestsSkipProvisioning:
 
         assert [(ok, name) for ok, name, _ in asyncio.run(run())] == [(True, username)] * 50
 
-    def test_a_row_whose_stripe_is_held_waits_for_the_holder(self, store, providers):
-        """A visible row is not proof of finished provisioning: a held stripe sends the request to the slow path."""
+    def test_a_row_being_provisioned_waits_but_an_unrelated_user_does_not(self):
+        """A visible row is not proof of finished provisioning, for that username only."""
         middleware = AuthMiddleware(app=MagicMock())
-        held = MagicMock()
-        held.locked.return_value = True
         with (
-            patch.object(auth_middleware, "_PROVISION_LOCKS", [held] * 64),
             patch("mlflow_oidc_auth.middleware.auth_middleware.store", MagicMock(has_user=MagicMock(return_value=True))),
             patch.object(config, "OIDC_PROVISION_ON_BEARER_AUTH", True),
+            auth_middleware._provisioning("busy@example.com"),
         ):
             with pytest.raises(auth_middleware._NeedsProvisioning):
-                middleware._provision_and_bind(MagicMock(), {}, "someone@example.com", "t", True, False)
+                middleware._provision_and_bind(MagicMock(), {}, "busy@example.com", "t", False, False)
+            assert middleware._provision_and_bind(MagicMock(), {}, "other@example.com", "t", False, False) is True
 
 
 class TestExternalBindingIsSerialized:
@@ -921,3 +920,32 @@ class TestExternalBindingIsSerialized:
                 t.join(10)
         assert len(bound) == 1
         assert sorted(bool(v) for v in results.values()) == [False, True], results
+
+
+class TestPlaceholderIsIgnoredWhenReadingTheFirstBinding:
+    def test_the_default_provider_placeholder_does_not_count_as_the_first_subject(self):
+        from mlflow_oidc_auth.middleware.auth_middleware import _external_binding_denial
+
+        username = "svc@x"
+        rows = [("default", username)]  # the identity migration's placeholder, oldest
+
+        class Repo:
+            def list_identities_for_username(self, name):
+                return list(rows)
+
+            def link(self, provider_id, subject, name, allow_additional_provider=False):
+                rows.append((provider_id, subject))
+
+            def unlink(self, provider_id, subject, name):
+                rows.remove((provider_id, subject))
+
+        provider = MagicMock(id="default")
+        cache = MagicMock()
+        cache.get.return_value = None
+        with (
+            patch.object(auth_middleware, "store", MagicMock(user_identity_repo=Repo())),
+            patch("mlflow_oidc_auth.utils.bearer_identity_cache.bearer_identity_cache", return_value=cache),
+            patch.object(auth_middleware, "emit_audit_event"),
+        ):
+            assert _external_binding_denial(username, provider, "real-subject", False) == ""
+        assert ("default", "real-subject") in rows

@@ -514,7 +514,7 @@ def _fetch_jwks(
         The decoded JWKS payload.
 
     Raises:
-        ValueError: The discovery document names no ``jwks_uri``.
+        JwksFetchPermanent: The discovery document names no ``jwks_uri``.
         requests.exceptions.RequestException: A request failed.
     """
     timeout = config.OIDC_HTTP_TIMEOUT_SECONDS
@@ -539,7 +539,7 @@ def _fetch_jwks(
             metadata = _get_json(url, timeout=timeout, verify=verify, **extra)
             jwks_uri = metadata.get("jwks_uri")
             if not jwks_uri:
-                raise ValueError(f"No jwks_uri found in OIDC discovery metadata for {label}")
+                raise JwksFetchPermanent(f"No jwks_uri found in OIDC discovery metadata for {label}")  # logged by the handler below, once per window
 
         logger.debug("Fetching JWKS from %s", jwks_uri)
         # Redirects are not followed on either fetch: this decides which signatures are valid,
@@ -589,8 +589,6 @@ def _fetch_jwks(
         _log_permanent_fetch_fault(label, e)
         raise JwksFetchPermanent(f"JWKS source for {label} is misconfigured: HTTPError") from e
     except (requests.exceptions.RequestException, ValueError) as e:
-        if isinstance(e, ValueError) and not isinstance(e, requests.exceptions.RequestException) and "jwks_uri" in str(e):
-            raise  # the discovery document names no key set: a configuration fault, reported as it always was
         # A fault that retrying cannot fix (a bad URL, a 4xx, a body that is not JSON): the token is
         # refused, and the operator is told which provider is misconfigured.
         _log_permanent_fetch_fault(label, e)

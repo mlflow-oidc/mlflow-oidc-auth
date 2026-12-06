@@ -51,7 +51,7 @@ def test_get_oidc_jwks_missing_jwks_uri(monkeypatch):
 
     monkeypatch.setattr(http_client, "get", fake_get)
 
-    with pytest.raises(ValueError):
+    with pytest.raises(auth.JwksFetchPermanent):
         auth._get_oidc_jwks()
 
 

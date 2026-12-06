@@ -7,6 +7,7 @@ Authorization (what the user can do) is handled by RBACMiddleware.
 """
 
 import base64
+import contextlib
 import hashlib
 import logging
 import os
@@ -83,6 +84,34 @@ _AUTH_DB_POOL = BoundedPool(workers=8, name="mlflow-oidc-auth-db", max_queued=la
 _PROVISION_POOL = BoundedPool(workers=2, name="mlflow-oidc-auth-provision")  # unbounded: only first-use provisioning waits here
 
 
+# usernames whose account is being provisioned right now, each with an event set when it is done.
+# Per username, not per stripe: an unrelated user who hashes to the same stripe is never held up. At
+# most one entry per stripe exists at a time (the stripe lock is held while one is registered).
+_PROVISIONING: dict = {}
+_provisioning_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def _provisioning(username: str):
+    """Mark ``username`` as mid-provisioning for the duration of the block (the caller holds its stripe)."""
+    done = threading.Event()
+    with _provisioning_lock:
+        _PROVISIONING[username] = done
+    try:
+        yield
+    finally:
+        with _provisioning_lock:
+            if _PROVISIONING.get(username) is done:
+                del _PROVISIONING[username]
+        done.set()
+
+
+def _is_provisioning(username: str) -> bool:
+    """Whether ``username`` is being provisioned right now (a row that exists may not have its groups yet)."""
+    with _provisioning_lock:
+        return username in _PROVISIONING
+
+
 class _NeedsProvisioning(Exception):
     """Raised by the lock-free check of the bearer path when the account has to be created first (see ``_PROVISION_POOL``)."""
 
@@ -109,6 +138,11 @@ _TRANSIENT_STORE_MARKERS = (
     "timeout",
     "timed out",
     "database is locked",
+    "could not translate host name",
+    "temporary failure in name resolution",
+    "the database system is starting up",
+    "is shutting down",
+    "server closed the connection unexpectedly",
 )
 # Misconfiguration or a missing schema: waiting does not fix it, so it is a 401 logged at ERROR.
 _PERMANENT_STORE_MARKERS = (
@@ -134,7 +168,8 @@ def _is_store_unavailable(error: BaseException) -> bool:
     problem. The driver's error class and code are preferred (PostgreSQL SQLSTATE ``08``, ``57P``,
     ``53300``; MySQL 2002, 2003, 2006, 2013, ...); text is consulted only when it gives none. A wrong
     password, a role or database that does not exist, a missing table or an unopenable SQLite file
-    are not "try again shortly": they stay a 401, logged at ERROR.
+    are not "try again shortly": they stay a 401, logged at ERROR. An operational error that is none of those
+    (no code, no explicit credential or setup fault) is the database being unwell, and is transient.
 
     Parameters:
         error: What the verification raised.
@@ -167,8 +202,9 @@ def _is_store_unavailable(error: BaseException) -> bool:
     text = str(original if original is not None else error).lower()
     if any(marker in text for marker in _PERMANENT_STORE_MARKERS):
         return False
-    name = type(original).__name__.lower() if original is not None else ""
-    return "connection" in name or "timeout" in name or any(marker in text for marker in _TRANSIENT_STORE_MARKERS)
+    # An operational error with no code and no explicit credential or setup fault is the database
+    # being unwell, not the caller being wrong: transient. Only the markers above are permanent.
+    return True
 
 
 def _describe_error(error: BaseException) -> str:
@@ -661,7 +697,9 @@ def _external_binding_denial(username: str, provider, subject: str, is_admin: bo
                 # The first token from its provider binds the account to that subject.
                 store.user_identity_repo.link(provider.id, subject, username, allow_additional_provider=True)
                 # Still checked afterwards: another replica is not behind this lock, and the earliest binding wins.
-                first = next(s for p, s in store.user_identity_repo.list_identities_for_username(username) if p == provider.id)
+                first = next(
+                    s for p, s in store.user_identity_repo.list_identities_for_username(username) if p == provider.id and not (p == "default" and s == username)
+                )
                 if first != subject:
                     store.user_identity_repo.unlink(provider.id, subject, username)
                     return "this service account is bound to another subject of its provider"
@@ -948,14 +986,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 except Exception as e:  # as in _maybe_provision_bearer_user: skip provisioning, still check the binding
                     logger.warning("Provisioning skipped; has_user check failed for %s: %s", username, type(e).__name__)
                     exists = True
-                # A row that exists while its stripe is held may still be mid-provisioning (user
-                # created, groups not yet attached): wait for the holder rather than proceed. Reading
-                # ``locked()`` takes nothing, and the holder takes the lock before it writes the row.
-                if not exists or _PROVISION_LOCKS[hash(username) % len(_PROVISION_LOCKS)].locked():
+                # A row that exists for an account being provisioned right now may not have its groups
+                # yet (user created, groups not attached): wait for it rather than proceed. Judged per
+                # username, so an unrelated user on the same stripe is never sent to the slow path.
+                if not exists or _is_provisioning(username):
                     raise _NeedsProvisioning()
             return not creating or _bound_to_identity(provider, payload, username)
         with _PROVISION_LOCKS[hash(username) % len(_PROVISION_LOCKS)]:
-            self._maybe_provision_bearer_user(username, token, payload)
+            with _provisioning(username):
+                self._maybe_provision_bearer_user(username, token, payload)
             return not creating or _bound_to_identity(provider, payload, username)
 
     def _maybe_provision_bearer_user(self, username: str, token: str, payload) -> None:
@@ -1158,7 +1197,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             except Exception as e:  # as in _provision_service_account: skip provisioning
                 logger.warning("Provisioning skipped; has_user check failed for %s: %s", account.username, type(e).__name__)
                 exists = True
-            if not exists or _PROVISION_LOCKS[hash(account.username) % len(_PROVISION_LOCKS)].locked():  # see _provision_and_bind
+            if not exists or _is_provisioning(account.username):  # see _provision_and_bind
                 raise _NeedsProvisioning(account)
         logger.debug("Service account %s authenticated via bearer token", account.username)
         return True, account.username, ""
@@ -1176,7 +1215,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
             provider: The Kubernetes provider.
         """
         with _PROVISION_LOCKS[hash(account.username) % len(_PROVISION_LOCKS)]:
-            self._provision_service_account(account, provider)
+            with _provisioning(account.username):
+                self._provision_service_account(account, provider)
 
     def _provision_service_account(self, account, provider) -> None:
         """Create the user record for a Kubernetes service account (#314).
@@ -1283,16 +1323,22 @@ class AuthMiddleware(BaseHTTPMiddleware):
             if error_msg:
                 return False, None, error_msg
 
-            username, creating = await _AUTH_DB_POOL.run(_bearer_identity, provider, payload, username)
+            if len(config.AUTH_PROVIDERS.providers) <= 1:
+                creating = False  # one identity space: no lookup, as _bearer_identity itself concludes, so no hop
+            else:
+                username, creating = await _AUTH_DB_POOL.run(_bearer_identity, provider, payload, username)
             if username is None:
                 return False, None, "This account cannot be used here"
 
             # The lock-free look first, on the pool every request uses; only an account that does not
             # exist yet goes on to the provisioning pool and the stripe lock (where it is checked again).
-            try:
-                bound = await _AUTH_DB_POOL.run(self._provision_and_bind, provider, payload, username, token, creating, False)
-            except _NeedsProvisioning:
-                bound = await _PROVISION_POOL.run(self._provision_and_bind, provider, payload, username, token, creating)
+            if not creating and not config.OIDC_PROVISION_ON_BEARER_AUTH:
+                bound = True  # nothing is created and nothing is checked: no database call, no hop
+            else:
+                try:
+                    bound = await _AUTH_DB_POOL.run(self._provision_and_bind, provider, payload, username, token, creating, False)
+                except _NeedsProvisioning:
+                    bound = await _PROVISION_POOL.run(self._provision_and_bind, provider, payload, username, token, creating)
             if not bound:
                 return False, None, "This account cannot be used here"
             subject = payload.get("sub")

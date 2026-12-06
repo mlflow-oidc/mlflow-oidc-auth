@@ -651,9 +651,25 @@ class TestStoreErrorIsUnavailableNotACredentialFailure:
             PgError('FATAL: database "x" does not exist', None),
             MySqlError(1045, "Access denied for user"),
             MySqlError(1049, "Unknown database"),
-            Exception("a connection string problem"),  # the bare word "connection" alone is not evidence
         ):
             assert not mw._is_store_unavailable(OperationalError("s", {}, original)), original
+        # No code and no explicit credential or setup fault: the database being unwell, so transient.
+        assert mw._is_store_unavailable(OperationalError("s", {}, Exception("something the driver did not classify")))
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            'could not translate host name "db" to address',
+            "Temporary failure in name resolution",
+            "FATAL: the database system is starting up",
+            "FATAL: the database system is shutting down",
+            "server closed the connection unexpectedly",
+        ],
+    )
+    def test_each_added_transient_marker_is_unavailable(self, text):
+        from sqlalchemy.exc import OperationalError
+
+        assert mw._is_store_unavailable(OperationalError("s", {}, Exception(text)))
 
     @pytest.mark.asyncio
     async def test_a_wrong_database_password_stays_a_401_and_is_logged_at_error(self, middleware, caplog):
@@ -1008,3 +1024,51 @@ class TestMisconfiguredSourceDoesNotFloodTheLog:
             for _ in range(20):
                 assert await middleware._authenticate_bearer_token("Bearer tok") == (False, None, "Invalid token")
         assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
+
+
+class TestProvisioningMarkerIsPerUsername:
+    def test_a_slow_first_login_does_not_route_another_user_on_the_same_stripe_to_the_slow_path(self):
+        a = "user.a@example.com"
+        b = next(f"user.{i}@example.com" for i in range(10_000) if hash(f"user.{i}@example.com") % 64 == hash(a) % 64 and f"user.{i}@example.com" != a)
+        with mw._provisioning(a):
+            assert mw._is_provisioning(a) and not mw._is_provisioning(b), "same stripe, different user: not held up"
+        assert not mw._is_provisioning(a) and not mw._PROVISIONING, "cleaned up in finally"
+
+    def test_the_marker_is_removed_when_provisioning_raises(self):
+        with pytest.raises(RuntimeError):
+            with mw._provisioning("x@example.com"):
+                raise RuntimeError("boom")
+        assert not mw._PROVISIONING
+
+
+class TestCheapPreconditionsRunInline:
+    @pytest.mark.asyncio
+    async def test_a_single_provider_with_provisioning_off_never_hops_to_a_pool(self, middleware):
+        async def fake_validate(token, validator=None):
+            return {"email": "user@example.com"}
+
+        async def forbidden(*a, **k):
+            raise AssertionError("a pool hop with nothing to look up")
+
+        with (
+            patch.object(mw, "validate_token_async", fake_validate),
+            patch.object(AuthMiddleware, "_provider_for", return_value=None),
+            patch.object(mw.config.AUTH_PROVIDERS, "providers", [MagicMock()]),
+            patch.object(mw.config, "OIDC_PROVISION_ON_BEARER_AUTH", False),
+            patch.object(mw._AUTH_DB_POOL, "run", forbidden),
+            patch.object(mw._PROVISION_POOL, "run", forbidden),
+        ):
+            ok, name, _ = await middleware._authenticate_bearer_token("Bearer tok")
+        assert ok and name == "user@example.com"
+
+
+class TestMissingJwksUriIsPermanentAndThrottled:
+    def test_n_requests_give_one_error_and_a_dedicated_exception(self, caplog):
+        auth_module._fetch_fault_log.clear()
+        metadata = MagicMock()
+        metadata.json.return_value = {}
+        with patch.object(auth_module.http_client, "get", return_value=metadata), caplog.at_level(logging.DEBUG):
+            for _ in range(10):
+                with pytest.raises(auth_module.JwksFetchPermanent):
+                    auth_module._fetch_jwks("https://idp.example.com/.well-known", label="provider p1", direct=False, verify=None, auth_token=None)
+        assert len([r for r in caplog.records if r.levelno >= logging.ERROR]) == 1
