@@ -249,7 +249,8 @@ def test_scim_group_delete_survives_a_failing_audit_emitter_the_same_way(client,
 
 
 def test_delete_user_ignores_admin_override_in_the_query(client, admin, scim, bound_store, enforce):
-    assert client.post("/scim/v2/Users", headers=scim, json=user_body("scimuser@example.com")).status_code == 201
+    created = client.post("/scim/v2/Users", headers=scim, json=user_body("scimuser@example.com"))
+    assert created.status_code == 201
 
     response = client.request("DELETE", "/api/2.0/mlflow/users?admin_override=true", headers=admin, json={"username": "scimuser@example.com"})
 
