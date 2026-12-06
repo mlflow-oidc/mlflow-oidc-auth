@@ -603,7 +603,7 @@ class GrantContext:
         self._workspace_permissions: Dict[str, Optional[Permission]] = {}
         self._experiment_names: Dict[str, str] = {}
         self._experiment_hints: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
-        self._served_workspace: str | None = None
+        self._in_served_workspace: Dict[str, bool] = {}
         self._decisions: Dict[Tuple[str, str, Optional[str], Optional[str]], PermissionResult] = {}
         self._generation: Any = _UNREAD
         self.oldest_read: Optional[float] = None
@@ -684,19 +684,21 @@ class GrantContext:
         return grants_read(self.workspace_permission(workspace))
 
     def served_workspace(self) -> str:
-        """The workspace MLflow's own search of a header-less request runs in, derived once per context.
+        """The workspace a header-less request is served from: its grant workspace, the one source.
 
-        ``resolve_entity_workspace_name(None)``, the call ``hooks.after_request`` uses for every search
-        scope. For a request naming no workspace it equals ``grant_workspace``
-        (``current_grant_workspace()``): both read MLflow's request workspace, which MLflow
-        normalizes, falling back to ``MLFLOW_WORKSPACE`` and then ``default`` (pinned by a parity test
-        with a padded ``MLFLOW_WORKSPACE``).
+        MLflow's own search of such a request runs in ``resolve_entity_workspace_name(None)``;
+        ``grant_workspace`` (``current_grant_workspace()``) is the same name, since both read MLflow's
+        normalized request workspace, then ``MLFLOW_WORKSPACE``, then ``default`` (a parity test pins
+        that for a provider default, the variable and a padded variable).
         """
-        if self._served_workspace is None:
-            from mlflow.utils.workspace_utils import resolve_entity_workspace_name
+        return self.grant_workspace
 
-            self._served_workspace = resolve_entity_workspace_name(None)
-        return self._served_workspace
+    def experiment_in_served_workspace(self, experiment_id: str, lookup: Callable[[str], bool]) -> bool:
+        """Whether MLflow finds the experiment in the served workspace, asked once per experiment id."""
+        key = str(experiment_id)
+        if key not in self._in_served_workspace:
+            self._in_served_workspace[key] = bool(lookup(key))
+        return self._in_served_workspace[key]
 
     def served_workspace_permission(self) -> Optional[Permission]:
         """The user's permission on :meth:`served_workspace`."""

@@ -15,7 +15,7 @@ The required negative tests for the refactor live here too:
 
 import random
 import re
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from typing import Callable, Dict
 from unittest.mock import patch
@@ -1102,16 +1102,49 @@ def test_with_workspaces_off_a_list_counts_default_permission_fallbacks_as_befor
     assert counts == {"registered_model": 1}
 
 
-def test_the_served_workspace_is_the_grant_workspace_even_when_the_environment_pads_it(world, monkeypatch):
-    """A header-less request reads grants and gates lists in one normalized workspace name."""
+@pytest.mark.parametrize("source", ["provider-default", "environment", "padded-environment", "nothing"])
+def test_the_served_workspace_is_the_one_mlflows_search_runs_in(world, monkeypatch, source):
+    """A header-less request reads grants and gates lists in the workspace MLflow's search uses, normalized."""
+    from mlflow.utils.workspace_utils import resolve_entity_workspace_name
+
     store, _ = world
     store.create_user("alice", "Alice")
-    store.create_workspace_permission("ws-x", "alice", "READ")
-    monkeypatch.setenv("MLFLOW_WORKSPACE", " ws-x ")
+    expected = {"provider-default": "ws-x", "environment": "ws-x", "padded-environment": "ws-x", "nothing": "default"}[source]
+    store.create_workspace_permission(expected, "alice", "READ")
+    if source == "environment":
+        monkeypatch.setenv("MLFLOW_WORKSPACE", "ws-x")
+    elif source == "padded-environment":
+        monkeypatch.setenv("MLFLOW_WORKSPACE", " ws-x ")
+    provider = patch("mlflow.utils.workspace_context.get_request_workspace", return_value="ws-x") if source == "provider-default" else nullcontext()
     with (
         patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        provider,
         as_request("alice", None),
     ):
         ctx = load_grant_context("alice", bulk=True)
-        assert ctx.served_workspace() == ctx.grant_workspace == "ws-x"
+        assert ctx.served_workspace() == ctx.grant_workspace == resolve_entity_workspace_name(None) == expected
         assert not ctx.served_scope_denied()
+
+
+def test_gateway_lists_are_deliberately_narrower_than_the_single_check_without_served_read(world):
+    """DEFAULT=MANAGE and no READ on the served workspace: the single check allows, the list omits (never wider than before)."""
+    from mlflow_oidc_auth.utils import permissions
+    from mlflow_oidc_auth.utils.batch_permissions import (
+        filter_manageable_gateway_endpoints,
+        filter_manageable_gateway_model_definitions,
+        filter_manageable_gateway_secrets,
+    )
+
+    store, _ = world
+    store.create_user("alice", "Alice")
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", "MANAGE"),
+        as_request("alice", None),
+    ):
+        assert permissions.can_manage_gateway_endpoint("alpha-1", "alice")
+        assert permissions.can_manage_gateway_secret("alpha-1", "alice")
+        assert permissions.can_manage_gateway_model_definition("alpha-1", "alice")
+        assert filter_manageable_gateway_endpoints("alice", [{"name": "alpha-1"}]) == []
+        assert filter_manageable_gateway_secrets("alice", [{"secret_name": "alpha-1"}]) == []
+        assert filter_manageable_gateway_model_definitions("alice", [{"name": "alpha-1"}]) == []

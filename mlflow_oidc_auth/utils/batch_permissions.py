@@ -29,7 +29,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.models import PermissionResult
-from mlflow_oidc_auth.permissions import NO_PERMISSIONS
+from mlflow_oidc_auth.permissions import NO_PERMISSIONS, intersect_permissions
 from mlflow_oidc_auth.utils.grant_context import (
     EXPERIMENT,
     GATEWAY_ENDPOINT,
@@ -69,8 +69,10 @@ def _gated(ctx: GrantContext, result: PermissionResult, in_served_workspace: Opt
     if ctx.served_scope_denied() or (in_served_workspace is not None and not in_served_workspace()):
         return _SCOPE_DENIED
     served = ctx.served_workspace_permission()
-    if served.priority < result.permission.priority:
-        return PermissionResult(served, "workspace")
+    # The weaker by capability (``priority`` is a resolution order, not a capability order).
+    capped = intersect_permissions([result.permission, served])
+    if capped.name != result.permission.name:
+        return PermissionResult(capped, "workspace")
     return result
 
 
@@ -113,12 +115,12 @@ def resolve_experiment_permission_from_context(
         PermissionResult with the resolved permission.
     """
     result = resolve(ctx, EXPERIMENT, experiment_id, name=experiment_name, resource_workspace=experiment_workspace, record_fallback=not ctx.names_no_workspace)
-    if experiment_workspace is not None:
+    if experiment_workspace is not None or not ctx.names_no_workspace:
         return _gated(ctx, result)
-    # No entity to say where the experiment lives: ask MLflow, as the workspace fallback always did.
+    # No entity to say where the experiment lives: ask MLflow (once per id), as the workspace fallback always did.
     from mlflow_oidc_auth.utils.permissions import _experiment_in_request_workspace
 
-    return _gated(ctx, result, lambda: _experiment_in_request_workspace(experiment_id))
+    return _gated(ctx, result, lambda: ctx.experiment_in_served_workspace(experiment_id, _experiment_in_request_workspace))
 
 
 def resolve_model_permission_from_context(ctx: GrantContext, model_name: str) -> PermissionResult:
@@ -259,6 +261,10 @@ def _filter_manageable_by_name(username: str, resource_type: str, items: List, n
     gateway checks (``can_manage_gateway_*``) decide it: a header-less request gets the global
     default. Every batch and filter in this module judges in that same workspace. An item without
     a name, or one whose resolution fails, is not manageable.
+
+    The header-less served-workspace gate and cap apply to these lists too. That is deliberate: with a
+    raised ``DEFAULT_MLFLOW_PERMISSION`` and no ``READ`` on the served workspace the single check may
+    allow what the list omits, but the list is never wider than before.
     """
     ctx = load_grant_context(username, bulk=True)
     manageable = []

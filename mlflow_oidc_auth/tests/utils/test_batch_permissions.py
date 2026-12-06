@@ -802,3 +802,51 @@ class TestHeaderLessRequestServedFromAProviderWorkspace:
             _context() as (ctx, _),
         ):
             assert resolve_model_permission_from_context(ctx, "m").kind == "workspace"
+
+
+class TestTheHeaderLessCapComparesCapabilities:
+    """The cap is the weaker of the default and the served permission, for every pair of readable levels."""
+
+    LEVELS = ["READ", "USE", "EDIT", "MANAGE"]
+
+    @pytest.mark.parametrize("served", LEVELS)
+    @pytest.mark.parametrize("default", LEVELS)
+    def test_every_pair(self, default, served):
+        from mlflow_oidc_auth.models import PermissionResult
+        from mlflow_oidc_auth.permissions import get_permission
+        from mlflow_oidc_auth.utils.batch_permissions import _gated
+
+        ctx = SimpleNamespace(names_no_workspace=True, served_scope_denied=lambda: False, served_workspace_permission=lambda: get_permission(served))
+        result = _gated(ctx, PermissionResult(get_permission(default), "fallback"))
+        assert result.permission.name == self.LEVELS[min(self.LEVELS.index(default), self.LEVELS.index(served))]
+
+
+class TestTheInWorkspaceLookupIsMemoizedPerExperiment:
+    def test_a_repeated_id_asks_mlflow_once(self):
+        from mlflow_oidc_auth.permissions import READ
+
+        with (
+            _config(default="EDIT", workspaces=True),
+            patch("mlflow_oidc_auth.bridge.user.get_authorization_workspace", return_value=None),
+            patch("mlflow_oidc_auth.utils.workspace_cache.get_workspace_permission_cached", return_value=READ),
+            patch("mlflow_oidc_auth.utils.permissions._experiment_in_request_workspace", return_value=True) as lookup,
+            _context() as (ctx, _),
+        ):
+            first = resolve_experiment_permission_from_context(ctx, "1", "e")
+            second = resolve_experiment_permission_from_context(ctx, "1", "e")
+            resolve_experiment_permission_from_context(ctx, "2", "e")
+        assert first.permission.name == second.permission.name == "READ"
+        assert lookup.call_count == 2  # ids "1" and "2", once each
+
+    def test_a_request_naming_a_workspace_never_asks_the_header_less_question(self):
+        from mlflow_oidc_auth.permissions import READ
+
+        with (
+            _config(default="EDIT", workspaces=True),
+            patch("mlflow_oidc_auth.bridge.user.get_authorization_workspace", return_value="named"),
+            patch("mlflow_oidc_auth.utils.workspace_cache.get_workspace_permission_cached", return_value=READ),
+            patch("mlflow_oidc_auth.utils.permissions._experiment_in_request_workspace", return_value=True) as lookup,
+            _context() as (ctx, _),
+        ):
+            resolve_experiment_permission_from_context(ctx, "1", "e", None)
+        assert lookup.call_count <= 1  # only the workspace fallback's own check, never the list gate's
