@@ -31,6 +31,7 @@ from starlette.types import ASGIApp
 from mlflow_oidc_auth import auth as auth_module
 from mlflow_oidc_auth import basic_auth_pool
 from mlflow_oidc_auth.bounded_pool import BoundedPool, call_deadline
+from mlflow_oidc_auth.inmemory_db import users_db_is_in_memory
 from mlflow_oidc_auth.audit import emit_audit_event
 from mlflow_oidc_auth.auth import AuthUnavailable, JwksFetchPermanent, JwksRefreshSuppressed, validate_token, validate_token_async
 from mlflow_oidc_auth.config import config
@@ -93,16 +94,6 @@ _SQLITE_FILE_POOL_CAPACITY = 5 + 10  # SQLAlchemy's default QueuePool, which a S
 _SQLITE_MEMORY_WORKERS = 8  # an in-memory SQLite engine keeps one connection per thread (SingletonThreadPool): nothing to run out of
 
 
-def _is_sqlite_memory() -> bool:
-    """Whether the SQLite database is in memory (a ``SingletonThreadPool`` engine).
-
-    Returns:
-        True for ``sqlite://`` and ``sqlite:///:memory:``.
-    """
-    uri = str(getattr(config, "OIDC_USERS_DB_URI", "") or "")
-    return uri in ("sqlite://", "sqlite:///:memory:") or uri.startswith("sqlite:///:memory:")
-
-
 def _db_pool_capacity() -> int:
     """The SQLAlchemy pool's capacity, ``size + max_overflow``, with its own defaults of 5 and 10 where a setting is 0.
 
@@ -136,7 +127,7 @@ def _auth_db_workers() -> int:
     Returns:
         The worker count, between 1 and 8 (5 with the default pool of 15).
     """
-    if _database_is_sqlite() and _is_sqlite_memory():
+    if users_db_is_in_memory():
         return _SQLITE_MEMORY_WORKERS
     return max(1, min(8, _db_pool_capacity() - _AUTH_POOL_RESERVED_FOR_OTHER_THREADS - _AUTH_POOL_RESERVED_FOR_THE_REST))
 
@@ -2138,6 +2129,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
                     logger.debug(f"User {username} authenticated via session")
                     return True, username, ""
+                except AuthUnavailable as e:
+                    # A refresh that could not even re-read the row (a saturated pool): not judged, and the session is kept.
+                    _log_refusal("session_store", "Session refresh refused, the auth pool is unavailable: %s" % type(e).__name__, error_type=type(e).__name__)
+                    return False, None, _UNAVAILABLE_MESSAGE
                 except Exception as session_error:
                     logger.debug("Session access error: %s", type(session_error).__name__)
                     return False, None, "Session access failed"

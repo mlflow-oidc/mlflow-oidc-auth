@@ -17,6 +17,34 @@ bearer_security = HTTPBearer(auto_error=False)
 logger = get_logger()
 
 
+def raise_503_if_not_judged(error: BaseException) -> None:
+    """Raise a retryable 503 ``HTTPException`` when ``error`` means the caller could not be judged; otherwise return.
+
+    "Not judged" is a saturated or shut-down authentication pool, or an unreachable user store (also when wrapped);
+    it must never be answered as a 401 or 403, which say the credentials or the rights are wrong.
+
+    Parameters:
+        error: The exception being handled.
+
+    Raises:
+        HTTPException: 503 with ``Retry-After``: ``error`` already is one, or is an ``AuthUnavailable`` or a store outage.
+    """
+    from mlflow_oidc_auth.auth import AuthUnavailable
+    from mlflow_oidc_auth.middleware.auth_middleware import _is_store_unavailable
+    from mlflow_oidc_auth.responses.client_error import AUTH_UNAVAILABLE_MESSAGE, AUTH_UNAVAILABLE_RETRY_AFTER_SECONDS
+
+    if isinstance(error, HTTPException):
+        if error.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+            raise error
+        return
+    if isinstance(error, AuthUnavailable) or _is_store_unavailable(error):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=AUTH_UNAVAILABLE_MESSAGE,
+            headers={"Retry-After": str(AUTH_UNAVAILABLE_RETRY_AFTER_SECONDS)},
+        ) from None
+
+
 async def get_username_from_session(request: Request) -> Optional[str]:
     """
     Extract username from the session or request state.
@@ -65,17 +93,7 @@ async def get_username_from_session(request: Request) -> Optional[str]:
         else:
             logger.debug("No usable session found")
     except Exception as e:
-        from mlflow_oidc_auth.auth import AuthUnavailable
-        from mlflow_oidc_auth.middleware.auth_middleware import _is_store_unavailable
-        from mlflow_oidc_auth.responses.client_error import AUTH_UNAVAILABLE_MESSAGE, AUTH_UNAVAILABLE_RETRY_AFTER_SECONDS
-
-        if isinstance(e, AuthUnavailable) or _is_store_unavailable(e):
-            # Not judged: a saturated pool or an unreachable store is a retryable 503, never "no session".
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=AUTH_UNAVAILABLE_MESSAGE,
-                headers={"Retry-After": str(AUTH_UNAVAILABLE_RETRY_AFTER_SECONDS)},
-            ) from None
+        raise_503_if_not_judged(e)  # not judged: a retryable 503, never "no session"
         logger.debug(f"Error accessing session: {e}")
 
     logger.debug("No username found in request state or session")

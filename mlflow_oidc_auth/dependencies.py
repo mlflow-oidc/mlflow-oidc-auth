@@ -7,6 +7,8 @@ dependency injection system for common authorization and validation tasks.
 
 from fastapi import Depends, Request, HTTPException, Path
 
+from mlflow_oidc_auth.utils.request_helpers_fastapi import raise_503_if_not_judged
+
 from mlflow_oidc_auth.utils import (
     can_manage_experiment,
     can_manage_scorer,
@@ -45,7 +47,8 @@ async def check_admin_permission(
     try:
         username = await get_username(request=request)
         is_admin = await get_is_admin(request=request)
-    except Exception:
+    except Exception as e:
+        raise_503_if_not_judged(e)  # not judged stays a 503, never a 403
         # Keep behavior simple for callers: admin-only endpoints always respond
         # with 403 when the user cannot be identified or checked.
         raise HTTPException(
@@ -422,7 +425,8 @@ async def check_workspace_manage_permission(
     try:
         username = await get_username(request=request)
         is_admin = await get_is_admin(request=request)
-    except Exception:
+    except Exception as e:
+        raise_503_if_not_judged(e)  # not judged stays a 503, never a 403
         raise HTTPException(status_code=403, detail="Authentication required")
 
     if is_admin:
@@ -457,7 +461,8 @@ async def check_workspace_read_permission(
     try:
         username = await get_username(request=request)
         is_admin = await get_is_admin(request=request)
-    except Exception:
+    except Exception as e:
+        raise_503_if_not_judged(e)  # not judged stays a 503, never a 403
         raise HTTPException(status_code=403, detail="Authentication required")
 
     if is_admin:

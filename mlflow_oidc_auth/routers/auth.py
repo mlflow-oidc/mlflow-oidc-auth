@@ -15,6 +15,7 @@ from joserfc.errors import BadSignatureError
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
+from mlflow_oidc_auth.auth import AuthUnavailable
 from mlflow_oidc_auth.audit import emit_audit_event
 from mlflow_oidc_auth.authorization_response import IssuerMismatchError, validate_response_issuer
 from mlflow_oidc_auth.identity_resolution import IdentityDecision, Resolution, resolve_identity
@@ -266,9 +267,22 @@ async def resolve_session_row(session_id: str):
 
 
 async def _read_row_tokens(session_id: str, vault) -> Optional[SessionTokens]:
-    """The session row's tokens as stored now, or None if it is gone or unreadable."""
+    """The session row's tokens as stored now, or None if it is gone or unreadable.
+
+    Parameters:
+        session_id: The session.
+        vault: The token vault that decrypts the row's tokens.
+
+    Returns:
+        The tokens, or None.
+
+    Raises:
+        AuthUnavailable: The authentication pool is saturated or shut down: nothing is known about the session.
+    """
     try:
         latest = await resolve_session_row(session_id)
+    except AuthUnavailable:
+        raise  # not judged: the caller answers 503 and keeps the session, rather than treating it as expired
     except Exception as exc:
         logger.warning("Could not re-read a session during refresh: %s", type(exc).__name__)
         return None
@@ -1246,6 +1260,9 @@ async def auth_status(request: Request):
         )
 
     except Exception as e:
+        from mlflow_oidc_auth.utils.request_helpers_fastapi import raise_503_if_not_judged
+
+        raise_503_if_not_judged(e)  # a saturated pool or an unreachable store is a retryable 503, not a 500
         logger.error(f"Error getting auth status: {e}")
         raise HTTPException(status_code=500, detail="Failed to get authentication status")
 

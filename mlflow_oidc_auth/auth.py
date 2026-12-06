@@ -1503,7 +1503,11 @@ def _validate_token(token: str):
             jwks = _get_provider_jwks(provider, force_refresh=True)
         except JwksNeedsFetch:
             raise
-        except Exception:
+        except Exception as refresh_error:
+            if isinstance(refresh_error, TimeoutError):
+                # A waiter that gave up on the refresh fetch in flight: raised from inside this handler, so the
+                # outer ``except TimeoutError`` never sees it. Logged here, throttled like any transient fault.
+                _log_transient_fetch_fault(f"provider {getattr(provider, 'id', '?')}", refresh_error)
             _log_signature_failure(provider, e)
             raise
         _log_signature_failure(provider, e)

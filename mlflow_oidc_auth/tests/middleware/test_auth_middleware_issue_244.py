@@ -3485,3 +3485,139 @@ class TestRouterSessionReadsLeaveTheLoop:
         assert seen and seen[0] is not _threading.main_thread()
         for fn in (auth_router._read_row_tokens, auth_router._logout_context, saml_router.saml_logout_context, auth_router.auth_status):
             assert "resolve_auth_session" not in inspect.getsource(fn) and "resolve_session_row" in inspect.getsource(fn)
+
+
+class TestNotJudgedIsA503Everywhere:
+    @pytest.mark.asyncio
+    async def test_auth_status_answers_503_with_retry_after_and_500_for_a_real_bug(self):
+        from fastapi import HTTPException
+        from sqlalchemy import exc as sa_exc
+
+        from mlflow_oidc_auth.routers import auth as auth_router
+
+        request = MagicMock()
+        request.session = {"session_id": "sid"}
+        for failure in (auth_module.AuthUnavailable("full"), sa_exc.OperationalError("SELECT", {}, Exception("connection refused"))):
+            with patch.object(auth_router, "resolve_session_row", side_effect=failure):
+                with pytest.raises(HTTPException) as caught:
+                    await auth_router.auth_status(request)
+            assert caught.value.status_code == 503 and "Retry-After" in caught.value.headers
+        with patch.object(auth_router, "resolve_session_row", side_effect=ValueError("bug")):
+            with pytest.raises(HTTPException) as caught:
+                await auth_router.auth_status(request)
+        assert caught.value.status_code == 500
+
+    @pytest.mark.asyncio
+    async def test_a_saturated_pool_during_a_refresh_is_a_503_and_the_session_is_kept(self, middleware):
+        from types import SimpleNamespace
+
+        from mlflow_oidc_auth.routers import auth as auth_router
+
+        resolved = SimpleNamespace(username="u@x", is_active=True, encrypted_tokens="blob", session_id="sid")
+        vault = MagicMock()
+        vault.decrypt.return_value = None  # unreadable tokens: the session needs a refresh
+        session = {"session_id": "sid"}
+        request = MagicMock()
+        request.session = session
+        request.state = MagicMock()
+        with (
+            patch.object(mw, "store", MagicMock(resolve_auth_session=lambda sid: resolved)),
+            patch("mlflow_oidc_auth.session.token_vault.get_token_vault", return_value=vault),
+            patch.object(auth_router, "get_token_vault", return_value=vault),
+            patch.object(auth_router.config, "OIDC_USE_REFRESH_TOKEN", True),
+            patch.object(auth_router, "resolve_session_row", side_effect=auth_module.AuthUnavailable("full")),
+        ):
+            vault.decrypt.return_value = MagicMock(has_refresh_token=True, expires_at=None)
+            # the row in hand has a refresh token, so the refresh goes on to re-read the row, which the pool refuses
+            with patch.object(middleware, "_is_session_expired", return_value=True):
+                result = await middleware._authenticate_session(request)
+        assert result == (False, None, mw._UNAVAILABLE_MESSAGE)
+        assert session == {"session_id": "sid"}
+
+    @pytest.mark.asyncio
+    async def test_read_row_tokens_lets_unavailable_propagate_but_still_swallows_other_faults(self):
+        from mlflow_oidc_auth.routers import auth as auth_router
+
+        with patch.object(auth_router, "resolve_session_row", side_effect=auth_module.AuthUnavailable("full")):
+            with pytest.raises(auth_module.AuthUnavailable):
+                await auth_router._read_row_tokens("sid", MagicMock())
+        with patch.object(auth_router, "resolve_session_row", side_effect=ValueError("x")):
+            assert await auth_router._read_row_tokens("sid", MagicMock()) is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["check_admin_permission"])
+    async def test_admin_dependencies_keep_a_503_and_still_answer_403_otherwise(self, name):
+        from fastapi import HTTPException
+
+        from mlflow_oidc_auth import dependencies
+
+        check = getattr(dependencies, name)
+        request = MagicMock()
+        with patch.object(dependencies, "get_username", side_effect=HTTPException(status_code=503, detail="u")):
+            with pytest.raises(HTTPException) as caught:
+                await check(request)
+        assert caught.value.status_code == 503
+        with (
+            patch.object(dependencies, "get_username", return_value="a"),
+            patch.object(dependencies, "get_is_admin", side_effect=auth_module.AuthUnavailable("full")),
+        ):
+            with pytest.raises(HTTPException) as caught:
+                await check(request)
+        assert caught.value.status_code == 503
+        with patch.object(dependencies, "get_username", side_effect=RuntimeError("bug")):
+            with pytest.raises(HTTPException) as caught:
+                await check(request)
+        assert caught.value.status_code == 403
+
+    @pytest.mark.asyncio
+    async def test_the_workspace_dependencies_keep_a_503(self):
+        import inspect
+
+        from fastapi import HTTPException
+
+        from mlflow_oidc_auth import dependencies
+
+        checked = 0
+        for name, fn in vars(dependencies).items():
+            if name.startswith("check_workspace") and inspect.iscoroutinefunction(fn) and "get_username(request=request)" in inspect.getsource(fn):
+                checked += 1
+                with patch.object(dependencies, "get_username", side_effect=HTTPException(status_code=503, detail="u")):
+                    with pytest.raises(HTTPException) as caught:
+                        await fn(MagicMock(), "ws")
+                assert caught.value.status_code == 503, name
+        assert checked >= 1
+
+    def test_one_definition_of_in_memory_sqlite_feeds_sizing_and_warning(self):
+        assert not hasattr(mw, "_is_sqlite_memory")
+        with patch.object(mw, "users_db_is_in_memory", return_value=True):
+            assert mw._auth_db_workers() == 8
+
+
+class TestARefreshWaitersTimeoutIsLogged:
+    def test_a_timeout_from_the_refresh_fetch_goes_through_the_throttled_logger(self, caplog):
+        auth_module._fetch_fault_log.clear()
+        provider = MagicMock(id="p1")
+        decoder = MagicMock()
+        from joserfc.errors import BadSignatureError
+
+        decoder.decode.side_effect = BadSignatureError("bad")
+        calls = {"n": 0}
+
+        def keys(prov, force_refresh=False):
+            calls["n"] += 1
+            if force_refresh:
+                raise TimeoutError("timed out waiting for a JWKS fetch already in progress")
+            return {"keys": []}
+
+        with (
+            patch.object(auth_module, "_resolve_provider", return_value=provider),
+            patch.object(auth_module, "_claims_options_for", return_value={}),
+            patch.object(auth_module, "_jwt_for", return_value=decoder),
+            patch.object(auth_module, "_get_provider_jwks", side_effect=keys),
+            caplog.at_level(logging.DEBUG, logger=auth_module.logger.name),
+        ):
+            for _ in range(3):
+                with pytest.raises(TimeoutError):
+                    auth_module._validate_token("tok")
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR and "provider p1" in r.getMessage() and "Failed to fetch JWKS" in r.getMessage()]
+        assert len(errors) == 1
