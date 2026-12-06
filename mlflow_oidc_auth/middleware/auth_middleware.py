@@ -66,16 +66,14 @@ _UNAVAILABLE_MESSAGE = AUTH_UNAVAILABLE_MESSAGE
 _UNAVAILABLE_RETRY_AFTER_SECONDS = AUTH_UNAVAILABLE_RETRY_AFTER_SECONDS
 _ADMIN_REQUIRED = "Administrator privileges required for this operation"
 
-# Basic auth used to run synchronously on the ASGI event loop, which limited each worker to one
-# database/hash verification at a time while also blocking every unrelated request (issue #244).
-# Verification now runs on the one bounded thread in ``basic_auth_pool``: one at a time, a bounded
-# queue, and a retryable 503 when it is full. The FastAPI dependencies verify nothing (identity-only).
+# Basic-auth verification runs on the one thread in ``basic_auth_pool``, off the event loop: one at a time,
+# with a retryable 503 when its (opt-in) bound is reached. The FastAPI dependencies verify nothing (identity-only).
 
 
 # The blocking database lookups of the bearer path (identity binding, provisioning, the user's
 # auth facts) run here, off the event loop, in a copy of the request's context. They never write the
 # ContextVars the request needs (``_WORKLOAD_BEARER``, ``_BEARER_IDENTITY``): those are set on the
-# loop from what the lookups return. The statement count is unchanged: the same calls, elsewhere.
+# loop from what the lookups return. They add no statement to the per-request budget.
 def _auth_db_workers() -> int:
     """Threads for the auth-facts pool: at most 8, and never more than the database pool can serve.
 
@@ -178,6 +176,10 @@ _PERMANENT_STORE_MARKERS = (
     "no such table",
     "unable to open database file",
     # A schema that does not match the code is a setup fault, not an outage.
+    "readonly database",
+    "attempt to write a readonly",
+    "disk i/o error",
+    "database disk image is malformed",
     "no such column",
     "has no column",
     "undefined column",
@@ -264,7 +266,9 @@ def _is_unavailable_one(error: BaseException) -> bool:
     if any(marker in text for marker in _PERMANENT_STORE_MARKERS):
         return False
     # An operational error with no code and no explicit credential or setup fault is the database
-    # being unwell, not the caller being wrong: transient. Only the markers above are permanent.
+    # being unwell, not the caller being wrong: transient. Only the markers above are permanent. It is
+    # logged (parameter-free) so an operator can add a marker for it, once per window.
+    _log_refusal("store_unclassified", "Unrecognised database operational error treated as unavailable: %s" % _describe_error(error), level=logging.ERROR)
     return True
 
 
@@ -416,7 +420,7 @@ _refusal_log: dict = {}
 _refusal_log_lock = threading.Lock()
 
 
-def _log_refusal(kind: str, message: str) -> None:
+def _log_refusal(kind: str, message: str, level: int = logging.WARNING) -> None:
     """Log a request refused as unavailable (not judged): WARNING once per window per kind, DEBUG after.
 
     A flood that fills a queue would otherwise write a warning per request. The first refusal of a
@@ -426,6 +430,7 @@ def _log_refusal(kind: str, message: str) -> None:
     Parameters:
         kind: What refused (``"basic"`` or ``"bearer"``); each has its own window.
         message: The log text (no credential, no token).
+        level: The level of the one loud line per window (WARNING by default).
     """
     now = time.monotonic()
     with _refusal_log_lock:
@@ -439,7 +444,7 @@ def _log_refusal(kind: str, message: str) -> None:
             loud = False
             held_back = 0
     if loud:
-        logger.warning("%s%s", message, f" ({held_back} similar refusals in the previous window logged at DEBUG)" if held_back else "")
+        logger.log(level, "%s%s", message, f" ({held_back} similar refusals in the previous window logged at DEBUG)" if held_back else "")
     else:
         logger.debug("%s", message)
 
@@ -848,8 +853,13 @@ def _bound_to_identity(provider, payload, username: str) -> bool:
     try:
         return store.user_identity_repo.get_username_by_identity(provider.id, subject.strip()) == username
     except Exception as e:
-        logger.warning("Refusing a bearer token from provider '%s': the identity binding could not be read (%s)", provider.id, type(e).__name__)
-        return False
+        # A binding that cannot be read is not a decision about this identity: it must neither read as a
+        # refusal that gets remembered nor be answered as one. An outage is a retryable 503; anything else
+        # propagates and is refused by the caller's generic handler (nothing is granted, nothing remembered).
+        if _is_store_unavailable(e):
+            raise AuthUnavailable("the identity binding could not be read") from e
+        logger.warning("Refusing a bearer token from provider '%s': the identity binding could not be read (%s)", provider.id, _describe_error(e))
+        raise
 
 
 def _resolve_bearer_identity(provider, subject: str, payload, username: str) -> Tuple[Optional[str], bool]:
@@ -967,7 +977,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             encoded_credentials = auth_header.split(" ", 1)[1]
             decoded_credentials = base64.b64decode(encoded_credentials).decode("utf-8")
             username, password = decoded_credentials.split(":", 1)
-        except Exception as e:  # a malformed header is a plain 401, as before
+        except Exception as e:  # a malformed header is a plain 401
             logger.warning("Basic auth error: %s", type(e).__name__)  # type only: the header holds the credential
             return False, None, "Invalid basic auth format"
 
@@ -1142,6 +1152,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
             if store.has_user(username):
                 return
         except Exception as e:
+            if _is_store_unavailable(e):
+                raise AuthUnavailable("the user store is unavailable") from e  # not a decision: 503, nothing remembered
             logger.warning("Provisioning skipped; has_user check failed for %s: %s", username, type(e).__name__)
             return
 
@@ -1257,6 +1269,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     detail={"provider": provider.id, "method": "bearer", "pattern": admission.rule, "group": admission.group},
                 )
         except Exception as e:
+            if _is_store_unavailable(e):
+                raise AuthUnavailable("the user store is unavailable") from e  # not a decision: 503, nothing remembered
             # A concurrent first request may have inserted the row (unique constraint) — benign.
             logger.warning("Bearer provisioning of %s did not complete (may already exist): %s", username, type(e).__name__)
 
@@ -1330,7 +1344,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         The first request creates the user, the group and the membership while holding the stripe
         :func:`_provision_and_bind` also uses; concurrent first requests wait for it rather than
         seeing a user row that exists but has no groups yet. Later requests take the stripe too and
-        find the account present (``has_user``), exactly as before.
+        find the account present (``has_user``).
 
         Parameters:
             account: The parsed service account.
@@ -1394,6 +1408,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 detail={"provider": provider.id, "namespace": account.namespace, "service_account": account.name, "is_service_account": True},
             )
         except Exception as e:
+            if _is_store_unavailable(e):
+                raise AuthUnavailable("the user store is unavailable") from e
             # A concurrent first request may have inserted the row — benign.
             logger.warning("Provisioning of service account %s did not complete (may already exist): %s", username, type(e).__name__)
 
@@ -1460,7 +1476,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 try:
                     bound = await _AUTH_DB_POOL.run(self._provision_and_bind, provider, payload, username, token, creating, False)
                 except _NeedsProvisioning:
-                    refused = (provider.id if provider is not None else "", username)
+                    subject = payload.get("sub")
+                    refused = (provider.id if provider is not None else "", username, subject.strip() if isinstance(subject, str) else "")
                     if refused in _NOT_PROVISIONABLE:
                         bound = False  # refused a moment ago: no hop, no plugin call
                     else:

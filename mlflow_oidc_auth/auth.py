@@ -583,7 +583,10 @@ def _fetch_jwks(
         logger.debug("Fetching JWKS from %s", jwks_uri)
         # Redirects are not followed on either fetch: this decides which signatures are valid,
         # so a 302 must be a visible configuration error rather than a silent change of source.
-        return _get_json(jwks_uri, timeout=timeout, verify=verify, **extra)
+        jwks = _get_json(jwks_uri, timeout=timeout, verify=verify, **extra)
+        if not isinstance(jwks, dict) or not isinstance(jwks.get("keys"), list):
+            raise JwksFetchPermanent(f"JWKS source for {label} did not return a key set")  # logged by the handler below
+        return jwks
     except requests.exceptions.SSLError as e:
         if _ssl_fault_is_permanent(e):
             # A certificate that does not verify, or one for another host, is configuration.

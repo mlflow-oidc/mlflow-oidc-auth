@@ -5,16 +5,16 @@ and read what the middleware established (or the session).
 
 Verifying an access token is a database read and a password hash, so it stays off the event loop and
 on a single thread (an unauthenticated caller must not be able to fan out verifications and exhaust
-the database pool). Main had that one thread with an unbounded queue; the queue is now bounded by
-``BASIC_AUTH_MAX_QUEUED`` (default 0: unbounded, as before; an opt-in): past the bound a request is told
+the database pool). The queue is bounded only when ``BASIC_AUTH_MAX_QUEUED`` is set (default 0:
+unbounded; an opt-in): past the bound a request is told
 the service is busy (a retryable 503 through :class:`BasicAuthSaturated`), never that its
-credentials are wrong. There is no per-client limit: what a flood costs the server is unchanged from main.
+credentials are wrong. There is no per-client limit.
 
 A junk credential (no such account, no such prefix, or empty) never reaches the verification thread:
 its one cheap query runs on a small lookup pool (the session closed before anything else happens), and
 its timing is matched to a real verification with ``asyncio.sleep``, which holds no thread and no
 connection. Only a credential whose account and prefix match pays a real hash on the verification
-thread, bounded by ``BASIC_AUTH_MAX_QUEUED`` when that is set. On main the same hash blocked the event loop.
+thread, bounded by ``BASIC_AUTH_MAX_QUEUED`` when that is set.
 
 Equalising a failure's cost with the slowest legacy verification takes no CPU and no thread: while
 legacy secrets exist, a failed verification is padded in the async layer with ``asyncio.sleep``,
@@ -147,7 +147,8 @@ async def verify_basic_credential_staged(
         The outcome (truthy only when valid).
 
     Raises:
-        BasicAuthSaturated: The verification queue (or the lookup queue) is full.
+        AuthUnavailable: :class:`BasicAuthSaturated` (the verification queue is full) or
+            :class:`~mlflow_oidc_auth.bounded_pool.AuthPoolSaturated` (the lookup queue is full): not judged.
     """
     found, looked_up = await _LOOKUP_POOL.run(_timed_seconds, lookup, username, password)
     if found is RUN_UNSPLIT:

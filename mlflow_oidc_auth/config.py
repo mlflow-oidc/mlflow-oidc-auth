@@ -159,7 +159,7 @@ class AppConfig:
         # this, a hung IdP can block request threads until the OS-level TCP
         # timeout (~2 minutes), causing cascading auth failures.
         self.OIDC_HTTP_TIMEOUT_SECONDS = config_manager.get_int("OIDC_HTTP_TIMEOUT_SECONDS", default=10)
-        # Opt-in bounds on the authentication queues. 0 (the default) is unbounded, as before.
+        # Opt-in bounds on the authentication queues. 0 (the default) is unbounded.
         self.BASIC_AUTH_MAX_QUEUED = config_manager.get_int("BASIC_AUTH_MAX_QUEUED", default=0)
         self.AUTH_DB_MAX_QUEUED = config_manager.get_int("AUTH_DB_MAX_QUEUED", default=0)
         self.AUTH_PROVISION_MAX_QUEUED = config_manager.get_int("AUTH_PROVISION_MAX_QUEUED", default=0)

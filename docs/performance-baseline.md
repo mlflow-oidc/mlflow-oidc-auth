@@ -98,8 +98,7 @@ the middleware established, or the session). The database lookups in the bearer 
 in a bounded pool of 8 threads (`mlflow-oidc-auth-db`), in a copy of the request's context, off
 the event loop. They never write the request's context variables (`_BEARER_IDENTITY`,
 `_WORKLOAD_BEARER`): those are set on the loop from what the lookups return. Overflow of the pool's
-queue is unbounded by default; the opt-in `AUTH_DB_MAX_QUEUED` makes its overflow the same retryable 503. First-use provisioning runs on a separate 2-thread pool, with an unbounded queue by default (opt-in bound `AUTH_PROVISION_MAX_QUEUED`), and an account it refuses is remembered for 30 seconds. The statement budget above is unchanged:
-the same calls, on another thread.
+queue is unbounded by default; the opt-in `AUTH_DB_MAX_QUEUED` makes its overflow the same retryable 503. First-use provisioning runs on a separate 2-thread pool, with an unbounded queue by default (opt-in bound `AUTH_PROVISION_MAX_QUEUED`), and an account it refuses is remembered for 30 seconds. These lookups add no statement to the budget above.
 
 A failed access-token credential is made to cost the same time whichever way it fails, but only while
 the timing difference exists. Carried-over legacy secrets (the rows the token migration left behind,
@@ -115,8 +114,7 @@ not as a fixed scrypt). The padding is counted from when the verification began 
 time spent queued never eats into it.
 
 Whether legacy rows exist, and their cost, are found by a scan at start-up and then every hour on a
-background thread, whatever the answer was (no code path writes a legacy row any more, but a restored
-or imported table could bring one back). Nothing on the request path scans or measures: a failed
+background thread, whatever the answer was (a restored or imported table can bring one back). Nothing on the request path scans or measures: a failed
 credential adds no statement for it, and an empty secret opens no session at all. While no legacy row
 exists nothing is padded. Before the first scan has succeeded (it runs on the background thread,
 started by `init_db`, which returns without scanning or measuring, and is retried every 30 seconds
@@ -128,10 +126,10 @@ be switched off by keeping workers busy and a valid verification never queues be
 token migration (re-issue or delete the carried-over secrets) to remove the timing difference
 altogether.
 
-The verification queue is unbounded by default, as before. `BASIC_AUTH_MAX_QUEUED` (default `0`) is an opt-in bound; past it a request gets the retryable 503,
+The verification queue is unbounded by default. `BASIC_AUTH_MAX_QUEUED` (default `0`) is an opt-in bound; past it a request gets the retryable 503,
 never a 401. There is no per-client limit. The cost of a flood: junk credentials cost one cheap query plus
 a sleep that holds no thread; a guessed username with a matching prefix costs one hash on the single
-verification thread, bounded by `BASIC_AUTH_MAX_QUEUED` if set. On main that hash blocked the event loop.
+verification thread, bounded by `BASIC_AUTH_MAX_QUEUED` if set.
 
 The limit: the padding brings every failure up to the slowest legacy hash, so a row cheaper than that
 but dearer than the cheap dummy is still equalised only up to the padding.

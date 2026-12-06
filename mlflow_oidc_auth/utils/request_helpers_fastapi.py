@@ -9,7 +9,7 @@ from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.store import store
 
 # OpenAPI markers only: they put the Basic and Bearer schemes in the generated spec (and the /docs
-# Authorize button) as before. ``auto_error=False`` and nothing reads the parsed values, so they
+# Authorize button). ``auto_error=False`` and nothing reads the parsed values, so they
 # validate and authenticate nothing.
 basic_security = HTTPBasic(auto_error=False)
 bearer_security = HTTPBearer(auto_error=False)

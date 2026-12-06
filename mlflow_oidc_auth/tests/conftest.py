@@ -149,6 +149,8 @@ def _reset_auth_process_state():
     _auth._jwks_history.clear()
     _auth._fetch_fault_log.clear()
     _auth._bad_signature_log.clear()
+    _auth._jwks_cache.clear()
+    _auth._provider_jwks_cache.clear()
     _auth._unknown_kid_log.clear()
     _auth._bearer_pending = 0
     _pool._pending = 0
@@ -157,6 +159,8 @@ def _reset_auth_process_state():
     with _mw._refusal_log_lock:
         _mw._refusal_log.clear()
     _mw._denial_audit_seen.clear()
+    _mw._NOT_PROVISIONABLE.clear()
+    _mw._PROVISIONING.clear()
     _mw._bad_credentials_state.update(known=_mw._new_bad_credentials_state(), unknown=_mw._new_bad_credentials_state())
 
 

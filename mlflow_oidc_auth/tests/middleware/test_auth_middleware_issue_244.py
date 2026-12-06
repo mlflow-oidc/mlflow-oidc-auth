@@ -1652,3 +1652,102 @@ class TestOneSourceOfTruthForTheSingleProviderShortcut:
             assert mw._bearer_identity(None, {}, "a@example.com") == ("a@example.com", False)
         with patch.object(mw.config.AUTH_PROVIDERS, "providers", [MagicMock(), MagicMock()]):
             assert mw._bearer_identity_is_trivial() is False
+
+
+class TestOnlyARealDecisionIsRemembered:
+    @staticmethod
+    async def _call(middleware, subject, pool_behaviour):
+        async def fake_validate(token, validator=None):
+            return {"email": "nobody@example.com", "sub": subject}
+
+        provider = MagicMock(id="p1", interactive=True, type="oidc")
+
+        async def pool_run(fn, *args, **kwargs):
+            if fn.__name__ == "_provision_and_bind" and "timeout" not in kwargs:
+                raise mw._NeedsProvisioning()
+            return pool_behaviour(fn, *args, **kwargs)
+
+        with (
+            patch.object(mw, "validate_token_async", fake_validate),
+            patch.object(AuthMiddleware, "_provider_for", return_value=provider),
+            patch.object(mw.config.AUTH_PROVIDERS, "providers", [provider]),
+            patch.object(mw.config, "OIDC_PROVISION_ON_BEARER_AUTH", True),
+            patch.object(mw._AUTH_DB_POOL, "run", pool_run),
+            patch.object(mw._PROVISION_POOL, "run", pool_run),
+        ):
+            return await middleware._authenticate_bearer_token("Bearer tok")
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_for_one_subject_does_not_affect_another_with_the_same_username(self, middleware):
+        mw._NOT_PROVISIONABLE.clear()
+        assert (await self._call(middleware, "s1", lambda fn, *a, **k: False))[0] is False
+        assert ("p1", "nobody@example.com", "s1") in mw._NOT_PROVISIONABLE
+        ok = await self._call(middleware, "s2", lambda fn, *a, **k: True)
+        assert ok[0] is True, "the other subject was not refused by the first one's refusal"
+
+    @pytest.mark.asyncio
+    async def test_a_store_blip_is_a_503_and_is_not_remembered_so_the_retry_succeeds(self, middleware):
+        mw._NOT_PROVISIONABLE.clear()
+
+        def blip(fn, *a, **k):
+            raise auth_module.AuthUnavailable("the identity binding could not be read")
+
+        first = await self._call(middleware, "s1", blip)
+        assert first == (False, None, mw._UNAVAILABLE_MESSAGE) and not mw._NOT_PROVISIONABLE
+        assert (await self._call(middleware, "s1", lambda fn, *a, **k: True))[0] is True
+
+    def test_bound_to_identity_raises_unavailable_on_an_outage_and_propagates_other_faults(self):
+        from sqlalchemy.exc import OperationalError
+
+        provider = MagicMock(id="p1")
+        outage = MagicMock()
+        outage.user_identity_repo.get_username_by_identity.side_effect = OperationalError("s", {}, Exception("could not connect to server"))
+        with patch.object(mw, "store", outage):
+            with pytest.raises(auth_module.AuthUnavailable):
+                mw._bound_to_identity(provider, {"sub": "s1"}, "a@example.com")
+        broken = MagicMock()
+        broken.user_identity_repo.get_username_by_identity.side_effect = RuntimeError("bug")
+        with patch.object(mw, "store", broken):
+            with pytest.raises(RuntimeError):
+                mw._bound_to_identity(provider, {"sub": "s1"}, "a@example.com")
+
+    def test_a_has_user_outage_during_provisioning_is_unavailable_not_a_skip(self, middleware):
+        from sqlalchemy.exc import OperationalError
+
+        down = MagicMock()
+        down.has_user.side_effect = OperationalError("s", {}, Exception("could not connect to server"))
+        with patch.object(mw, "store", down), patch.object(mw.config, "OIDC_PROVISION_ON_BEARER_AUTH", True):
+            with pytest.raises(auth_module.AuthUnavailable):
+                middleware._maybe_provision_bearer_user("a@example.com", "t", {})
+
+
+class TestJwksBodyShape:
+    @pytest.mark.parametrize("body", [None, [], "keys", {"keys": None}, {"keys": "x"}, {"nokeys": []}])
+    def test_a_body_that_is_not_a_key_set_is_permanent_and_logged_once(self, body, caplog):
+        auth_module._fetch_fault_log.clear()
+        response = MagicMock()
+        response.json.return_value = body
+        with patch.object(auth_module.http_client, "get", return_value=response), caplog.at_level(logging.DEBUG):
+            for _ in range(5):
+                with pytest.raises(auth_module.JwksFetchPermanent):
+                    auth_module._fetch_jwks("https://idp/jwks", label="provider p1", direct=True, verify=None, auth_token=None)
+        assert len([r for r in caplog.records if r.levelno >= logging.ERROR]) == 1
+
+
+class TestUnclassifiedOperationalErrors:
+    @pytest.mark.parametrize("text", ["attempt to write a readonly database", "readonly database", "disk I/O error", "database disk image is malformed"])
+    def test_disk_and_readonly_faults_are_permanent(self, text):
+        from sqlalchemy.exc import OperationalError
+
+        assert not mw._is_store_unavailable(OperationalError("s", {}, Exception(text)))
+
+    def test_an_unrecognised_one_stays_a_503_and_is_logged_at_error_once_per_window_without_parameters(self, caplog):
+        from sqlalchemy.exc import OperationalError
+
+        mw._refusal_log.clear()
+        error = OperationalError("SELECT secret_col", {"p": "topsecret"}, Exception("something new"))
+        with caplog.at_level(logging.DEBUG, logger=mw.logger.name):
+            assert all(mw._is_store_unavailable(error) for _ in range(4))
+        records = [r for r in caplog.records if "Unrecognised database operational error" in r.getMessage()]
+        assert [r.levelno for r in records] == [logging.ERROR, logging.DEBUG, logging.DEBUG, logging.DEBUG]
+        assert "topsecret" not in caplog.text and "SELECT" not in caplog.text and "OperationalError (Exception)" in caplog.text
