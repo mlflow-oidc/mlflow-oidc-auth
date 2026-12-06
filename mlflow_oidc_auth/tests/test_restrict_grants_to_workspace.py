@@ -21,7 +21,7 @@ from mlflow_oidc_auth.exceptions import register_exception_handlers
 from mlflow_oidc_auth.routers import group_permissions, mcp_server_permissions, skill_permissions, user_permissions
 from mlflow_oidc_auth.routers._prefix import GROUP_PERMISSIONS_ROUTER_PREFIX, USER_PERMISSIONS_ROUTER_PREFIX
 from mlflow_oidc_auth.utils import get_is_admin, get_username
-from mlflow_oidc_auth.utils.workspace_grant_guard import REFUSAL
+import mlflow_oidc_auth.utils.workspace_grant_guard as guard
 
 OWNER = "owner@example.com"
 INSIDER = "insider@example.com"  # READ on workspace "a" through a direct grant
@@ -224,8 +224,10 @@ class TestSettingOff:
     def test_a_cross_workspace_grant_is_allowed(self, client, store, monkeypatch, kind):
         monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", False)
         prepare(store, kind)
-        assert client.post(user_url(kind, OUTSIDER), json=GRANT, headers=HEADERS).status_code in (200, 201)
-        assert client.post(group_url(kind, "plain-team"), json=GRANT, headers=HEADERS).status_code in (200, 201)
+        response = client.post(user_url(kind, OUTSIDER), json=GRANT, headers=HEADERS)
+        assert response.status_code in (200, 201)
+        response = client.post(group_url(kind, "plain-team"), json=GRANT, headers=HEADERS)
+        assert response.status_code in (200, 201)
         assert user_grant_exists(store, kind, OUTSIDER)
         assert group_grant_exists(store, kind, "plain-team")
 
@@ -234,7 +236,8 @@ class TestSettingOff:
         monkeypatch.setattr(config, "MLFLOW_ENABLE_WORKSPACES", False)
         # With workspaces off every grant lives in the default workspace.
         RESOURCES[kind][1](store)
-        assert client.post(user_url(kind, OUTSIDER), json=GRANT).status_code in (200, 201)
+        response = client.post(user_url(kind, OUTSIDER), json=GRANT)
+        assert response.status_code in (200, 201)
 
 
 def self_success_detail(kind, key, grantee):
@@ -260,7 +263,7 @@ class TestUserGrants:
         assert response.status_code == 403
         body = response.json()
         assert body["error_code"] == "PERMISSION_DENIED"
-        assert body["message"] == REFUSAL
+        assert body["message"] == guard.REFUSAL
         assert not user_grant_exists(store, kind, grantee)
 
     @pytest.mark.parametrize("kind", KINDS)
@@ -268,10 +271,13 @@ class TestUserGrants:
         prepare(store, kind)
         # A grant that exists from before the setting was switched on keeps working, but cannot be rewritten.
         monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", False)
-        assert client.post(user_url(kind, OUTSIDER), json=GRANT, headers=HEADERS).status_code in (200, 201)
+        response = client.post(user_url(kind, OUTSIDER), json=GRANT, headers=HEADERS)
+        assert response.status_code in (200, 201)
         monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", True)
-        assert client.patch(user_url(kind, OUTSIDER), json={"permission": "EDIT"}, headers=HEADERS).status_code == 403
-        assert client.patch(user_url(kind, INSIDER), json={"permission": "EDIT"}, headers=HEADERS).status_code in (200, 404)
+        response = client.patch(user_url(kind, OUTSIDER), json={"permission": "EDIT"}, headers=HEADERS)
+        assert response.status_code == 403
+        response = client.patch(user_url(kind, INSIDER), json={"permission": "EDIT"}, headers=HEADERS)
+        assert response.status_code in (200, 404)
 
     @pytest.mark.parametrize("kind", KINDS)
     def test_a_delete_is_never_refused(self, client, store, monkeypatch, kind):
@@ -279,13 +285,15 @@ class TestUserGrants:
         monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", False)
         client.post(user_url(kind, OUTSIDER), json=GRANT, headers=HEADERS)
         monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", True)
-        assert client.delete(user_url(kind, OUTSIDER), headers=HEADERS).status_code == 200
+        response = client.delete(user_url(kind, OUTSIDER), headers=HEADERS)
+        assert response.status_code == 200
         assert not user_grant_exists(store, kind, OUTSIDER)
 
     @pytest.mark.parametrize("kind", KINDS)
     def test_an_admin_is_not_restricted(self, client, store, caller, kind):
         caller.username, caller.is_admin = ADMIN, True
-        assert client.post(user_url(kind, OUTSIDER), json=GRANT, headers=HEADERS).status_code in (200, 201)
+        response = client.post(user_url(kind, OUTSIDER), json=GRANT, headers=HEADERS)
+        assert response.status_code in (200, 201)
         assert user_grant_exists(store, kind, OUTSIDER)
 
     @pytest.mark.parametrize("kind", KINDS)
@@ -298,16 +306,17 @@ class TestUserGrants:
         assert missing.text == outsider.text
         assert missing.headers["content-type"] == outsider.headers["content-type"]
         caller.username, caller.is_admin = ADMIN, True  # an admin is not restricted and keeps the store's answer
-        assert client.post(user_url(kind, "nobody@example.com"), json=GRANT, headers=HEADERS).status_code == 404
+        response = client.post(user_url(kind, "nobody@example.com"), json=GRANT, headers=HEADERS)
+        assert response.status_code == 404
 
     @pytest.mark.parametrize("kind", KINDS)
     def test_a_refusal_is_audited(self, client, store, kind, monkeypatch):
-        import mlflow_oidc_auth.utils.workspace_grant_guard as guard
 
         events = []
         monkeypatch.setattr(guard, "emit_audit_event", lambda event, actor, **kw: events.append((event, actor, kw)))
         prepare(store, kind)
-        assert client.post(user_url(kind, OUTSIDER), json=GRANT, headers=HEADERS).status_code == 403
+        response = client.post(user_url(kind, OUTSIDER), json=GRANT, headers=HEADERS)
+        assert response.status_code == 403
         ((event, actor, kw),) = events
         assert (event, actor, kw["status"]) == ("permission.create", OWNER, "denied")
         assert kw["detail"].pop("reason")
@@ -320,11 +329,14 @@ class TestUserGrants:
         """An owner can narrow a grant that reaches beyond the workspace; raising it stays refused."""
         prepare(store, kind)
         monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", False)
-        assert client.post(user_url(kind, OUTSIDER), json={"permission": "EDIT"}, headers=HEADERS).status_code in (200, 201)
+        response = client.post(user_url(kind, OUTSIDER), json={"permission": "EDIT"}, headers=HEADERS)
+        assert response.status_code in (200, 201)
         monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", True)
         for level, status in (("MANAGE", 403), ("EDIT", 200), ("READ", 200), ("NO_PERMISSIONS", 200)):
-            assert client.patch(user_url(kind, OUTSIDER), json={"permission": level}, headers=HEADERS).status_code == status, level
-        assert client.patch(user_url(kind, OUTSIDER), json={"permission": "EDIT"}, headers=HEADERS).status_code == 403  # NO_PERMISSIONS -> EDIT raises
+            response = client.patch(user_url(kind, OUTSIDER), json={"permission": level}, headers=HEADERS)
+            assert response.status_code == status, level
+        response = client.patch(user_url(kind, OUTSIDER), json={"permission": "EDIT"}, headers=HEADERS)
+        assert response.status_code == 403  # NO_PERMISSIONS -> EDIT raises
 
     @pytest.mark.parametrize("kind", KINDS)
     def test_a_workspace_grant_revoked_a_moment_ago_is_not_honoured_from_a_cache(self, client, store, kind):
@@ -332,7 +344,8 @@ class TestUserGrants:
 
         prepare(store, kind)
         assert get_workspace_permission_cached(REVOKED, WS) is not None  # warms the workspace cache
-        assert client.post(user_url(kind, REVOKED), json=GRANT, headers=HEADERS).status_code in (200, 201)
+        response = client.post(user_url(kind, REVOKED), json=GRANT, headers=HEADERS)
+        assert response.status_code in (200, 201)
         store.delete_workspace_permission(WS, REVOKED)
         # Put the stale decision back, as a replica that missed the invalidation would still hold it.
         from mlflow_oidc_auth.permissions import EDIT
@@ -340,10 +353,10 @@ class TestUserGrants:
 
         workspace_cache._get_cache().set(workspace_cache._make_cache_key(REVOKED, WS), EDIT)
         assert get_workspace_permission_cached(REVOKED, WS) is not None  # the cache still says yes
-        assert client.patch(user_url(kind, REVOKED), json={"permission": "EDIT"}, headers=HEADERS).status_code == 403
+        response = client.patch(user_url(kind, REVOKED), json={"permission": "EDIT"}, headers=HEADERS)
+        assert response.status_code == 403
 
     def test_a_grantee_that_cannot_be_resolved_is_refused(self, client, store, monkeypatch):
-        import mlflow_oidc_auth.utils.workspace_grant_guard as guard
 
         prepare(store, "registered_model")
 
@@ -351,7 +364,8 @@ class TestUserGrants:
             raise RuntimeError("database unavailable")
 
         monkeypatch.setattr(guard, "resolve_workspace_permission", broken)
-        assert client.post(user_url("registered_model", INSIDER), json=GRANT, headers=HEADERS).status_code == 403
+        response = client.post(user_url("registered_model", INSIDER), json=GRANT, headers=HEADERS)
+        assert response.status_code == 403
 
 
 class TestGroupGrants:
@@ -370,16 +384,18 @@ class TestGroupGrants:
         response = client.post(group_url(kind, grantee), json=GRANT, headers=HEADERS)
         assert response.status_code == 403
         assert response.json()["error_code"] == "PERMISSION_DENIED"
-        assert response.json()["message"] == REFUSAL
+        assert response.json()["message"] == guard.REFUSAL
         assert not group_grant_exists(store, kind, grantee)
 
     @pytest.mark.parametrize("kind", KINDS)
     def test_an_update_is_refused_too(self, client, store, monkeypatch, kind):
         prepare(store, kind)
         monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", False)
-        assert client.post(group_url(kind, "plain-team"), json=GRANT, headers=HEADERS).status_code in (200, 201)
+        response = client.post(group_url(kind, "plain-team"), json=GRANT, headers=HEADERS)
+        assert response.status_code in (200, 201)
         monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", True)
-        assert client.patch(group_url(kind, "plain-team"), json={"permission": "EDIT"}, headers=HEADERS).status_code == 403
+        response = client.patch(group_url(kind, "plain-team"), json={"permission": "EDIT"}, headers=HEADERS)
+        assert response.status_code == 403
 
     @pytest.mark.parametrize("kind", KINDS)
     def test_a_delete_is_never_refused(self, client, store, monkeypatch, kind):
@@ -387,13 +403,15 @@ class TestGroupGrants:
         monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", False)
         client.post(group_url(kind, "plain-team"), json=GRANT, headers=HEADERS)
         monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", True)
-        assert client.delete(group_url(kind, "plain-team"), headers=HEADERS).status_code == 200
+        response = client.delete(group_url(kind, "plain-team"), headers=HEADERS)
+        assert response.status_code == 200
         assert not group_grant_exists(store, kind, "plain-team")
 
     @pytest.mark.parametrize("kind", KINDS)
     def test_an_admin_is_not_restricted(self, client, store, caller, kind):
         caller.username, caller.is_admin = ADMIN, True
-        assert client.post(group_url(kind, "plain-team"), json=GRANT, headers=HEADERS).status_code in (200, 201)
+        response = client.post(group_url(kind, "plain-team"), json=GRANT, headers=HEADERS)
+        assert response.status_code in (200, 201)
 
     @pytest.mark.parametrize("kind", KINDS)
     def test_a_missing_group_is_refused_exactly_like_an_outsider(self, client, store, caller, kind):
@@ -403,28 +421,34 @@ class TestGroupGrants:
         assert missing.status_code == outsider.status_code == 403
         assert missing.text == outsider.text
         caller.username, caller.is_admin = ADMIN, True
-        assert client.post(group_url(kind, "no-such-team"), json=GRANT, headers=HEADERS).status_code == 404
+        response = client.post(group_url(kind, "no-such-team"), json=GRANT, headers=HEADERS)
+        assert response.status_code == 404
 
     @pytest.mark.parametrize("kind", KINDS)
     def test_an_update_that_does_not_raise_a_group_grant_is_allowed(self, client, store, monkeypatch, kind):
         prepare(store, kind)
         monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", False)
-        assert client.post(group_url(kind, "plain-team"), json={"permission": "EDIT"}, headers=HEADERS).status_code in (200, 201)
+        response = client.post(group_url(kind, "plain-team"), json={"permission": "EDIT"}, headers=HEADERS)
+        assert response.status_code in (200, 201)
         monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", True)
         for level, status in (("MANAGE", 403), ("EDIT", 200), ("READ", 200), ("NO_PERMISSIONS", 200)):
-            assert client.patch(group_url(kind, "plain-team"), json={"permission": level}, headers=HEADERS).status_code == status, level
+            response = client.patch(group_url(kind, "plain-team"), json={"permission": level}, headers=HEADERS)
+            assert response.status_code == status, level
 
     def test_a_group_workspace_grant_revoked_a_moment_ago_is_refused(self, client, store):
         prepare(store, "registered_model")
         store.create_workspace_group_permission(WS, "plain-team", "READ")
-        assert client.post(group_url("registered_model", "plain-team"), json=GRANT, headers=HEADERS).status_code in (200, 201)
+        response = client.post(group_url("registered_model", "plain-team"), json=GRANT, headers=HEADERS)
+        assert response.status_code in (200, 201)
         store.delete_workspace_group_permission(WS, "plain-team")
-        assert client.patch(group_url("registered_model", "plain-team"), json={"permission": "EDIT"}, headers=HEADERS).status_code == 403
+        response = client.patch(group_url("registered_model", "plain-team"), json={"permission": "EDIT"}, headers=HEADERS)
+        assert response.status_code == 403
 
     def test_the_group_sources_follow_permission_source_order(self, client, store, monkeypatch):
         prepare(store, "registered_model")
         monkeypatch.setattr(config, "PERMISSION_SOURCE_ORDER", ["user", "regex"])  # no group source: group grants give no access
-        assert client.post(group_url("registered_model", "insider-team"), json=GRANT, headers=HEADERS).status_code == 403
+        response = client.post(group_url("registered_model", "insider-team"), json=GRANT, headers=HEADERS)
+        assert response.status_code == 403
 
 
 class TestTheResourcesWorkspace:
@@ -434,21 +458,25 @@ class TestTheResourcesWorkspace:
         # The request names workspace "b", where the owner's MANAGE grant on experiment 7 still decides: the
         # grantee is judged in the workspace the experiment lives in ("a"), not in "b".
         for header in ({"X-MLFLOW-WORKSPACE": "b"}, {}):
-            assert client.post(user_url(kind, OUTSIDER), json=GRANT, headers=header).status_code == 403
-        assert client.post(user_url(kind, INSIDER), json=GRANT, headers={"X-MLFLOW-WORKSPACE": "b"}).status_code in (200, 201)
+            response = client.post(user_url(kind, OUTSIDER), json=GRANT, headers=header)
+            assert response.status_code == 403
+        response = client.post(user_url(kind, INSIDER), json=GRANT, headers={"X-MLFLOW-WORKSPACE": "b"})
+        assert response.status_code in (200, 201)
 
     def test_an_experiment_whose_workspace_is_unknown_is_refused(self, client, store, tracking, monkeypatch):
         import mlflow_oidc_auth.orphans as orphans
 
         prepare(store, "experiment")
         monkeypatch.setattr(orphans, "_experiment_locations", lambda ids: {})
-        assert client.post(user_url("experiment", INSIDER), json=GRANT, headers={"X-MLFLOW-WORKSPACE": "b"}).status_code == 403
+        response = client.post(user_url("experiment", INSIDER), json=GRANT, headers={"X-MLFLOW-WORKSPACE": "b"})
+        assert response.status_code == 403
 
     @pytest.mark.parametrize("kind", ["registered_model", "prompt", "mcp_server", "skill"])
     def test_a_name_keyed_resource_is_judged_in_the_workspace_the_grant_is_written_in(self, client, store, kind):
         # The same name in workspace "b" is another resource: the owner holds nothing on it there.
         prepare(store, kind)
-        assert client.post(user_url(kind, INSIDER), json=GRANT, headers={"X-MLFLOW-WORKSPACE": "b"}).status_code == 403
+        response = client.post(user_url(kind, INSIDER), json=GRANT, headers={"X-MLFLOW-WORKSPACE": "b"})
+        assert response.status_code == 403
 
 
 class TestRouteCoverage:
@@ -520,7 +548,8 @@ class TestLazyGroupSources:
             raise AssertionError("group patterns must not be read once the group grant decided")
 
         monkeypatch.setattr(store, "list_workspace_group_regex_permissions", boom)
-        assert client.post(group_url("registered_model", "insider-team"), json=GRANT, headers=HEADERS).status_code in (200, 201)
+        response = client.post(group_url("registered_model", "insider-team"), json=GRANT, headers=HEADERS)
+        assert response.status_code in (200, 201)
 
 
 class TestNoPermissionsAndThreads:
@@ -541,8 +570,6 @@ class TestNoPermissionsAndThreads:
     def test_the_guard_runs_off_the_event_loop_and_still_sees_the_request(self, client, store, monkeypatch):
         import threading
 
-        import mlflow_oidc_auth.utils.workspace_grant_guard as guard
-
         prepare(store, "registered_model")
         seen = {}
 
@@ -562,7 +589,8 @@ class TestNoPermissionsAndThreads:
             return original(store_, username, workspace)
 
         monkeypatch.setattr(guard, "_user_can_read", spy)
-        assert client.post(user_url("registered_model", INSIDER), json=GRANT, headers=HEADERS).status_code in (200, 201)
+        response = client.post(user_url("registered_model", INSIDER), json=GRANT, headers=HEADERS)
+        assert response.status_code in (200, 201)
         assert seen["guard"] != seen["loop"]
         assert seen["workspace"] == seen["context"] == WS  # the request's context reached the worker thread
 
@@ -570,12 +598,12 @@ class TestNoPermissionsAndThreads:
 class TestAuditDetailAndOrdering:
     @pytest.mark.parametrize("kind", KINDS)
     def test_a_denied_group_event_has_the_keys_of_the_success_event(self, client, store, kind, monkeypatch):
-        import mlflow_oidc_auth.utils.workspace_grant_guard as guard
 
         events = []
         monkeypatch.setattr(guard, "emit_audit_event", lambda event, actor, **kw: events.append(kw))
         prepare(store, kind)
-        assert client.post(group_url(kind, "plain-team"), json=GRANT, headers=HEADERS).status_code == 403
+        response = client.post(group_url(kind, "plain-team"), json=GRANT, headers=HEADERS)
+        assert response.status_code == 403
         detail = dict(events[0]["detail"])
         detail.pop("reason"), detail.pop("workspace")
         assert detail == self_success_detail(kind, "group_name", "plain-team")
@@ -590,15 +618,18 @@ class TestAuditDetailAndOrdering:
 
         monkeypatch.setattr(skill_permissions, "_require_existing_skill", missing)
         for url in (user_url("skill", OUTSIDER), group_url("skill", "plain-team")):
-            assert client.post(url, json=GRANT, headers=HEADERS).status_code == 404
-            assert client.patch(url, json=GRANT, headers=HEADERS).status_code == 404
+            response = client.post(url, json=GRANT, headers=HEADERS)
+            assert response.status_code == 404
+            response = client.patch(url, json=GRANT, headers=HEADERS)
+            assert response.status_code == 404
 
 
 class TestFailClosed:
     def test_an_error_reading_the_existing_grant_counts_as_a_raise(self, client, store, monkeypatch):
         prepare(store, "scorer")
         monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", False)
-        assert client.post(user_url("scorer", OUTSIDER), json={"permission": "EDIT"}, headers=HEADERS).status_code in (200, 201)
+        response = client.post(user_url("scorer", OUTSIDER), json={"permission": "EDIT"}, headers=HEADERS)
+        assert response.status_code in (200, 201)
         monkeypatch.setattr(config, "RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", True)
 
         def broken(*args, **kwargs):
@@ -607,10 +638,9 @@ class TestFailClosed:
         monkeypatch.setattr(store, "get_scorer_permission", broken)  # the gate reads through the resolver, not this
         response = client.patch(user_url("scorer", OUTSIDER), json={"permission": "READ"}, headers=HEADERS)
         assert response.status_code == 403
-        assert response.json()["message"] == REFUSAL
+        assert response.json()["message"] == guard.REFUSAL
 
     def test_every_refusal_has_the_same_body(self, client, store, monkeypatch):
-        import mlflow_oidc_auth.utils.workspace_grant_guard as guard
 
         prepare(store, "registered_model")
         outsider = client.post(user_url("registered_model", OUTSIDER), json=GRANT, headers=HEADERS)
@@ -625,7 +655,6 @@ class TestFailClosed:
         from mlflow_oidc_auth.models import StatusMessageResponse
         from mlflow_oidc_auth.models.registered_model import RegisteredModelPermission
         from mlflow_oidc_auth.routers import _permission_routes as pr
-        from mlflow_oidc_auth.utils.workspace_grant_guard import GRANTEE_USER, request_grant_workspace
 
         route = pr.Route(
             name="unaudited",
@@ -640,8 +669,8 @@ class TestFailClosed:
             respond=lambda a, r: StatusMessageResponse(message="ok"),
             response_model=StatusMessageResponse,
             body=("permission_data", RegisteredModelPermission, "p"),
-            grantee=(GRANTEE_USER, "username"),
-            workspace=request_grant_workspace,
+            grantee=(guard.GRANTEE_USER, "username"),
+            workspace=guard.request_grant_workspace,
         )
         assert route.audit is None
         router = APIRouter()
@@ -661,4 +690,4 @@ class TestFailClosed:
         app.dependency_overrides[get_is_admin] = lambda: False
         response = TestClient(app).post(f"/{OUTSIDER}/x", json=GRANT)
         assert response.status_code == 403
-        assert response.json()["message"] == REFUSAL
+        assert response.json()["message"] == guard.REFUSAL
