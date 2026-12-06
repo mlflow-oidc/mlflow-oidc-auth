@@ -212,6 +212,10 @@ workspace-level rights `MANAGE` carries: they cannot update or delete the worksp
 workspace access. Deleting resources they did not create still needs `MANAGE` on those resources,
 for example through a resource or regex grant. The default, `MANAGE`, keeps the stricter behaviour.
 
+A creator's `MANAGE` also lets it share the resource with principals outside the workspace; set
+`RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS=true` to refuse that (see
+[Keeping grants within a workspace](permissions#keeping-grants-within-a-workspace)).
+
 With `EDIT`, **every** workspace `EDIT` grant becomes a right to create — including the `EDIT` a
 [group rule](#group-rules) gives (rules may grant up to `EDIT` by default, to anyone whose identity
 provider group matches) and the `EDIT` that `OIDC_WORKSPACE_DEFAULT_PERMISSION=EDIT` gives every
