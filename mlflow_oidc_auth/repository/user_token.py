@@ -117,6 +117,18 @@ def parse_prefix(plaintext: str) -> Optional[str]:
     return parts[1]
 
 
+# A hash to verify against when there is no real one, so that a credential that matches nothing
+# costs the same pbkdf2 as one that matches a token and fails. Without it an unknown account or an
+# unknown prefix returned measurably sooner than a wrong secret, which tells a caller which of
+# the two it guessed. Computed once, with the method new tokens use.
+_DUMMY_HASH = generate_password_hash("not-a-token", method=TOKEN_HASH_METHOD)
+
+
+def _spend_a_verification(plaintext: object) -> None:
+    """Run one hash verification whose result is discarded, to equalise the cost of a failure."""
+    check_password_hash(_DUMMY_HASH, plaintext if isinstance(plaintext, str) else "")
+
+
 class TokenCheck(str, Enum):
     """Outcome of :meth:`UserTokenRepository.authenticate`.
 
@@ -373,6 +385,7 @@ class UserTokenRepository:
         caller, on the profile it reads anyway.
         """
         if not isinstance(plaintext, str) or not plaintext:
+            _spend_a_verification(plaintext)
             return TokenCheck.MALFORMED
         username = normalize_username(username)
         prefix = parse_prefix(plaintext)
@@ -394,9 +407,11 @@ class UserTokenRepository:
                 .first()
             )
             if found is None:
+                _spend_a_verification(plaintext)
                 return TokenCheck.UNKNOWN_USER
             row = found[1]
             if row is None:
+                _spend_a_verification(plaintext)
                 return TokenCheck.UNKNOWN
             if not check_password_hash(row.token_hash, plaintext):
                 return TokenCheck.MISMATCH

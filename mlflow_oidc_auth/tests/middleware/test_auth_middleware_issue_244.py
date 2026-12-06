@@ -24,8 +24,7 @@ def middleware():
 def _fresh_denial_cache():
     def reset():
         mw._denial_audit_seen.clear()
-        mw._bad_credentials_seen.clear()
-        mw._bad_credentials_window.update(start=None, count=0, suppressed=0, marked=False)
+        mw._bad_credentials_state.update(known=mw._new_bad_credentials_state(), unknown=mw._new_bad_credentials_state())
 
     reset()
     yield
@@ -201,10 +200,10 @@ class TestFailedBasicAuthCredentials:
             markers = [c for c in emit.call_args_list if c.args[0] == mw.BAD_CREDENTIALS_SUPPRESSED_EVENT]
             assert len(markers) == 1 and markers[0].kwargs["detail"]["state"] == "budget_exceeded"
             assert "exceeded the audit budget" in caplog.text
-            mw._bad_credentials_window["start"] -= mw.DENIAL_AUDIT_WINDOW_SECONDS + 1  # the window closes
+            mw._bad_credentials_state["known"]["start"] -= mw.DENIAL_AUDIT_WINDOW_SECONDS + 1  # the window closes
             await middleware._authenticate_basic_auth(_basic("late@example.com", "x"))
         closed = [c.kwargs["detail"] for c in emit.call_args_list if c.args[0] == mw.BAD_CREDENTIALS_SUPPRESSED_EVENT][1:]
-        assert closed == [{"state": "window_closed", "suppressed": 20, "budget": mw.BAD_CREDENTIALS_AUDIT_BUDGET}]
+        assert closed == [{"state": "window_closed", "accounts": "known", "suppressed": 20, "budget": mw.BAD_CREDENTIALS_AUDIT_BUDGET}]
 
     @pytest.mark.asyncio
     async def test_a_store_returning_a_plain_bool_is_reported_as_invalid(self, middleware):
@@ -234,7 +233,7 @@ class TestFailedBasicAuthCredentials:
         with patch.object(mw, "store", store), patch.object(mw, "emit_audit_event") as emit:
             for _ in range(5):  # one event, four suppressed repeats
                 await middleware._authenticate_basic_auth(_basic("victim@example.com", "x"))
-            mw._bad_credentials_seen[("victim@example.com", "hash_mismatch")][0] -= mw.DENIAL_AUDIT_WINDOW_SECONDS + 1
+            mw._bad_credentials_state["known"]["seen"][("victim@example.com", "hash_mismatch")][0] -= mw.DENIAL_AUDIT_WINDOW_SECONDS + 1
             await middleware._authenticate_basic_auth(_basic("victim@example.com", "x"))
         details = [c.kwargs["detail"] for c in emit.call_args_list]
         assert "repeats" not in details[0]
@@ -272,11 +271,10 @@ class TestFailedBasicAuthCredentials:
         assert result == (False, None, "Invalid basic auth credentials")
 
     def test_the_first_failure_starts_a_window_even_when_the_monotonic_clock_is_low(self):
-        mw._bad_credentials_window.update(start=None, count=0, suppressed=0, marked=False)
         with patch.object(mw.time, "monotonic", return_value=5.0):
             emit, notices, _ = mw._should_audit_bad_credentials("a@example.com", "hash_mismatch")
             assert emit and not notices
-            assert mw._bad_credentials_window["start"] == 5.0
+            assert mw._bad_credentials_state["unknown"]["start"] == 5.0
             # ...and the budget then applies inside it, instead of a window that "never opened".
             for i in range(mw.BAD_CREDENTIALS_AUDIT_BUDGET - 1):
                 mw._should_audit_bad_credentials(f"u{i}@example.com", "unknown_user")
@@ -369,3 +367,17 @@ class TestNotJudgedAnswersRetryable503:
 
         with patch.object(helpers, "validate_token_async", invalid):
             assert await helpers.get_username_from_bearer_token(HTTPAuthorizationCredentials(scheme="Bearer", credentials="t")) is None
+
+
+class TestSeparateBudgetsForRealAndMadeUpAccounts:
+    @pytest.mark.asyncio
+    async def test_a_flood_of_made_up_names_cannot_use_up_the_budget_for_real_accounts(self, middleware):
+        store = MagicMock()
+        store.check_user_token.side_effect = lambda username, password: TokenCheck.MISMATCH if username == "alice@example.com" else TokenCheck.UNKNOWN_USER
+        with patch.object(mw, "store", store), patch.object(mw, "emit_audit_event") as emit:
+            for i in range(mw.BAD_CREDENTIALS_AUDIT_BUDGET * 3):
+                await middleware._authenticate_basic_auth(_basic(f"made-up-{i}", "x"))
+            await middleware._authenticate_basic_auth(_basic("alice@example.com", "x"))
+        details = [c.kwargs.get("detail", {}) for c in emit.call_args_list]
+        assert {"reason": "hash_mismatch", "method": "basic", "claimed_username": "alice@example.com"}.items() <= details[-1].items()
+        assert sum(1 for d in details if d.get("state") == "budget_exceeded" and d["accounts"] == "unknown") == 1

@@ -175,46 +175,62 @@ _denial_audit_lock = threading.Lock()
 # username is attacker-chosen, so sharing ``_denial_audit_seen`` would let someone rotating names
 # evict the entries that suppress repeats of real denials (revoked sessions, deactivated users),
 # and an unbounded stream of distinct names would otherwise flood the audit log.
-BAD_CREDENTIALS_AUDIT_BUDGET = 30  # events per window across all names
+BAD_CREDENTIALS_AUDIT_BUDGET = 30  # events per window across all names, per class of claimed account
 BAD_CREDENTIALS_SUPPRESSED_EVENT = "auth.denied_bad_credentials_suppressed"
 _BAD_CREDENTIALS_SEEN_MAX = 1024
-# (claimed username, reason) -> [monotonic time of the last emitted event, repeats suppressed since]. Bounded,
-# oldest evicted first; an entry older than the window is replaced by the next event, which reports its repeats.
-_bad_credentials_seen: "OrderedDict[tuple, list]" = OrderedDict()
 _bad_credentials_lock = threading.Lock()
-# ``suppressed`` counts events dropped for want of budget; ``marked`` is set once the window's
-# "budget exceeded" marker has been emitted, so the loss is visible without being another flood.
-_bad_credentials_window = {"start": None, "count": 0, "suppressed": 0, "marked": False}
 
 
-def _should_audit_bad_credentials(claimed: str, reason: str) -> Tuple[bool, list, int]:
+def _new_bad_credentials_state() -> dict:
+    """Empty rate-limit state for one class of claimed account.
+
+    ``seen`` maps (claimed username, reason) to ``[monotonic time of the last emitted event,
+    repeats suppressed since]``; it is bounded, oldest evicted first, and an entry older than the
+    window is replaced by the next event, which reports its repeats. ``suppressed`` counts events
+    dropped for want of budget, and ``marked`` is set once the window's "budget exceeded" marker
+    has been emitted, so the loss is visible without being another flood.
+    """
+    return {"start": None, "count": 0, "suppressed": 0, "marked": False, "seen": OrderedDict()}
+
+
+# Two independent budgets. Failures for names that are real accounts are the ones an operator
+# most needs to see (a guessing run against someone); failures for made-up names cost an attacker
+# nothing to produce, and must not be able to use up the budget that hides the former.
+_bad_credentials_state = {"known": _new_bad_credentials_state(), "unknown": _new_bad_credentials_state()}
+
+
+def _should_audit_bad_credentials(claimed: str, reason: str, known_account: bool = False) -> Tuple[bool, list, int]:
     """Decide whether to write an audit event for a failed credential.
 
     Parameters:
-        claimed: The username the caller claimed (untrusted).
+        claimed: The username to record (redacted unless ``known_account``).
         reason: The ``TokenCheck`` value, or ``"invalid"``.
+        known_account: The claimed name is a real account. Real accounts and everything else are
+            rate-limited separately, each with its own budget and its own bounded memory.
 
     Returns:
         ``(emit, notices, repeats)``. ``emit`` is True for the first failure per (claimed username,
-        reason) per window, within the global budget. ``repeats`` is how many failures for that key
-        were suppressed since its previous event, so a long brute force against one account shows
-        its volume on the next event. ``notices`` lists ``detail`` dicts for suppression markers to
-        emit: one when the budget is first exceeded in a window, and one summarising the count,
-        emitted by the first failure after a window that dropped events (there is no timer). Without
-        them a flood of fake usernames could exhaust the budget and hide a real brute force.
+        reason) per window, within that class's budget. ``repeats`` is how many failures for that
+        key were suppressed since its previous event, so a long brute force against one account
+        shows its volume on the next event. ``notices`` lists ``detail`` dicts for suppression
+        markers to emit: one when the budget is first exceeded in a window, and one summarising the
+        count, emitted by the first failure after a window that dropped events (there is no timer).
+        Without them a flood could exhaust the budget and hide a real brute force.
     """
     key = (claimed, reason)
     now = time.monotonic()
+    accounts = "known" if known_account else "unknown"
     notices: list = []
     with _bad_credentials_lock:
-        window = _bad_credentials_window
+        window = _bad_credentials_state[accounts]
+        seen = window["seen"]
         # ``start`` is None until the first failure: a fixed 0.0 would make a monotonic clock that
         # reads under 60 (a recently booted host) look as if the first window had not yet closed.
         if window["start"] is None or now - window["start"] >= DENIAL_AUDIT_WINDOW_SECONDS:
             if window["suppressed"]:
-                notices.append({"state": "window_closed", "suppressed": window["suppressed"], "budget": BAD_CREDENTIALS_AUDIT_BUDGET})
+                notices.append({"state": "window_closed", "accounts": accounts, "suppressed": window["suppressed"], "budget": BAD_CREDENTIALS_AUDIT_BUDGET})
             window.update(start=now, count=0, suppressed=0, marked=False)
-        entry = _bad_credentials_seen.get(key)
+        entry = seen.get(key)
         if entry is not None and now - entry[0] < DENIAL_AUDIT_WINDOW_SECONDS:
             entry[1] += 1
             return False, notices, 0
@@ -224,14 +240,14 @@ def _should_audit_bad_credentials(claimed: str, reason: str) -> Tuple[bool, list
                 entry[1] += 1
             if not window["marked"]:
                 window["marked"] = True
-                notices.append({"state": "budget_exceeded", "budget": BAD_CREDENTIALS_AUDIT_BUDGET})
+                notices.append({"state": "budget_exceeded", "accounts": accounts, "budget": BAD_CREDENTIALS_AUDIT_BUDGET})
             return False, notices, 0
         window["count"] += 1
         repeats = entry[1] if entry is not None else 0
-        _bad_credentials_seen[key] = [now, 0]
-        _bad_credentials_seen.move_to_end(key)
-        while len(_bad_credentials_seen) > _BAD_CREDENTIALS_SEEN_MAX:
-            _bad_credentials_seen.popitem(last=False)
+        seen[key] = [now, 0]
+        seen.move_to_end(key)
+        while len(seen) > _BAD_CREDENTIALS_SEEN_MAX:
+            seen.popitem(last=False)
         return True, notices, repeats
 
 
@@ -630,8 +646,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
             None.
         """
         reason = getattr(outcome, "value", None) or "invalid"
-        claimed = _claimed_for_record(username, bool(getattr(outcome, "account_exists", False)))
-        emit, notices, repeats = _should_audit_bad_credentials(claimed, reason)
+        known = bool(getattr(outcome, "account_exists", False))
+        claimed = _claimed_for_record(username, known)
+        emit, notices, repeats = _should_audit_bad_credentials(claimed, reason, known)
         for notice in notices:
             logger.warning(
                 "Failed basic-auth credentials exceeded the audit budget (%s per %ss); further events are suppressed (%s)",

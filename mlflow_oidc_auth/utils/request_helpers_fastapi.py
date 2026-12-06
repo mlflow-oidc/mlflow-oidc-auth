@@ -1,3 +1,5 @@
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 from fastapi import Depends, HTTPException, Request, status
@@ -68,26 +70,60 @@ async def get_username_from_session(request: Request) -> Optional[str]:
     return None
 
 
-async def get_username_from_basic_auth(credentials: Optional[HTTPBasicCredentials] = Depends(basic_security)) -> Optional[str]:
+# Verifying a basic-auth credential is a database read and a password hash: kept off the event
+# loop, and on one thread so an unauthenticated caller cannot fan out verifications.
+_BASIC_VERIFY_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlflow-oidc-basic-verify")
+
+
+def _identity_from_middleware(request: Optional[Request]) -> Optional[str]:
+    """The username ``AuthMiddleware`` already authenticated for this request, if it ran.
+
+    Parameters:
+        request: The request, or None when the caller has none.
+
+    Returns:
+        ``request.state.username`` (set only by the middleware, after it verified a credential and
+        checked the account is active), or None.
     """
-    Extract and validate username from basic authentication.
+    state = getattr(request, "state", None)
+    username = getattr(state, "username", None)
+    return username if isinstance(username, str) and username else None
+
+
+async def get_username_from_basic_auth(credentials: Optional[HTTPBasicCredentials] = Depends(basic_security), request: Request = None) -> Optional[str]:  # type: ignore[assignment]
+    """
+    Extract and verify the username from basic authentication.
+
+    The typed username is never trusted by itself. The identity ``AuthMiddleware`` already
+    verified is used when there is one; otherwise (an endpoint on a prefix the middleware does not
+    protect) the credential is verified here, as an access token, and an unverified name yields None.
 
     Parameters:
     -----------
     credentials : Optional[HTTPBasicCredentials]
         The parsed basic auth credentials.
+    request : Optional[Request]
+        The request, to read the identity the middleware established.
 
     Returns:
     --------
     Optional[str]
-        The authenticated username or None if basic auth is not provided or invalid.
+        The authenticated username or None if basic auth is not provided or does not verify.
     """
+    established = _identity_from_middleware(request)
+    if established:
+        return established
     if not credentials:
         return None
 
     try:
-        user = store.get_user_profile(credentials.username)
-        if user and user.username:
+        username = credentials.username.lower()
+        verified = await asyncio.get_running_loop().run_in_executor(_BASIC_VERIFY_EXECUTOR, store.check_user_token, username, credentials.password)
+        if not verified:
+            logger.debug("Basic auth credentials did not verify")
+            return None
+        user = store.get_user_profile(username)
+        if user and user.username and getattr(user, "active", True) is not False:
             logger.debug(f"Username from basic auth: {user.username}")
             return user.username
     except Exception as e:
@@ -96,7 +132,9 @@ async def get_username_from_basic_auth(credentials: Optional[HTTPBasicCredential
     return None
 
 
-async def get_username_from_bearer_token(credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_security)) -> Optional[str]:
+async def get_username_from_bearer_token(  # type: ignore[assignment]
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_security), request: Request = None
+) -> Optional[str]:
     """
     Extract and validate username from bearer token.
 
@@ -104,6 +142,9 @@ async def get_username_from_bearer_token(credentials: Optional[HTTPAuthorization
     -----------
     credentials : Optional[HTTPAuthorizationCredentials]
         The parsed bearer token credentials.
+    request : Optional[Request]
+        The request; when ``AuthMiddleware`` already authenticated it, that identity is used and the
+        token is not validated a second time.
 
     Returns:
     --------
@@ -116,6 +157,9 @@ async def get_username_from_bearer_token(credentials: Optional[HTTPAuthorization
         503 with ``Retry-After`` when the token could not be judged because the identity
         provider's keys are unavailable (not for an invalid token, which returns None).
     """
+    established = _identity_from_middleware(request)
+    if established:
+        return established
     if not credentials:
         return None
 

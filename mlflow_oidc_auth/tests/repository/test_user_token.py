@@ -411,3 +411,30 @@ class TestCheckReasons:
         assert repo.check(ALICE, "") is TokenCheck.MALFORMED
         assert repo.authenticate(ALICE, plaintext) is True
         assert repo.authenticate(ALICE, wrong) is False
+
+
+class TestEveryFailurePathCostsOneHashVerification:
+    """An unknown account and an unknown prefix must not return measurably sooner than a wrong secret."""
+
+    def test_each_branch_verifies_exactly_once(self, store):
+        from unittest.mock import patch
+
+        from mlflow_oidc_auth.repository import user_token
+
+        _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
+        record, expired = store.create_user_token(ALICE, "old", _in(30), created_by=ALICE)
+        _expire(store, record.id)
+        wrong = good[:-1] + ("a" if good[-1] != "a" else "b")
+        cases = {
+            "ok": (ALICE, good),
+            "mismatch": (ALICE, wrong),
+            "expired": (ALICE, expired),
+            "unknown_user": ("nobody@example.com", good),
+            "unknown_token": (ALICE, "mlf_00000000_" + "x" * 43),
+            "malformed": (ALICE, ""),
+        }
+        real = user_token.check_password_hash
+        for name, (user, secret) in cases.items():
+            with patch.object(user_token, "check_password_hash", side_effect=real) as verify:
+                store.user_token_repo.check(user, secret)
+            assert verify.call_count == 1, name

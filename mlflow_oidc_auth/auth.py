@@ -8,7 +8,7 @@ import json
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import Any, Optional
+from typing import Any, Callable, Iterator, Optional, Union
 
 import requests
 from cachetools import TTLCache
@@ -102,7 +102,7 @@ _jwks_lead: contextvars.ContextVar = contextvars.ContextVar("mlflow_oidc_auth_jw
 
 
 @contextlib.contextmanager
-def jwks_offline():
+def jwks_offline() -> Iterator[None]:
     """Within this block, a JWKS fetch (or a wait for one) raises :class:`JwksNeedsFetch` instead.
 
     Lets the ASGI event loop validate a token whose keys are cached without ever blocking, and
@@ -139,6 +139,8 @@ _JWKS_FAILURE_BACKOFF_SECONDS = 5.0
 _BEARER_AUTH_WORKERS = 8
 _BEARER_AUTH_EXECUTOR = ThreadPoolExecutor(max_workers=_BEARER_AUTH_WORKERS, thread_name_prefix="mlflow-oidc-bearer-auth")
 _BEARER_AUTH_MAX_QUEUED = 64
+# Most flights one request will wait out before giving up (it is bounded by the deadline too).
+_MAX_FLIGHT_WAITS = 32
 _bearer_pending = 0
 _bearer_pending_lock = threading.Lock()
 
@@ -221,8 +223,8 @@ def _load_jwks(
     force_refresh: bool,
     label: str,
     direct: bool = False,
-    verify=None,
-    auth_token: Optional[str] = None,
+    verify: Union[bool, str, None, Callable[[], Union[bool, str]]] = None,
+    auth_token: Union[str, None, Callable[[], Optional[str]]] = None,
     scope: str = "default",
 ) -> dict:
     """Discovery-then-JWKS fetch, cached in ``cache`` under ``cache_key``.
@@ -363,7 +365,7 @@ def _abandon_flight(flight: _JwksFlight) -> None:
             pass
 
 
-def _run_as_leader(validator, token: str, flight: _JwksFlight):
+def _run_as_leader(validator: Callable[[str], Any], token: str, flight: _JwksFlight) -> Any:
     """Run ``validator(token)`` as the leader of ``flight``, releasing it whatever happens."""
     marker = _jwks_lead.set(flight)
     try:
@@ -378,14 +380,25 @@ def _jwks_wait_limit() -> float:
     return 2 * float(config.OIDC_HTTP_TIMEOUT_SECONDS) + 5
 
 
+class JwksFetchFailed(requests.exceptions.RequestException):
+    """Stands in for a fetch error that cannot be copied, so waiters still see a fetch failure (a 503, not a 401)."""
+
+
 def _copy_error(error: BaseException) -> BaseException:
-    """A fresh instance of ``error`` (same type, no traceback), so no two raisers share one."""
+    """A fresh instance of ``error`` (same type, no traceback), so no two raisers share one.
+
+    Parameters:
+        error: The exception a fetch failed with.
+
+    Returns:
+        A copy of it; when it cannot be copied, a :class:`JwksFetchFailed` that names its type.
+    """
     try:
         fresh = copy.copy(error)
         fresh.__traceback__ = None
         return fresh
     except Exception:
-        return RuntimeError(f"JWKS fetch failed: {type(error).__name__}")
+        return JwksFetchFailed(f"JWKS fetch failed: {type(error).__name__}")
 
 
 def _await_jwks_flight(flight: _JwksFlight, ignore_error: bool = False, deadline: Optional[float] = None) -> Optional[dict]:
@@ -424,7 +437,14 @@ def _await_jwks_flight(flight: _JwksFlight, ignore_error: bool = False, deadline
     return flight.result
 
 
-def _fetch_jwks(url: str, *, label: str, direct: bool, verify, auth_token: Optional[str]) -> dict:
+def _fetch_jwks(
+    url: str,
+    *,
+    label: str,
+    direct: bool,
+    verify: Union[bool, str, None, Callable[[], Union[bool, str]]],
+    auth_token: Union[str, None, Callable[[], Optional[str]]],
+) -> dict:
     """The network half of :func:`_load_jwks`. Never called with a lock held.
 
     Timeouts are essential: without them a hung IdP holds request threads until the OS-level TCP
@@ -963,7 +983,7 @@ async def _wait_flight_async(flight: _JwksFlight, timeout: float) -> None:
     loop = asyncio.get_running_loop()
     arrived = loop.create_future()
 
-    def wake(_future) -> None:
+    def wake(_future: Future) -> None:
         try:
             loop.call_soon_threadsafe(lambda: arrived.done() or arrived.set_result(None))
         except RuntimeError:  # the loop is gone; nobody is waiting
@@ -976,7 +996,7 @@ async def _wait_flight_async(flight: _JwksFlight, timeout: float) -> None:
         raise TimeoutError("timed out waiting for a JWKS fetch already in progress") from None
 
 
-async def validate_token_async(token: str, validator=None):
+async def validate_token_async(token: str, validator: Optional[Callable[[str], Any]] = None) -> Any:
     """Validate a bearer token without ever blocking the event loop or parking a pool thread.
 
     1. Try inline with :func:`jwks_offline`: a token whose keys are cached is validated right
@@ -1011,12 +1031,15 @@ async def validate_token_async(token: str, validator=None):
         raise JwksUnavailable(f"identity provider keys unavailable: {type(e).__name__}") from e
 
 
-async def _validate_token_async(token: str, validator):
+async def _validate_token_async(token: str, validator: Callable[[str], Any]) -> Any:
     """The body of :func:`validate_token_async`, before fetch failures are classified."""
     global _bearer_pending
     deadline = time.monotonic() + _jwks_wait_limit()
     lead = None
-    for _ in range(4):
+    # Wait out whatever is in flight and try again, as many times as it takes within the deadline
+    # (a cap guards against a pathological churn of flights). The last pass is always an attempt
+    # inline, never a wait: a token is refused as unavailable only if it still needs a fetch then.
+    for attempt in range(_MAX_FLIGHT_WAITS + 1):
         try:
             with jwks_offline():
                 return validator(token)
@@ -1024,13 +1047,16 @@ async def _validate_token_async(token: str, validator):
             if need.flight is None:
                 lead = need.lead
                 break
-            await _wait_flight_async(need.flight, deadline - time.monotonic())
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or attempt >= _MAX_FLIGHT_WAITS:
+                raise JwksUnavailable("identity provider keys not available yet") from None
+            await _wait_flight_async(need.flight, remaining)
     if lead is None:
-        # Still waiting on other callers' fetches after every retry, or told to fetch with nothing
-        # registered to lead: do not start an unleadered fetch in the pool. Not judged, not granted.
+        # Told to fetch with nothing registered to lead: do not start an unleadered fetch in the
+        # pool. Not judged, not granted.
         raise JwksUnavailable("identity provider keys not available yet")
 
-    def release(_future) -> None:
+    def release(_future: Future) -> None:
         global _bearer_pending
         with _bearer_pending_lock:
             _bearer_pending -= 1
@@ -1045,6 +1071,12 @@ async def _validate_token_async(token: str, validator):
         raise BearerAuthSaturated("too many bearer validations are waiting on the identity provider")
     # Submitted directly, and released by the future's own completion: a cancelled caller that
     # leaves a running validation behind keeps its slot until the thread is actually free.
-    work = _BEARER_AUTH_EXECUTOR.submit(_run_as_leader, validator, token, lead)
+    try:
+        work = _BEARER_AUTH_EXECUTOR.submit(_run_as_leader, validator, token, lead)
+    except BaseException as e:  # e.g. the executor was shut down: give back the slot and the flight
+        with _bearer_pending_lock:
+            _bearer_pending -= 1
+        _abandon_flight(lead)
+        raise AuthUnavailable("could not start the identity provider key fetch") from e
     work.add_done_callback(release)
     return await asyncio.wrap_future(work)

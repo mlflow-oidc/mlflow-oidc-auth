@@ -642,3 +642,75 @@ class TestNotJudgedIsRetryableNotInvalid:
                 with pytest.raises(auth.JwksUnavailable):
                     await auth.validate_token_async("t", validator)
         assert not submitted
+
+
+class TestWaitingOutManyFlights:
+    @pytest.mark.asyncio
+    async def test_a_chain_of_flights_still_ends_in_an_inline_success(self):
+        flights = [auth._JwksFlight() for _ in range(6)]
+        for f in flights:
+            f.future.set_result(None)  # each is already over: waiting returns at once
+        calls = []
+
+        def validator(token):
+            calls.append(1)
+            if len(calls) <= len(flights):
+                raise auth.JwksNeedsFetch("in flight", flight=flights[len(calls) - 1])
+            return {"sub": "valid"}
+
+        assert await auth.validate_token_async("t", validator) == {"sub": "valid"}
+        assert len(calls) == len(flights) + 1
+
+    @pytest.mark.asyncio
+    async def test_still_needing_a_fetch_after_the_deadline_is_unavailable(self, monkeypatch):
+        monkeypatch.setattr(auth.config, "OIDC_HTTP_TIMEOUT_SECONDS", -2.5)  # a deadline that has already passed
+
+        def validator(token):
+            raise auth.JwksNeedsFetch("in flight", flight=auth._JwksFlight())
+
+        with pytest.raises(auth.JwksUnavailable):
+            await auth.validate_token_async("t", validator)
+
+
+class TestSubmitFailureDoesNotStrandAnything:
+    @pytest.mark.asyncio
+    async def test_a_submit_that_raises_releases_the_slot_and_the_flight(self):
+        lead = auth._JwksFlight()
+        lead.key = ("test", "k")
+        auth._jwks_flights[lead.key] = lead
+
+        def validator(token):
+            raise auth.JwksNeedsFetch("miss", lead=lead)
+
+        before = auth._bearer_pending
+        with patch.object(auth._BEARER_AUTH_EXECUTOR, "submit", side_effect=RuntimeError("cannot schedule new futures after shutdown")):
+            with pytest.raises(auth.AuthUnavailable):
+                await auth.validate_token_async("t", validator)
+        assert auth._bearer_pending == before
+        assert not auth._jwks_flights
+
+
+def test_an_uncopyable_error_still_reads_as_a_fetch_failure():
+    class Uncopyable(requests.exceptions.ConnectionError):
+        def __copy__(self):
+            raise TypeError("no")
+
+    copied = auth._copy_error(Uncopyable("boom"))
+    assert isinstance(copied, requests.exceptions.RequestException) and "Uncopyable" in str(copied)
+
+
+@pytest.mark.asyncio
+async def test_an_uncopyable_fetch_error_still_gives_waiters_a_503_path():
+    class Uncopyable(requests.exceptions.ConnectionError):
+        def __copy__(self):
+            raise TypeError("no")
+
+    flight = auth._JwksFlight()
+    flight.error = Uncopyable("boom")
+    flight.done.set()
+
+    def validator(token):
+        return auth._await_jwks_flight(flight)
+
+    with pytest.raises(auth.JwksUnavailable):
+        await auth.validate_token_async("t", validator)
