@@ -1877,7 +1877,7 @@ class TestStoreOutagesAreUnavailableNotDecisions:
                 AuthMiddleware(MagicMock())._provision_and_bind(MagicMock(), {}, "a@example.com", "tok", False, False)
 
     def test_a_plugin_error_is_undecided_not_a_refusal(self):
-        provider = MagicMock(id="p1", audience="a", issuer="i", type="oidc")
+        provider = MagicMock(id="p1", audience="a", issuer="i", type="oidc", provisioning="jit")
         ok = MagicMock()
         ok.has_user.return_value = False
         with (
@@ -1903,7 +1903,7 @@ class TestHtmlUnavailableBody:
         assert response.body.decode() == f"<!doctype html><title>Service unavailable</title><h1>Service unavailable</h1><p>{mw._UNAVAILABLE_MESSAGE}</p>"
 
 
-class TestSaturationIsNotAnOracle:
+class TestSaturationAnswerIsUniform:
     """With a full verifier queue every basic request is the same 503, whatever the account is."""
 
     @staticmethod
@@ -2479,3 +2479,158 @@ class TestCredentialFilesThatCannotBeRead:
                         auth_module._fetch_jwks("https://idp/jwks", label="provider p1", direct=True, verify=verify, auth_token=token)
         errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
         assert len(errors) == 1, "logged once per window per source"
+
+
+class TestPluginCallsAreKeyedBySubject:
+    @pytest.mark.asyncio
+    async def test_two_subjects_for_one_username_never_share_groups(self):
+        from types import SimpleNamespace
+
+        provider = SimpleNamespace(id="default", type="oidc", audience="aud", issuer="iss", provisioning="jit")
+        seen = []
+
+        def plugin(plugin_name, token, kwargs):
+            seen.append(token)
+            threading.Event().wait(0.1)
+            return ["admins"] if token == "token-a" else ["staff"]
+
+        mw._plugin_inflight.clear()
+        with (
+            patch.object(mw.config, "OIDC_PROVISION_ON_BEARER_AUTH", True),
+            patch.object(mw.config, "OIDC_GROUP_DETECTION_PLUGIN", "plugin"),
+            patch.object(mw, "call_group_detection_plugin", plugin),
+        ):
+            a, b = await asyncio.gather(
+                mw._detect_groups(provider, "token-a", {"sub": "a"}, "same@example.com", False, "a"),
+                mw._detect_groups(provider, "token-b", {"sub": "b"}, "same@example.com", False, "b"),
+            )
+        assert sorted(seen) == ["token-a", "token-b"] and a == ["admins"] and b == ["staff"]
+
+    @pytest.mark.asyncio
+    async def test_a_cached_decline_is_not_reused_once_the_identity_would_create_the_account(self):
+        from types import SimpleNamespace
+
+        provider = SimpleNamespace(id="p1", interactive=True, type="oidc", audience="aud", issuer="iss", provisioning="jit")
+        provisions = []
+
+        async def auth_db_run(fn, *args, **kwargs):
+            if fn.__name__ == "_bearer_identity":
+                return "someone@example.com", True  # this identity would create the account
+            raise mw._NeedsProvisioning()
+
+        async def provision_run(fn, *args, **kwargs):
+            provisions.append(fn.__name__)
+            return True
+
+        async def validate(token, validator=None):
+            return {"email": "someone@example.com", "sub": "s1"}
+
+        mw._NOT_PROVISIONABLE.clear()
+        mw._NOT_PROVISIONABLE[("p1", "someone@example.com", "s1")] = True  # declined while nothing was being created
+        with (
+            patch.object(mw, "validate_token_async", validate),
+            patch.object(AuthMiddleware, "_provider_for", return_value=provider),
+            patch.object(mw.config.AUTH_PROVIDERS, "providers", [provider, SimpleNamespace(id="p2")]),
+            patch.object(mw.config, "OIDC_PROVISION_ON_BEARER_AUTH", True),
+            patch.object(mw.config, "OIDC_GROUP_DETECTION_PLUGIN", None),
+            patch.object(mw._AUTH_DB_POOL, "run", auth_db_run),
+            patch.object(mw._PROVISION_POOL, "run", provision_run),
+        ):
+            result = await AuthMiddleware(MagicMock())._authenticate_bearer_token("Bearer tok")
+        assert provisions == ["_provision_and_bind"], "the decline was not reused: the account is provisioned"
+        assert result[0] is True
+
+
+class TestANonJitProviderIsDeclinedAndRemembered:
+    @pytest.mark.asyncio
+    async def test_scim_provisioning_is_declined_cached_and_repeats_make_no_pool_hop(self):
+        from types import SimpleNamespace
+
+        provider = SimpleNamespace(id="default", interactive=True, type="oidc", audience="aud", issuer="iss", provisioning="scim", admin_source="groups")
+        plugin = MagicMock(return_value=["g"])
+        fake_store = MagicMock()
+        fake_store.has_user.return_value = False
+        provisions = []
+        real_run = mw._PROVISION_POOL.run
+
+        async def spy(fn, *args, **kwargs):
+            provisions.append(fn.__name__)
+            return await real_run(fn, *args, **kwargs)
+
+        async def validate(token, validator=None):
+            return {"email": "dir@example.com", "sub": "s1"}
+
+        mw._NOT_PROVISIONABLE.clear()
+        with contextlib.ExitStack() as stack:
+            for p in (
+                patch.object(mw, "validate_token_async", validate),
+                patch.object(AuthMiddleware, "_provider_for", return_value=provider),
+                patch.object(mw.config.AUTH_PROVIDERS, "providers", [provider]),
+                patch.object(mw.config, "OIDC_PROVISION_ON_BEARER_AUTH", True),
+                patch.object(mw.config, "OIDC_GROUP_DETECTION_PLUGIN", "plugin"),
+                patch.object(mw, "store", fake_store),
+                patch.object(mw, "call_group_detection_plugin", plugin),
+                patch("mlflow_oidc_auth.auth.resolve_token_provider", return_value=provider),
+                patch.object(mw._PROVISION_POOL, "run", spy),
+            ):
+                stack.enter_context(p)
+            for _ in range(5):
+                await AuthMiddleware(MagicMock())._authenticate_bearer_token("Bearer tok")
+        plugin.assert_not_called()
+        assert provisions == ["_provision_and_bind"] and ("default", "dir@example.com", "s1") in mw._NOT_PROVISIONABLE
+        assert mw._NOT_PROVISIONABLE[("default", "dir@example.com", "s1")] is True
+
+
+class TestACancelledCallerNeverRunsQueuedWork:
+    @pytest.mark.asyncio
+    async def test_bounded_pool(self):
+        from mlflow_oidc_auth.bounded_pool import BoundedPool
+
+        pool = BoundedPool(workers=1, name="t")
+        gate = threading.Event()
+        ran = []
+        blocker = asyncio.create_task(pool.run(gate.wait, 10))
+        await asyncio.sleep(0.1)
+        queued = asyncio.create_task(pool.run(lambda: ran.append(1)))
+        await asyncio.sleep(0.1)
+        queued.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await queued
+        gate.set()
+        await blocker
+        await asyncio.sleep(0.1)
+        assert ran == [] and pool._pending == 0
+
+    @pytest.mark.asyncio
+    async def test_basic_verifier(self):
+        from mlflow_oidc_auth import basic_auth_pool
+
+        gate = threading.Event()
+        ran = []
+        blocker = basic_auth_pool._BASIC_AUTH_EXECUTOR.submit(gate.wait, 10)
+        queued = asyncio.create_task(basic_auth_pool._run_on_verifier(lambda: ran.append(1)))
+        await asyncio.sleep(0.1)
+        queued.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await queued
+        gate.set()
+        blocker.result(5)
+        await asyncio.sleep(0.1)
+        assert ran == [] and basic_auth_pool._pending == 0
+
+
+class TestACandidateThatPassedTheCheckIsNotRefusedLater:
+    @pytest.mark.asyncio
+    async def test_the_bound_is_not_looked_at_again_after_the_lookup(self):
+        from mlflow_oidc_auth import basic_auth_pool
+
+        def lookup(username, password):
+            basic_auth_pool._pending = 99  # other requests passed the same check meanwhile: the queue is "full" now
+            return "candidate"
+
+        try:
+            with patch.object(basic_auth_pool.config, "BASIC_AUTH_MAX_QUEUED", 1):
+                outcome = await basic_auth_pool.verify_basic_credential_staged(lookup, lambda c, p: TokenCheck.OK, lambda u, p: TokenCheck.OK, "alice", "pw")
+        finally:
+            basic_auth_pool._pending = 0
+        assert outcome is TokenCheck.OK, "a candidate and a junk credential that passed the same check are answered alike (a small overshoot is allowed)"

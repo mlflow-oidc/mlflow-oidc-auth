@@ -133,11 +133,14 @@ class BoundedPool:
         # Retrieved on every path, however the wait ends (an outer cancel included): the outcome is never left unread.
         work.add_done_callback(_retrieve)
         waiting.add_done_callback(_consume)
-        if timeout is None:
-            return await waiting
         try:
+            if timeout is None:
+                return await waiting
             # Shielded: giving up on the wait must not cancel the worker's future, which still has to finish.
             return await asyncio.wait_for(asyncio.shield(waiting), timeout)
+        except asyncio.CancelledError:
+            work.cancel()  # the caller is gone (a client disconnect): work that has not started never runs; a running call finishes
+            raise
         except asyncio.TimeoutError:
             # Work that has not started is withdrawn (it would only run for a caller that has gone); work
             # that has keeps running to its end. Whatever it ends with is retrieved, so nothing is left unretrieved.

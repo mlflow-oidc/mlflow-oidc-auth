@@ -156,7 +156,7 @@ class AuthUnavailable(Exception):
     Retryable: the middleware answers 503 with ``Retry-After`` rather than 401, so a client does
     not discard a good token because the identity provider is struggling. Raised only for the key
     fetch path (a failed or slow fetch, a full pool) — never for anything about the token itself,
-    so a forged, expired or malformed token stays a 401.
+    so an invalid, expired or malformed token stays a 401.
     """
 
 
@@ -471,7 +471,13 @@ def _jwks_wait_limit() -> float:
 
 
 class JwksFetchPermanent(Exception):
-    """The key source is misconfigured or serves garbage: retrying cannot help, so tokens are refused (401), never a 503."""
+    """The key source is misconfigured: retrying cannot help, so tokens are refused (401), never a 503.
+
+    Attributes:
+        status: The HTTP status the key source answered (a 3xx or a 4xx), when that is the fault.
+    """
+
+    status = None
 
 
 class JwksFetchFailed(requests.exceptions.RequestException):
@@ -647,9 +653,11 @@ def _fetch_jwks(
         raise
     except requests.exceptions.HTTPError as e:
         status = getattr(getattr(e, "response", None), "status_code", None)
-        failure = JwksFetchFailed(f"JWKS source answered {status or 'with an error'}")
-        failure.status = status if isinstance(status, int) else None
-        _log_transient_fetch_fault(label, failure)  # any non-2xx answer is the source's state: not judged
+        failure = _status_fault(status)
+        if isinstance(failure, JwksFetchPermanent):
+            _log_permanent_fetch_fault(label, failure)
+        else:
+            _log_transient_fetch_fault(label, failure)
         raise failure from e
     except (requests.exceptions.RequestException, ValueError) as e:
         # A fault that retrying cannot fix (a bad URL, a 4xx, a body that is not JSON): the token is
@@ -742,6 +750,26 @@ def _ssl_fault_is_permanent(error: BaseException) -> bool:
     return False
 
 
+def _status_fault(status: Optional[int]) -> BaseException:
+    """The fault for a key source's non-2xx answer.
+
+    A redirect, or a 4xx other than 408, 425 and 429, is what a wrong URL looks like: it fails fast as
+    :class:`JwksFetchPermanent` (tokens are refused with a 401 and the operator sees an ERROR line naming the
+    status, once per window). A 5xx, 408, 425, 429 or an unknown status is the source's current state, not a
+    verdict on a token: :class:`JwksFetchFailed` (a retryable 503).
+
+    Parameters:
+        status: The HTTP status, or None when the answer carried none.
+
+    Returns:
+        The exception to raise.
+    """
+    wrong_url = isinstance(status, int) and 300 <= status < 500 and status not in _TRANSIENT_STATUSES
+    failure: BaseException = JwksFetchPermanent(f"JWKS source answered {status}") if wrong_url else JwksFetchFailed(f"JWKS source answered {status}")
+    failure.status = status if isinstance(status, int) else None  # type: ignore[attr-defined]
+    return failure
+
+
 def _get_json(url: str, **kwargs: Any) -> Any:
     """GET ``url`` (never following redirects) and decode its JSON body, classifying failures.
 
@@ -753,19 +781,14 @@ def _get_json(url: str, **kwargs: Any) -> Any:
         The decoded body.
 
     Raises:
-        JwksFetchFailed: Any non-2xx answer (``status`` is set): retryable, and logged at ERROR when it
-            looks like a wrong URL (a 3xx or a 4xx other than 408, 425, 429).
-        JwksFetchFailed: Also a 2xx body that is not JSON (no status): retryable, logged at ERROR (throttled).
+        JwksFetchPermanent: A 3xx, or a 4xx other than 408, 425 and 429 (``status`` is set): a wrong URL.
+        JwksFetchFailed: A 5xx, 408, 425 or 429 answer (``status`` is set): retryable. Also a 2xx body that is not JSON (no status): retryable, logged at ERROR (throttled).
         requests.exceptions.RequestException: Transport failures, classified by the caller.
     """
     response = http_client.get(url, allow_redirects=False, **kwargs)
     status = getattr(response, "status_code", 200)
     if isinstance(status, int) and not 200 <= status < 300:
-        # Any non-2xx answer is the source's current state, not a verdict on a token: not judged (503). A 4xx
-        # or a redirect is what a wrong URL looks like, so the fetch's handler logs it at ERROR (throttled).
-        failure = JwksFetchFailed(f"JWKS source answered {status}")
-        failure.status = status
-        raise failure
+        raise _status_fault(status)
     try:
         return response.json()
     except ValueError as e:  # includes requests' JSONDecodeError: an HTML or truncated body
@@ -787,13 +810,7 @@ def _log_transient_fetch_fault(label: str, error: BaseException) -> None:
         loud = last is None or now - last >= 60.0
         if loud:
             _fetch_fault_log[("transient", label)] = now
-    status = getattr(error, "status", None)
-    wrong_url = isinstance(status, int) and 300 <= status < 500 and status not in _TRANSIENT_STATUSES
-    if wrong_url:
-        message, args = "The key source for %s answered %s; check the URL", (label, status)
-    else:
-        message, args = "Failed to fetch JWKS for %s: %s", (label, error)
-    logger.log(logging.ERROR if loud else logging.DEBUG, message, *args)
+    logger.log(logging.ERROR if loud else logging.DEBUG, "Failed to fetch JWKS for %s: %s", label, error)
 
 
 def _log_permanent_fetch_fault(label: str, error: BaseException) -> None:
@@ -804,7 +821,10 @@ def _log_permanent_fetch_fault(label: str, error: BaseException) -> None:
         loud = last is None or now - last >= 60.0
         if loud:
             _fetch_fault_log[label] = now
-    if loud:
+    status = getattr(error, "status", None)
+    if loud and status is not None:
+        logger.error("The key source for %s answered %s; check the URL (tokens are refused until it is fixed)", label, status)
+    elif loud:
         logger.error("JWKS source for %s cannot be used (not retryable, tokens are refused): %s", label, type(error).__name__)
     else:
         logger.debug("JWKS source for %s still cannot be used: %s", label, type(error).__name__)
@@ -1267,7 +1287,7 @@ def _may_predate_rotation(token: str, error: BaseException, fetched_wall: Option
     before the fetch (less the skew) was signed, if at all, before the held keys were fetched: with a
     known ``kid`` the signature is wrong, with an unknown one the key is retired. Either is a 401, as is a
     known ``kid`` with no ``iat`` / ``nbf`` at all. The claims are read unverified, only to choose between
-    two refusals, so a forged value can at worst turn a 401 into a retryable 503.
+    two refusals, so an unverified value can at worst turn a 401 into a retryable 503.
 
     Parameters:
         token: The compact JWT.
@@ -1301,7 +1321,7 @@ _bad_signature_log_lock = threading.Lock()
 
 
 def _log_bad_signature(provider) -> None:
-    """A bad signature: ERROR once per window per issuer, DEBUG after (anyone can send forged tokens).
+    """A bad signature: ERROR once per window per issuer, DEBUG after (any caller can send a token with a bad signature).
 
     Parameters:
         provider: The provider whose keys rejected the token.

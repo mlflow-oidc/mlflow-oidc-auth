@@ -246,10 +246,10 @@ async def _run_group_plugin(token: str, payload) -> object:
     return value
 
 
-_plugin_inflight: dict = {}  # (provider id, username) -> the shared outcome of the call in flight; touched on the event loop only
+_plugin_inflight: dict = {}  # (provider id, username, subject) -> the shared outcome of the call in flight; touched on the event loop only
 
 
-async def _detect_groups(provider, token: str, payload, username: str, exists: bool) -> object:
+async def _detect_groups(provider, token: str, payload, username: str, exists: bool, subject: str = "") -> object:
     """Groups for a first-use provisioning: computed once, and only when the plugin's answer can matter.
 
     The plugin is not called when no decision could use its answer: the account already exists (it is being
@@ -263,6 +263,8 @@ async def _detect_groups(provider, token: str, payload, username: str, exists: b
         payload: The validated claims.
         username: The account being provisioned.
         exists: The lock-free pass already found the row.
+        subject: The token's stripped ``sub``. Calls are shared per ``(provider, username, subject)``: two
+            identities that derive one username never share an outcome.
 
     Returns:
         The normalized group names; :data:`_UNSET` when no plugin is configured (the claims decide);
@@ -282,7 +284,7 @@ async def _detect_groups(provider, token: str, payload, username: str, exists: b
         or getattr(provider, "provisioning", None) != "jit"
     ):
         return _SKIPPED
-    key = (provider.id, username)
+    key = (provider.id, username, subject)
     shared = _plugin_inflight.get(key)
     if shared is not None:
         try:
@@ -675,7 +677,7 @@ def _claimed_for_record(username: str, known_account: bool) -> str:
 # window are suppressed; the denial itself still happens every time and is still visible in the
 # request log.
 #
-# Bounded as well as time-limited: an attacker rotating usernames must not be able to grow this
+# Bounded as well as time-limited: a client rotating usernames must not be able to grow this
 # without limit. Eviction only costs a duplicate audit entry, never a missed denial.
 DENIAL_AUDIT_WINDOW_SECONDS = 60
 _denial_audit_seen: TTLCache = TTLCache(maxsize=1024, ttl=DENIAL_AUDIT_WINDOW_SECONDS)
@@ -683,7 +685,7 @@ _denial_audit_lock = threading.Lock()
 
 
 # Failed basic-auth credentials (#244) get their own bounded cache and a global budget. The claimed
-# username is attacker-chosen, so sharing ``_denial_audit_seen`` would let someone rotating names
+# username is chosen by the caller, so sharing ``_denial_audit_seen`` would let someone rotating names
 # evict the entries that suppress repeats of real denials (revoked sessions, deactivated users),
 # and an unbounded stream of distinct names would otherwise flood the audit log.
 BAD_CREDENTIALS_AUDIT_BUDGET = 30  # events per window across made-up (redacted) names
@@ -709,7 +711,7 @@ def _new_bad_credentials_state() -> dict:
 
 
 # Two independent budgets. Failures for names that are real accounts are the ones an operator
-# most needs to see (a guessing run against someone); failures for made-up names cost an attacker
+# most needs to see (repeated failures against one account); failures for made-up names cost a caller
 # nothing to produce, and must not be able to use up the budget that hides the former.
 _bad_credentials_state = {"known": _new_bad_credentials_state(), "unknown": _new_bad_credentials_state()}
 
@@ -1322,7 +1324,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         except Exception as audit_error:  # an audit failure must never change the answer
             logger.debug("Recording failed basic-auth credentials failed: %s", type(audit_error).__name__)
         # The same generic answer whatever the reason: telling "no such token" from
-        # "wrong secret" from "expired" would let a caller enumerate accounts.
+        # "wrong secret" from "expired" would tell a caller which accounts exist.
         return False, None, "Invalid basic auth credentials"
 
     @staticmethod
@@ -1506,6 +1508,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
             logger.debug("Not provisioning %s here; a service account is handled on its own path", username)
             return _PROVISIONED
 
+        # Decided before any group is read (and before the plugin is called): a decline that needs no groups.
+        # Login creates an unknown user only for a provider whose provisioning is ``jit``; with
+        # ``scim`` the directory decides who exists, and a token must not either.
+        if provider.provisioning != "jit":
+            logger.info(
+                "Not provisioning %s: provider '%s' has provisioning '%s' (parity with interactive login)", username, provider.id, provider.provisioning
+            )
+            return _DECLINED
+
         # Derive groups from the token, mirroring the login flow's group resolution. A plugin
         # that declares a ``token_response`` parameter also receives the validated claims under
         # ``claims``; a plugin written against the original single-argument signature is
@@ -1536,14 +1547,6 @@ class AuthMiddleware(BaseHTTPMiddleware):
         admission = None if may_be_admin else admitting_rule(user_groups, config.OIDC_GROUP_NAME, config.OIDC_GROUP_NAME_PATTERN)
         if not may_be_admin and admission is None:
             logger.info("Bearer user %s is in no authorized group; not provisioning (parity with interactive login)", username)
-            return _DECLINED
-
-        # Login creates an unknown user only for a provider whose provisioning is ``jit``; with
-        # ``scim`` the directory decides who exists, and a token must not either.
-        if provider.provisioning != "jit":
-            logger.info(
-                "Not provisioning %s: provider '%s' has provisioning '%s' (parity with interactive login)", username, provider.id, provider.provisioning
-            )
             return _DECLINED
 
         # Admin is conferred from a token only when the operator has explicitly opted in as well.
@@ -1813,12 +1816,14 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     subject = payload.get("sub")
                     refused = (provider.id if provider is not None else "", username, subject.strip() if isinstance(subject, str) else "")
                     remembered = _NOT_PROVISIONABLE.get(refused, _UNSET)  # one lookup: the entry can expire between two
-                    if remembered is not _UNSET:
+                    # A remembered refusal (False) holds for either; a remembered decline (True) was a decision made
+                    # while nothing was being created, and does not stand once the identity would create the account.
+                    if remembered is not _UNSET and not (remembered is True and creating):
                         bound = remembered  # decided a moment ago: no hop, no plugin call, the same answer
                     else:
                         try:
                             # The plugin first: on its own daemon thread, outside any stripe, never on a pool worker.
-                            groups = await _detect_groups(provider, token, payload, username, needs.exists)
+                            groups = await _detect_groups(provider, token, payload, username, needs.exists, refused[2])
                             bound = await _PROVISION_POOL.run(
                                 self._provision_and_bind, provider, payload, username, token, creating, True, groups, timeout=PROVISION_WAIT_SECONDS
                             )

@@ -72,12 +72,24 @@ def _timed(check: Callable[[str, str], Any], username: str, password: str) -> Tu
     return check(username, password), began
 
 
-async def _run_on_verifier(fn: Callable[..., Any], *args: Any) -> Any:
-    """Run ``fn`` on the single verification thread, or raise :class:`BasicAuthSaturated` when its queue is full."""
+async def _run_on_verifier(fn: Callable[..., Any], *args: Any, enforce_bound: bool = True) -> Any:
+    """Run ``fn`` on the single verification thread, or raise :class:`BasicAuthSaturated` when its queue is full.
+
+    Parameters:
+        fn: The work.
+        args: Its arguments.
+        enforce_bound: False for a candidate that already passed the saturation check before its lookup: it is
+            enqueued without a second look at the bound, so the queue can exceed ``BASIC_AUTH_MAX_QUEUED`` by
+            the number of requests that passed that check while it was being looked up. A refusal here would
+            make a real candidate's answer differ from a junk credential's.
+
+    Raises:
+        BasicAuthSaturated: The queue is full (``enforce_bound``), or the work was not done in time.
+    """
     global _pending
     with _pending_lock:
         limit = int(config.BASIC_AUTH_MAX_QUEUED)
-        if limit > 0 and _pending >= 1 + limit:
+        if enforce_bound and limit > 0 and _pending >= 1 + limit:
             raise BasicAuthSaturated("too many basic-auth verifications are waiting")
         _pending += 1
 
@@ -101,12 +113,15 @@ async def _run_on_verifier(fn: Callable[..., Any], *args: Any) -> Any:
     try:
         # Shielded: giving up must not cancel the worker's future, which still has to finish and release its slot.
         return await asyncio.wait_for(asyncio.shield(waiting), BASIC_AUTH_WAIT_SECONDS)
+    except asyncio.CancelledError:
+        work.cancel()  # the client went away: a verification that has not started never runs
+        raise
     except asyncio.TimeoutError:
         work.cancel()  # not started: dropped; running: left to finish
         raise BasicAuthSaturated("a basic-auth verification did not start or finish in time") from None
 
 
-async def verify_basic_credential(check: Callable[[str, str], Any], username: str, password: str) -> Any:
+async def verify_basic_credential(check: Callable[[str, str], Any], username: str, password: str, enforce_bound: bool = True) -> Any:
     """Verify one basic-auth credential without blocking the loop or starving other verifications.
 
     Parameters:
@@ -120,7 +135,7 @@ async def verify_basic_credential(check: Callable[[str, str], Any], username: st
     Raises:
         BasicAuthSaturated: The verification queue is full.
     """
-    outcome, began = await _run_on_verifier(_timed, check, username, password)
+    outcome, began = await _run_on_verifier(_timed, check, username, password, enforce_bound=enforce_bound)
     if not outcome:
         remaining = legacy_padding_seconds() - (time.perf_counter() - began)
         if remaining > 0:
@@ -159,16 +174,17 @@ async def verify_basic_credential_staged(
         The outcome (truthy only when valid).
 
     Raises:
-        AuthUnavailable: :class:`BasicAuthSaturated` (the verification queue is full, checked before the lookup and again for a candidate) or
+        AuthUnavailable: :class:`BasicAuthSaturated` (the verification queue is full, checked once before the lookup) or
             :class:`~mlflow_oidc_auth.bounded_pool.AuthPoolSaturated` (the lookup queue is full): not judged.
     """
-    # Saturation is decided before the lookup, and again for a candidate below: with a full queue every
-    # request (junk included) is the same 503, so the answer says nothing about the account.
+    # Saturation is decided once, before the lookup: with a full queue every request (junk included) is the same
+    # 503, so the answer says nothing about the account. A request that passed is then enqueued without a
+    # second look at the bound (a small overshoot, by the requests that passed while it was being looked up).
     if verifier_saturated():
         raise BasicAuthSaturated("too many basic-auth verifications are waiting")
     found, looked_up = await _LOOKUP_POOL.run(_timed_seconds, lookup, username, password, timeout=BASIC_AUTH_WAIT_SECONDS)
     if found is RUN_UNSPLIT:
-        return await verify_basic_credential(unsplit, username, password)
+        return await verify_basic_credential(unsplit, username, password, enforce_bound=False)
     if isinstance(found, TokenCheck):
         # Junk: nothing to hash. Look like one real verification with a timer (no thread, no connection),
         # then pad to the legacy cost like any other failure.
@@ -178,7 +194,7 @@ async def verify_basic_credential_staged(
         if remaining > 0:
             await asyncio.sleep(remaining)
         return found
-    outcome, verified = await _run_on_verifier(_timed_seconds, verify, found, password)
+    outcome, verified = await _run_on_verifier(_timed_seconds, verify, found, password, enforce_bound=False)
     if not outcome:
         remaining = legacy_padding_seconds() - (looked_up + verified)
         if remaining > 0:

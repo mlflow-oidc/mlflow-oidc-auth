@@ -355,7 +355,7 @@ class TestRequestHelpersFastAPI(unittest.TestCase):
 
 
 class TestUnprotectedPrefixesAreNotAnAuthenticationPath:
-    """Behind a prefix the middleware does not protect, a credential header authenticates nothing (as on main)."""
+    """Behind a prefix the middleware does not protect, a credential header authenticates nothing without the middleware's verification."""
 
     def _app(self):
         from fastapi import Depends, FastAPI
@@ -374,7 +374,7 @@ class TestUnprotectedPrefixesAreNotAnAuthenticationPath:
 
         return app
 
-    def test_a_basic_header_does_not_authenticate_even_with_a_valid_looking_admin(self):
+    def test_a_basic_header_on_an_unprotected_prefix_authenticates_nothing_without_middleware_verification(self):
         from fastapi.testclient import TestClient
 
         with (

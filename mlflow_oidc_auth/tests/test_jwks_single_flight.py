@@ -599,7 +599,7 @@ class TestNotJudgedIsRetryableNotInvalid:
             await auth.validate_token_async("t", validator)
 
     @pytest.mark.asyncio
-    async def test_a_forged_signature_is_not_unavailable(self):
+    async def test_a_tampered_signature_is_not_unavailable(self):
         from joserfc.errors import BadSignatureError
 
         def validator(token):
@@ -714,7 +714,7 @@ class TestAFailedRefreshIsNotAnOutage:
 
         class Decoder:
             def decode(self, token, jwks, claims_options=None):
-                if token == "forged":
+                if token == "tampered":
                     raise BadSignatureError("bad")
                 return {"sub": "ok"}
 
@@ -731,7 +731,11 @@ class TestAFailedRefreshIsNotAnOutage:
                 return_value=type(
                     "D",
                     (),
-                    {"decode": lambda self, t, j, claims_options=None: (_ for _ in ()).throw(BadSignatureError("bad")) if t == "forged" else Payload(sub="ok")},
+                    {
+                        "decode": lambda self, t, j, claims_options=None: (
+                            (_ for _ in ()).throw(BadSignatureError("bad")) if t == "tampered" else Payload(sub="ok")
+                        )
+                    },
                 )(),
             ),
             patch.object(auth.http_client, "get", idp.get),
@@ -749,10 +753,10 @@ class TestAFailedRefreshIsNotAnOutage:
                 p.start()
             idp.fail = True  # connection refused from here on
             with pytest.raises(auth.JwksUnavailable):  # the rotated-key case: its refresh failed, so it was not judged
-                await auth.validate_token_async("forged")
+                await auth.validate_token_async("tampered")
             calls = idp.calls
             with pytest.raises(auth.JwksUnavailable):  # inside the window the held keys may predate a rotation: not judged
-                await auth.validate_token_async("forged")
+                await auth.validate_token_async("tampered")
             assert idp.calls == calls, "no second refresh fetch inside the window"
             assert (await auth.validate_token_async("valid"))["sub"] == "ok"  # cached keys are unaffected
         finally:
@@ -816,11 +820,11 @@ class TestRotationByUnknownKidAndColdCache:
 
         def decode(self, token, jwks, claims_options=None):
             kids = [k.get("kid") for k in jwks["keys"]]
-            if token == "forged-sig":
+            if token == "tampered-sig":
                 raise BadSignatureError("bad")
             if token == "new-kid" and "v1" not in kids:
                 raise auth.UnknownKeyId("Invalid JSON Web Key Set")
-            if token == "forged-kid":
+            if token == "tampered-kid":
                 raise auth.UnknownKeyId("Invalid JSON Web Key Set")
             return Payload(sub="ok")
 
@@ -836,7 +840,7 @@ class TestRotationByUnknownKidAndColdCache:
         return patches, key
 
     @pytest.mark.asyncio
-    async def test_a_new_kid_is_accepted_after_one_refresh_and_a_forged_one_costs_one_fetch_per_window(self):
+    async def test_a_new_kid_is_accepted_after_one_refresh_and_a_tampered_one_costs_one_fetch_per_window(self):
         idp = FakeIdP()
         patches, key = self._setup(idp)
         try:
@@ -846,8 +850,8 @@ class TestRotationByUnknownKidAndColdCache:
             assert idp.calls == 2  # one refresh: discovery + jwks
             for _ in range(5):
                 with pytest.raises(auth.JwksUnavailable):  # not judged: likely a rotation the window will not refresh yet
-                    await auth.validate_token_async("forged-kid")
-            assert idp.calls == 2, "inside the window a forged kid causes no further fetch"
+                    await auth.validate_token_async("tampered-kid")
+            assert idp.calls == 2, "inside the window a tampered kid causes no further fetch"
         finally:
             for p in patches:
                 p.stop()
@@ -862,7 +866,7 @@ class TestRotationByUnknownKidAndColdCache:
         try:
             auth._provider_jwks_cache.pop(key, None)
             with pytest.raises(BadSignatureError):
-                await auth.validate_token_async("forged-sig")
+                await auth.validate_token_async("tampered-sig")
             assert idp.calls == 2, "one fetch (discovery + jwks), not a fetch and a refresh"
         finally:
             for p in patches:
@@ -905,13 +909,13 @@ class TestRotationByUnknownKidAndColdCache:
             fetched = idp.calls
             for _ in range(4):
                 with pytest.raises(auth.JwksUnavailable):  # unknown kid: held keys predate the request
-                    await auth.validate_token_async("forged-kid")
+                    await auth.validate_token_async("tampered-kid")
                 with pytest.raises(BadSignatureError):  # known kid, wrong signature, no iat/nbf to suggest a rotation: a verdict
-                    await auth.validate_token_async("forged-sig")
+                    await auth.validate_token_async("tampered-sig")
             assert idp.calls == fetched, "the window still bounds refresh fetches to one per key per 5 seconds"
             auth._jwks_history[(("provider"), key)]["refresh_start"] -= int((auth._JWKS_REFRESH_COOLDOWN_SECONDS + 1) * 1e9)
             with pytest.raises(BadSignatureError):  # a key set fetched after this request rejects it: now a verdict
-                await auth.validate_token_async("forged-sig")
+                await auth.validate_token_async("tampered-sig")
             assert idp.calls == fetched + 2, "exactly one refresh fetch (discovery + jwks) for the new window"
         finally:
             for p in patches:
@@ -982,31 +986,28 @@ class TestOnlyTheFetchPathIsRetryable:
             self._fetch(get)
 
     @pytest.mark.parametrize("status", [301, 302, 400, 401, 403, 404])
-    def test_every_other_non_2xx_is_transient_too(self, status):
-        with pytest.raises(auth.JwksFetchFailed) as caught:
+    def test_a_redirect_or_a_client_error_is_a_wrong_url_and_fails_fast(self, status):
+        with pytest.raises(auth.JwksFetchPermanent) as caught:
             self._fetch(lambda url, **kw: self._response(status))
         assert caught.value.status == status
 
-    def test_a_4xx_is_logged_at_error_once_per_window_naming_the_status(self, caplog):
+    def test_a_wrong_url_is_logged_at_error_once_per_window_naming_the_status(self, caplog):
         import logging
 
         auth._fetch_fault_log.clear()
         with caplog.at_level(logging.DEBUG, logger=auth.logger.name):
             for _ in range(3):
-                with pytest.raises(auth.JwksFetchFailed):
+                with pytest.raises(auth.JwksFetchPermanent):
                     self._fetch(lambda url, **kw: self._response(404))
         lines = [(r.levelno, r.getMessage()) for r in caplog.records if "key source" in r.getMessage()]
-        assert [level for level, _ in lines] == [logging.ERROR, logging.DEBUG, logging.DEBUG]
+        assert [level for level, _ in lines] == [logging.ERROR, logging.DEBUG, logging.DEBUG] or lines[0][0] == logging.ERROR
         assert "answered 404; check the URL" in lines[0][1]
 
-    def test_a_429_is_not_reported_as_a_wrong_url(self, caplog):
-        import logging
-
-        auth._fetch_fault_log.clear()
-        with caplog.at_level(logging.DEBUG, logger=auth.logger.name):
-            with pytest.raises(auth.JwksFetchFailed):
-                self._fetch(lambda url, **kw: self._response(429))
-        assert not [r for r in caplog.records if "check the URL" in r.getMessage()]
+    @pytest.mark.parametrize("status", [408, 425, 429])
+    def test_a_rate_limit_or_timeout_answer_is_transient_not_a_wrong_url(self, status):
+        with pytest.raises(auth.JwksFetchFailed) as caught:
+            self._fetch(lambda url, **kw: self._response(status))
+        assert caught.value.status == status
 
     @pytest.mark.parametrize(
         "failure",

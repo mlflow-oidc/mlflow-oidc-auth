@@ -66,7 +66,7 @@ synchronous HTTP off the loop (#244). That is at most one validation per key, so
 rarely busy. A token that could not be judged because its keys could not be had (the pool and
 its queue of 64 are full, the fetch failed or timed out, or a wait for another caller's fetch ran
 out) gets a retryable `503 TEMPORARILY_UNAVAILABLE` with `Retry-After`, not a 401, and is never
-admitted unvalidated; bad, expired and forged tokens stay 401. A cluster's CA and service-account token are read only when a fetch
+admitted unvalidated; bad, expired and tampered tokens stay 401. A cluster's CA and service-account token are read only when a fetch
 actually happens, not on a cache hit.
 On a miss the fetch is single-flight per key: one IdP request however many requests miss at once.
 A refresh after a bad signature or an unknown `kid` only accepts keys from a fetch that began after

@@ -83,8 +83,8 @@ MAX_TOKEN_LIFETIME = timedelta(days=366)
 #: turn every basic-authenticated read into a write; to the minute is all an operator needs to
 #: tell a live token from a forgotten one.
 LAST_USED_RESOLUTION_SECONDS = 60
-# A verification that ends this long after its lookup (a queue wait, a slow hash) re-checks the row even when its
-# ``last_used_at`` is fresh: the revocation window is then wider than the budgeted statements assume.
+# A verification that ends this long after its lookup (a queue wait, a slow hash) re-reads the row even when its
+# ``last_used_at`` is fresh (a read, never a write): the revocation window is then wider than the budgeted statements assume.
 STALE_LOOKUP_SECONDS = 1.0
 
 MAX_NAME_LENGTH = 255
@@ -411,12 +411,12 @@ class TokenCheck(str, Enum):
 
     Truthy only for ``OK``, so callers that only need a yes/no keep working. The failure reasons
     exist for the operator's audit trail and debug log (#244); they must never reach the client,
-    where "unknown token" versus "wrong secret" would be a user-enumeration oracle.
+    where "unknown token" versus "wrong secret" would tell a caller which accounts exist.
     """
 
     OK = "ok"
     MALFORMED = "malformed"
-    UNKNOWN_USER = "unknown_user"  # no such account: the claimed username is attacker-typed text
+    UNKNOWN_USER = "unknown_user"  # no such account: the claimed username is caller-typed text
     UNKNOWN = "unknown_token"  # the account exists but holds no token with the presented prefix
     MISMATCH = "hash_mismatch"
     EXPIRED = "expired"
@@ -714,7 +714,7 @@ class UserTokenRepository:
 
         One indexed lookup — by prefix, or for a carried-over secret by being the user's one
         prefix-less row. The prefix is not secret, so an early return for an unknown one leaks
-        nothing an attacker could not read off a token they hold. The session is closed before this
+        nothing the holder of a token cannot already read off it. The session is closed before this
         returns, so no hashing ever holds a connection, and a credential that matches nothing
         (junk) costs this one cheap query and no hash. Whether the account may authenticate at all
         (``active``) is decided by the caller, on the profile it reads anyway.
@@ -769,8 +769,7 @@ class UserTokenRepository:
             return TokenCheck.MISMATCH
         if candidate.expires_at <= now:
             return TokenCheck.EXPIRED
-        stale = time.monotonic() - candidate.looked_up_at > STALE_LOOKUP_SECONDS
-        if stale or candidate.last_used_at is None or (now - candidate.last_used_at).total_seconds() >= LAST_USED_RESOLUTION_SECONDS:
+        if candidate.last_used_at is None or (now - candidate.last_used_at).total_seconds() >= LAST_USED_RESOLUTION_SECONDS:
             with self._Session(read_only=False) as session:
                 # Matched on the hash as well as the id: a token revoked or replaced since the lookup
                 # (rotation deletes the row and writes a new one) updates nothing, and is refused.
@@ -780,5 +779,15 @@ class UserTokenRepository:
                     .update({SqlUserToken.last_used_at: now}, synchronize_session=False)
                 )
             if not updated:
+                return TokenCheck.UNKNOWN
+        elif time.monotonic() - candidate.looked_up_at > STALE_LOOKUP_SECONDS:
+            # A long wait since the lookup (a queue, a slow hash): the use is not due to be written, but the row
+            # is read again, so a token revoked in the meantime is refused. A read only; writes stay at most
+            # once per LAST_USED_RESOLUTION_SECONDS.
+            with self._Session(read_only=True) as session:
+                still_there = (
+                    session.query(SqlUserToken.id).filter(SqlUserToken.id == candidate.token_id, SqlUserToken.token_hash == candidate.token_hash).first()
+                )
+            if still_there is None:
                 return TokenCheck.UNKNOWN
         return TokenCheck.OK
