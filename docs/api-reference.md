@@ -536,7 +536,7 @@ lifecycle-stage check, or a lookup failure), not only an artifact-deletion failu
 the experiment is kept too (MLflow's own run/experiment relationship cascades a hard delete onto
 every run it still owns) and reported in `failed_experiments` instead, even when the experiment's
 own hard-delete would otherwise have succeeded.
-A run whose artifact URI has `..` path segments (after percent-decoding) is treated the same way: its artifacts are never deleted, the run is kept and reported as `Failed to delete artifacts`.
+A run whose artifact URI has `..` path segments (after percent-decoding) is deleted only if normalising it still names the run's own `<experiment>/<run_id>/artifacts` root; otherwise, and for a `file:` URI naming a host other than `localhost`, nothing is deleted and the run is kept and reported as `Failed to delete artifacts`.
 
 Query parameters interact as follows:
 - Neither `run_ids` nor `experiment_ids` (an "empty trash" call): every deleted run and every
@@ -623,8 +623,11 @@ mlflow-oidc-auth trash sweep-permissions [--apply] [--max-pages 50]
 
 - `trash cleanup` is `POST /oidc/trash/cleanup`: same parameters, same rules, same response body. An
   empty or zero `--older-than` (an unset `$RETENTION` expands to the empty string) is refused with exit 2
-  instead of selecting the whole trash; leave the option out to mean "no age limit". On the route an
-  empty `older_than` is a 400 `Invalid time format`.
+  instead of selecting the whole trash; leave the option out to mean "no age limit". The API differs on
+  purpose: there `older_than=0d` is accepted (a deliberate "everything in the trash"), while an empty
+  `older_than` is a 400 `Invalid time format`, as is a malformed number such as `..d` (also in the CLI, as exit 2).
+  `--run-ids` and `--experiment-ids` name entities of one workspace, so with workspaces enabled they need
+  `--workspace NAME`; with `--all-workspaces` they are refused (exit 2).
   With workspaces enabled (`MLFLOW_ENABLE_WORKSPACES`) it requires `--workspace` or `--all-workspaces`
   and runs once per workspace inside that workspace's context; the document then holds each body
   under `{"workspaces": {name: body}}`. With workspaces off the workspace flags are refused.
@@ -645,7 +648,15 @@ mlflow-oidc-auth trash sweep-permissions [--apply] [--max-pages 50]
   behind the code, so the job's image must match the server's; the server migrates when it starts.
 - **Audit.** The events of the routes (`trash.cleanup`, `trash.permissions_cleanup`,
   `trash.permissions_sweep`) are emitted with the fixed actor `system:cli` and `"source": "cli"` in
-  `detail` (plus `workspace` when iterating), on standard error with the logs.
+  `detail`, plus `invoked_by` (the OS user) and `host` (`HOSTNAME`, the pod name in Kubernetes) so a
+  run can be traced, and `workspace` when iterating; they go to standard error with the logs.
+- **Permission cache.** Removing grant rows flushes the permission cache of the process that did it. The
+  command builds that cache from the same configuration as the server, so with `CACHE_BACKEND=redis`
+  (same `CACHE_REDIS_URL` and `CACHE_KEY_PREFIX`) the flush reaches the cache the tracking server reads.
+  With the default `local` cache it cannot: the server keeps serving the removed grants for up to
+  `PERMISSION_CACHE_TTL_SECONDS`, and the command logs a warning once when it removed rows in that case.
+  A removed grant can only matter that long; the id-reuse risk (an old grant attaching to a new experiment)
+  exists only on stores that reuse ids, such as SQLite.
 - **Output and exit codes.** Standard output is one JSON document. Exit `0`: everything requested was
   done. Exit `1`: something failed or was refused: a non-empty `failed_runs`, `failed_experiments` or
   `failed_permission_cleanups`, a 4xx/5xx answer such as an unknown experiment or a refused sweep, or
@@ -653,7 +664,7 @@ mlflow-oidc-auth trash sweep-permissions [--apply] [--max-pages 50]
   could not settle (`unresolved_experiments` non-empty; also logged as a warning). Exit `2`: usage or configuration error (bad
   flag, backend store missing or not a database/file store, workspace flags without workspaces or
   none with workspaces, an unknown `--workspace`, an empty or zero `--older-than`, or an auth database
-  whose schema is behind the code). Credentials in URIs are never printed.
+  whose schema is behind the code, or an auth database that does not exist: a SQLite file is never created). Credentials in URIs are never printed.
 
 Kubernetes CronJob (same image as the tracking server, with its ConfigMap and Secret):
 

@@ -43,6 +43,10 @@ def migrate_if_needed(engine: Engine, revision: str) -> None:
             upgrade(alembic_cfg, revision)
 
 
+class AuthDatabaseNotFoundError(RuntimeError):
+    """The auth database does not exist (a SQLite file that is not there); it is never created by a read-only open."""
+
+
 class SchemaBehindError(RuntimeError):
     """The database schema is not at the revision this code expects."""
 
@@ -58,7 +62,10 @@ def assert_schema_current(engine: Engine) -> None:
     """
     alembic_cfg = _get_alembic_config(engine.url.render_as_string(hide_password=False))
     head = ScriptDirectory.from_config(alembic_cfg).get_current_head()
+    from mlflow_oidc_auth.config import config
+
+    # The table the migrations record their revision in (env.py), not necessarily the default one.
     with engine.connect() as conn:
-        current = MigrationContext.configure(conn).get_current_revision()
+        current = MigrationContext.configure(conn, opts={"version_table": config.OIDC_ALEMBIC_VERSION_TABLE}).get_current_revision()
     if current != head:
         raise SchemaBehindError(f"The auth database schema is at revision {current!r}, the code expects {head!r}.")

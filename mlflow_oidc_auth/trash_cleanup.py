@@ -259,6 +259,7 @@ def cleanup_trash(actor: str, *, older_than: Optional[str], run_ids: Optional[st
                 # that hard-deleting the run's metadata does not orphan artifacts we never
                 # actually removed.
                 try:
+                    check_artifact_uri(run.info.artifact_uri, run_id)
                     artifact_repo = ports.resolve_artifact_repository(run.info.artifact_uri)
                     artifact_repo.delete_artifacts()
                 except InvalidUrlException as e:
@@ -495,8 +496,12 @@ def parse_time_delta(older_than: str) -> int:
             f"Could not parse any time information from '{older_than}'. " "Examples of valid strings: '8h', '2d8h5m20s', '2m4s'",
             error_code=INVALID_PARAMETER_VALUE,
         )
-    time_params = {name: float(param) for name, param in parts.groupdict().items() if param}
-    time_delta = int(timedelta(**time_params).total_seconds() * 1000)
+    try:
+        time_params = {name: float(param) for name, param in parts.groupdict().items() if param}
+        time_delta = int(timedelta(**time_params).total_seconds() * 1000)
+    except (ValueError, OverflowError):
+        # The pattern lets through numbers float() rejects ("..d", "1.2.3d") or that overflow a timedelta.
+        raise MlflowException(f"Could not parse a number in '{older_than}'.", error_code=INVALID_PARAMETER_VALUE)
     return time_delta
 
 
@@ -576,20 +581,37 @@ def search_deleted_run_ids(backend_store: Any, experiment_ids: Optional[List[str
     return [run.info.run_id for run in runs]
 
 
-def _reject_path_traversal(artifact_uri: str) -> None:
-    """Refuse an artifact URI whose path has ``..`` segments, however they are percent-encoded.
+def check_artifact_uri(artifact_uri: str, run_id: str) -> None:
+    """Refuse an artifact URI that does not stay inside the run's own artifact root.
+
+    A URI without ``..`` segments (after percent-decoding, repeatedly) is as MLflow wrote it and is accepted. One with
+    ``..`` is accepted only when normalising it leaves the same ``<experiment>/<run_id>/artifacts`` tail the URI
+    names, so ``file:///data/mlruns/../mlruns/1/<run>/artifacts`` is the run's own root while anything that climbs out of
+    it, or into another run's, is not. A ``file:`` URI naming a host other than ``localhost`` is refused.
+
+    Parameters:
+        artifact_uri: The run's artifact URI, as the backend store returned it.
+        run_id: The run being deleted.
 
     Raises:
-        MlflowException: When a path segment, after percent-decoding, is ``..``.
+        MlflowException: When the URI may point outside the run's own artifact root.
     """
-    path = urllib.parse.urlparse(artifact_uri).path
+    parsed = urllib.parse.urlparse(artifact_uri)
+    if parsed.scheme == "file" and parsed.netloc not in ("", "localhost"):
+        raise MlflowException("Refusing to delete artifacts: the artifact URI names a remote file host.", error_code=INVALID_PARAMETER_VALUE)
+    path = parsed.path
     for _ in range(3):  # a doubly encoded ``%252e%252e`` must not slip through
         decoded = urllib.parse.unquote(path)
         if decoded == path:
             break
         path = decoded
-    if any(segment == ".." for segment in re.split(r"[/\\]", path)):
-        raise MlflowException("Refusing to delete artifacts: the artifact URI has '..' path segments.", error_code=INVALID_PARAMETER_VALUE)
+    path = path.replace("\\", "/")
+    if ".." not in path.split("/"):
+        return
+    normalised = posixpath.normpath(path)
+    raw_tail, tail = path.split("/")[-3:], normalised.split("/")[-3:]
+    if tail != raw_tail or tail[-2:] != [run_id, "artifacts"] or ".." in normalised.split("/"):
+        raise MlflowException("Refusing to delete artifacts: the artifact URI leaves the run's own artifact root.", error_code=INVALID_PARAMETER_VALUE)
 
 
 def resolve_run_artifact_repository(artifact_uri: str, get_repository: Optional[Callable[[str], Any]] = None):
@@ -629,7 +651,6 @@ def resolve_run_artifact_repository(artifact_uri: str, get_repository: Optional[
         the whole ``--artifacts-destination`` root.
     """
     get_repository = get_repository or get_artifact_repository
-    _reject_path_traversal(artifact_uri)
     if urllib.parse.urlparse(artifact_uri).scheme != "mlflow-artifacts":
         return get_repository(artifact_uri)
 

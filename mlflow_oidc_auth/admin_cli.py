@@ -23,6 +23,7 @@ Standard output is one JSON document; logs and audit events go to standard error
 """
 
 import contextlib
+import getpass
 import json
 import os
 from typing import Any, Dict, List, Optional
@@ -125,13 +126,15 @@ def _open_auth_store() -> None:
         ConfigurationError: The auth database cannot be opened or its schema is behind this code (the job's image must
             match the server's; the server migrates on start).
     """
-    from mlflow_oidc_auth.db.utils import SchemaBehindError
+    from mlflow_oidc_auth.db.utils import AuthDatabaseNotFoundError, SchemaBehindError
     from mlflow_oidc_auth.store import _LazyStore
 
     if not isinstance(store, _LazyStore):
         return
     try:
         store.init_without_migration()
+    except AuthDatabaseNotFoundError:
+        raise ConfigurationError("The auth database was not found (auth database not found); check OIDC_USERS_DB_URI. It is never created by this command.")
     except SchemaBehindError as e:
         raise ConfigurationError(f"{e} Run the job with the same image as the tracking server, after the server has started and migrated it.")
     except Exception as e:
@@ -159,14 +162,45 @@ def _in_workspace(workspace: Optional[str]):
     return ServerWorkspaceContext(workspace)
 
 
+def _invoked_by() -> Optional[str]:
+    """The OS user running the command, for the audit trail (None when it cannot be told)."""
+    try:
+        return getpass.getuser()
+    except Exception:
+        return None
+
+
+_cache_warned = False
+
+
+def _warn_if_cache_not_shared(removed_rows: int) -> None:
+    """Warn, once, that rows were removed where the tracking server's permission cache cannot be flushed."""
+    global _cache_warned
+    from mlflow_oidc_auth.config import config
+
+    if not removed_rows or _cache_warned or getattr(config, "CACHE_BACKEND", "local") == "redis":
+        return
+    _cache_warned = True
+    logger.warning(
+        "Removed %d permission row(s) with CACHE_BACKEND=%s: the permission cache is not shared with the tracking server, "
+        "so the tracking server may keep serving these grants for up to PERMISSION_CACHE_TTL_SECONDS (%s).",
+        removed_rows,
+        getattr(config, "CACHE_BACKEND", "local"),
+        getattr(config, "PERMISSION_CACHE_TTL_SECONDS", "?"),
+    )
+
+
 def _ports(workspace: Optional[str] = None) -> TrashPorts:
     from mlflow.tracking import _get_store
 
     def emit(event: str, actor: str, **kwargs: Any) -> None:
         detail = dict(kwargs.pop("detail", None) or {})
         detail["source"] = "cli"
+        detail["invoked_by"] = _invoked_by()
+        detail["host"] = os.environ.get("HOSTNAME")
         if workspace is not None:
             detail["workspace"] = workspace
+        _warn_if_cache_not_shared(int(detail.get("removed_rows") or 0))
         emit_audit_event(event, actor, detail=detail, **kwargs)
 
     return TrashPorts(
@@ -228,6 +262,10 @@ def cleanup(
     """Permanently delete trashed runs and experiments, then their permission rows (POST /oidc/trash/cleanup)."""
     if workspace and all_workspaces:
         raise click.UsageError("Cannot use --workspace and --all-workspaces together.")
+    if all_workspaces and (run_ids or experiment_ids):
+        raise click.UsageError(
+            "--run-ids and --experiment-ids name entities of one workspace: use --workspace NAME (or no workspace flag when workspaces are off), not --all-workspaces."
+        )
     if older_than is not None:
         try:
             delta = parse_time_delta(older_than)

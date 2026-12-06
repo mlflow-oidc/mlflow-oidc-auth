@@ -104,6 +104,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr("mlflow.server.handlers._tracking_store", None)
     monkeypatch.setattr("mlflow.tracking._tracking_service.utils._tracking_uri", None)
     monkeypatch.setattr(config, "MLFLOW_ENABLE_WORKSPACES", False)
+    monkeypatch.setattr(admin_cli, "_cache_warned", False)
     monkeypatch.setattr(admin_cli, "configure_mlflow_environment", lambda *a, **k: {})
 
     auth = SqlAlchemyStore()
@@ -619,3 +620,169 @@ class TestAuthDatabaseIsNotMigrated:
 
         assert result.exit_code == 0, result.output
         lazy.engine.dispose()
+
+
+class TestAuditTraceability:
+    def test_events_say_who_and_where(self, env, monkeypatch):
+        monkeypatch.setenv("HOSTNAME", "cleanup-pod-1")
+        monkeypatch.setattr(admin_cli.getpass, "getuser", lambda: "mlflow")
+        env.experiment("trashed", deleted=True)
+
+        assert env.invoke("trash", "cleanup").exit_code == 0
+
+        assert env.audit and all(a["actor"] == "system:cli" for a in env.audit)
+        for event in env.audit:
+            assert event["detail"]["invoked_by"] == "mlflow" and event["detail"]["host"] == "cleanup-pod-1"
+
+    def test_an_unknown_os_user_does_not_break_the_audit(self, env, monkeypatch):
+        def no_user():
+            raise KeyError("no passwd entry")
+
+        monkeypatch.setattr(admin_cli.getpass, "getuser", no_user)
+        env.experiment("trashed", deleted=True)
+
+        assert env.invoke("trash", "cleanup").exit_code == 0
+        assert env.audit[0]["detail"]["invoked_by"] is None
+
+
+class TestUsage:
+    @pytest.mark.parametrize("flag", [["--run-ids", "r1"], ["--experiment-ids", "1"]])
+    def test_named_ids_with_all_workspaces_are_exit_2(self, env, flag):
+        result = env.invoke("trash", "cleanup", "--all-workspaces", *flag)
+
+        assert result.exit_code == 2 and "--workspace NAME" in result.output
+
+    @pytest.mark.parametrize("value", ["..d", "1.2.3d", "1..5h"])
+    def test_a_malformed_number_is_a_usage_error(self, env, value):
+        assert env.invoke("trash", "cleanup", "--older-than", value).exit_code == 2
+
+
+class TestPermissionCache:
+    """The CLI deletes rows in its own process; its flush must reach the cache the server reads."""
+
+    @pytest.fixture
+    def caches(self, env, monkeypatch):
+        from mlflow_oidc_auth.cache import redis_backend
+        from mlflow_oidc_auth.utils import grant_context, permissions
+
+        class Created(list):
+            fresh = None
+
+        created = Created()
+
+        class FakeRedis:
+            def __init__(self, url, prefix, ttl):
+                self.url, self.prefix, self.ttl, self.cleared, self.store = url, prefix, ttl, 0, {}
+                created.append(self)
+
+            def get(self, key):
+                return self.store.get(key)
+
+            def set(self, key, value):
+                self.store[key] = value
+
+            def delete(self, key):
+                self.store.pop(key, None)
+
+            def delete_prefix(self, prefix):
+                pass
+
+            def clear(self):
+                self.cleared += 1
+
+        monkeypatch.setattr(redis_backend, "RedisCacheBackend", FakeRedis)
+        monkeypatch.setattr(permissions, "_permission_cache", None)
+        monkeypatch.setattr(grant_context, "_section_cache", None)
+
+        def fresh():
+            """Forget every cache built so far (the test's own setup built some), so only the CLI's are seen."""
+            created.clear()
+            monkeypatch.setattr(permissions, "_permission_cache", None)
+            monkeypatch.setattr(grant_context, "_section_cache", None)
+            grant_context.GUARD.reset()
+
+        created.fresh = fresh
+        yield created
+        grant_context.GUARD.reset()
+
+    def test_with_redis_the_flush_reaches_the_shared_cache_with_the_configured_prefix(self, env, caches, monkeypatch, caplog):
+        monkeypatch.setattr(config, "CACHE_BACKEND", "redis")
+        monkeypatch.setattr(config, "CACHE_REDIS_URL", "redis://cache.example:6379/0")
+        monkeypatch.setattr(config, "CACHE_KEY_PREFIX", "shared:")
+        env.experiment("trashed", deleted=True)
+        caches.fresh()
+
+        with caplog.at_level("WARNING"):
+            result = env.invoke("trash", "cleanup")
+
+        assert result.exit_code == 0, result.output
+        by_prefix = {c.prefix: c for c in caches}
+        assert by_prefix["shared:permissions_v2:"].cleared == 1
+        assert by_prefix["shared:grant_context_v2:"].cleared == 1
+        assert all(c.url == "redis://cache.example:6379/0" for c in caches)
+        assert "may keep serving" not in caplog.text
+
+    def test_with_a_local_cache_it_warns_once(self, env, monkeypatch, caplog):
+        monkeypatch.setattr(config, "CACHE_BACKEND", "local")
+        env.experiment("one", deleted=True)
+        env.experiment("two", deleted=True)
+
+        with caplog.at_level("WARNING"):
+            assert env.invoke("trash", "cleanup").exit_code == 0
+
+        assert caplog.text.count("may keep serving these grants for up to PERMISSION_CACHE_TTL_SECONDS") == 1
+
+    def test_no_warning_when_nothing_was_removed(self, env, monkeypatch, caplog):
+        monkeypatch.setattr(config, "CACHE_BACKEND", "local")
+        env.experiment("active")
+
+        with caplog.at_level("WARNING"):
+            assert env.invoke("trash", "cleanup").exit_code == 0
+
+        assert "may keep serving" not in caplog.text
+
+
+class TestAuthDatabaseOpening:
+    def test_a_missing_sqlite_file_is_exit_2_and_is_not_created(self, env, tmp_path, monkeypatch):
+        from mlflow_oidc_auth.store import _LazyStore
+
+        missing = tmp_path / "nowhere" / "auth.db"
+        monkeypatch.setattr(config, "OIDC_USERS_DB_URI", f"sqlite:///{missing}")
+        monkeypatch.setattr(admin_cli, "store", _LazyStore())
+
+        result = env.invoke("trash", "cleanup")
+
+        assert result.exit_code == 2 and "auth database not found" in result.output
+        assert not missing.exists() and not missing.parent.exists()
+
+    def test_the_engine_is_disposed_when_the_schema_is_behind(self, tmp_path):
+        from sqlalchemy import create_engine
+
+        from mlflow_oidc_auth.db.utils import SchemaBehindError
+
+        path = tmp_path / "behind.db"
+        create_engine(f"sqlite:///{path}").connect().close()
+        auth = SqlAlchemyStore()
+        with patch("sqlalchemy.engine.Engine.dispose", autospec=True) as dispose:
+            with pytest.raises(SchemaBehindError):
+                auth.init_db(f"sqlite:///{path}", migrate=False)
+
+        assert dispose.called
+
+    def test_the_configured_alembic_version_table_is_the_one_checked(self, tmp_path, monkeypatch):
+        from sqlalchemy import create_engine
+
+        from mlflow_oidc_auth.db.utils import SchemaBehindError, assert_schema_current
+
+        monkeypatch.setattr(config, "OIDC_ALEMBIC_VERSION_TABLE", "custom_versions")
+        auth = SqlAlchemyStore()
+        auth.init_db(f"sqlite:///{tmp_path / 'custom.db'}")
+        auth.engine.dispose()
+        engine = create_engine(f"sqlite:///{tmp_path / 'custom.db'}")
+
+        assert_schema_current(engine)  # the migrations recorded their revision in custom_versions
+
+        monkeypatch.setattr(config, "OIDC_ALEMBIC_VERSION_TABLE", "alembic_version")
+        with pytest.raises(SchemaBehindError):
+            assert_schema_current(engine)
+        engine.dispose()
