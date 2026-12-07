@@ -53,8 +53,10 @@ def test_pr_title_check_keeps_its_rules():
     assert check["env"] == {"GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}"}
     inputs = dict(check["with"])
     # types: compared with the commit check below; subjectPatternError: message text only
-    assert set(inputs.pop("types").split())
-    assert inputs.pop("subjectPatternError").strip()
+    title_types = inputs.pop("types")
+    subject_error = inputs.pop("subjectPatternError")
+    assert title_types.split()
+    assert subject_error.strip()
     # wip is absent: it posts a commit status, which needs a write token
     assert inputs == {
         "requireScope": False,
