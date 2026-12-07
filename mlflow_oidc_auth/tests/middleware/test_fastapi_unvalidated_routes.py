@@ -21,13 +21,18 @@ from fastapi import APIRouter, FastAPI, Request, WebSocket
 from fastapi.testclient import TestClient
 
 from mlflow_oidc_auth.entities.auth_context import AUTH_CONTEXT_KEY, AuthContext
+from mlflow_oidc_auth.middleware import fastapi_permission_middleware as permission_middleware
 from mlflow_oidc_auth.middleware.fastapi_permission_middleware import (
     UnreadableRoute,
+    _dispatched_route,
+    _find_fastapi_validator,
     _is_unvalidated_route,
     add_fastapi_permission_middleware,
+    expected_mlflow_routes,
     foreign_websocket_routes,
     is_plugin_route,
     iter_served_routes,
+    missed_mlflow_routes,
     prime_unvalidated_routes,
     unvalidated_routes,
 )
@@ -104,7 +109,8 @@ class TestUnvalidatedRoutesAreRefused:
 
     def test_non_admin_write_is_refused(self):
         client = TestClient(_app("alice"))
-        assert client.delete("/ajax-api/3.0/mlflow/future-thing/x").status_code == 403
+        response = client.delete("/ajax-api/3.0/mlflow/future-thing/x")
+        assert response.status_code == 403
 
     def test_route_under_a_router_prefix_is_refused(self):
         client = TestClient(_app("alice", foreign_prefix="/api/3.0"))
@@ -157,7 +163,8 @@ class TestUnvalidatedRoutesAreRefused:
         """Dispatch order decides: a plugin route registered earlier serves the request."""
         client = TestClient(_app("alice", plugin_first=True))
         assert client.get("/ajax-api/3.0/mlflow/future-thing/plugin").status_code == 200
-        assert client.delete("/ajax-api/3.0/mlflow/future-thing/plugin").status_code == 403
+        response = client.delete("/ajax-api/3.0/mlflow/future-thing/plugin")
+        assert response.status_code == 403
 
     def test_without_an_application_in_scope_it_fails_closed(self):
         request = SimpleNamespace(scope={}, method="GET")
@@ -342,8 +349,6 @@ class TestOtherRouteKinds:
 
     def test_unprotected_paths_keep_answering_when_the_routes_cannot_be_read(self, monkeypatch):
         """Degraded rule: login, callback and health probes stay open; everything else is refused."""
-        import mlflow_oidc_auth.middleware.fastapi_permission_middleware as module
-
         anonymous = _app(None)
 
         @anonymous.get("/health/live")
@@ -353,14 +358,13 @@ class TestOtherRouteKinds:
         def broken(*args, **kwargs):
             raise RuntimeError("boom")
 
-        monkeypatch.setattr(module, "_route_table", broken)
+        monkeypatch.setattr(permission_middleware, "_route_table", broken)
         assert TestClient(anonymous).get("/health/live").status_code == 200
         assert TestClient(anonymous).get("/openapi.json").status_code == 200
         assert TestClient(_app("alice")).get("/oidc/plugin-own").status_code == 403
 
     def test_flask_bound_requests_keep_working_when_the_routes_cannot_be_read(self, monkeypatch):
         """The Flask mount authorizes on its own, so a broken table must not take MLflow's UI and API down."""
-        import mlflow_oidc_auth.middleware.fastapi_permission_middleware as module
         from flask import Flask
 
         from mlflow_oidc_auth.middleware.auth_aware_wsgi_middleware import AuthAwareWSGIMiddleware
@@ -377,35 +381,31 @@ class TestOtherRouteKinds:
         def broken(*args, **kwargs):
             raise RuntimeError("boom")
 
-        monkeypatch.setattr(module, "_route_table", broken)
+        monkeypatch.setattr(permission_middleware, "_route_table", broken)
         client = TestClient(app)
         assert client.get("/api/2.0/mlflow/experiments/search").status_code == 200
         assert client.get("/oidc/plugin-own").status_code == 403
 
     def test_a_refused_route_whose_path_cannot_be_compiled_is_resolved_precisely(self, monkeypatch):
-        import mlflow_oidc_auth.middleware.fastapi_permission_middleware as module
-
         def failing_compile(path):
             raise ValueError("unsupported convertor")
 
-        monkeypatch.setattr(module, "compile_path", failing_compile)
+        monkeypatch.setattr(permission_middleware, "compile_path", failing_compile)
         client = TestClient(_app("alice"))
         assert client.get("/ajax-api/3.0/mlflow/future-thing").status_code == 403
         assert client.get("/oidc/plugin-own").status_code == 200
 
     def test_a_request_that_cannot_be_resolved_is_refused_alone(self, monkeypatch):
-        import mlflow_oidc_auth.middleware.fastapi_permission_middleware as module
-
         app = _app("alice")
         client = TestClient(app)
-        real = module._dispatched_route
+        real = _dispatched_route
 
         def flaky(routes, scope, prefix=""):
             if scope.get("path", "").endswith("/boom"):
                 raise ValueError("crafted path")
             return real(routes, scope, prefix)
 
-        monkeypatch.setattr(module, "_dispatched_route", flaky)
+        monkeypatch.setattr(permission_middleware, "_dispatched_route", flaky)
         assert client.get("/ajax-api/3.0/mlflow/catch-all/boom").status_code == 403
         assert client.get("/oidc/plugin-own").status_code == 200  # the server is not degraded
         assert getattr(app.state, "mlflow_oidc_auth_route_table_failed_at", None) is None
@@ -430,15 +430,13 @@ class TestOtherRouteKinds:
         assert not is_plugin_route(SimpleNamespace(endpoint=plugin_wrapper))
 
     def test_a_failed_build_is_retried_at_most_once_a_minute_and_logged_once(self, monkeypatch, caplog):
-        import mlflow_oidc_auth.middleware.fastapi_permission_middleware as module
-
         calls = []
 
         def broken(app):
             calls.append(app)
             raise RuntimeError("boom")
 
-        monkeypatch.setattr(module, "_route_table", broken)
+        monkeypatch.setattr(permission_middleware, "_route_table", broken)
         client = TestClient(_app("alice"))
         with caplog.at_level(logging.ERROR):
             for _ in range(5):
@@ -451,13 +449,11 @@ class TestOtherRouteKinds:
         ["/v1/tracesX", "/ajax-api/3.0/jobsX/1", "/ajax-api/3.0/mlflow/assistant-admin", "/ajax-api/3.0/mlflow/assistants/x"],
     )
     def test_a_sibling_of_a_validated_family_is_not_covered(self, path):
-        from mlflow_oidc_auth.middleware.fastapi_permission_middleware import _find_fastapi_validator
 
         assert _find_fastapi_validator(path) is None
 
     @pytest.mark.parametrize("path", ["/v1/traces", "/ajax-api/3.0/jobs", "/ajax-api/3.0/jobs/", "/ajax-api/3.0/mlflow/assistant/config"])
     def test_the_validated_families_stay_covered(self, path):
-        from mlflow_oidc_auth.middleware.fastapi_permission_middleware import _find_fastapi_validator
 
         assert _find_fastapi_validator(path) is not None
 
@@ -466,21 +462,20 @@ class TestOtherRouteKinds:
         client = TestClient(app)
         with caplog.at_level(logging.WARNING):
             for _ in range(3):
-                assert client.delete("/ajax-api/3.0/mlflow/future-thing/x").status_code == 403
+                response = client.delete("/ajax-api/3.0/mlflow/future-thing/x")
+        assert response.status_code == 403
         refusals = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Refusing non-admin requests")]
         assert refusals == ["Refusing non-admin requests to DELETE /ajax-api/3.0/mlflow/future-thing/{name}: no validator covers this FastAPI route"]
 
 
 class TestPriming:
     def test_priming_never_stops_the_server_and_requests_fail_closed(self, caplog, monkeypatch):
-        import mlflow_oidc_auth.middleware.fastapi_permission_middleware as module
-
         app = _app("alice")
 
         def broken(*args, **kwargs):
             raise RuntimeError("boom")
 
-        monkeypatch.setattr(module, "_route_table", broken)
+        monkeypatch.setattr(permission_middleware, "_route_table", broken)
         with caplog.at_level(logging.ERROR):
             prime_unvalidated_routes(app)
         assert any("Could not build the FastAPI route table" in r.getMessage() for r in caplog.records)
@@ -493,12 +488,10 @@ class TestPriming:
         assert any("Route walk missed" in r.getMessage() for r in caplog.records)
 
     def test_no_report_when_mlflow_has_no_fastapi_routers(self, caplog, monkeypatch):
-        import mlflow_oidc_auth.middleware.fastapi_permission_middleware as module
-
         def missing(name):
             raise ImportError(name)
 
-        monkeypatch.setattr(module.importlib, "import_module", missing)
+        monkeypatch.setattr(permission_middleware.importlib, "import_module", missing)
         with caplog.at_level(logging.WARNING):
             prime_unvalidated_routes(FastAPI())
         assert not any("Route walk missed" in r.getMessage() for r in caplog.records)
@@ -535,7 +528,6 @@ class TestPrefixedIncludes:
         assert _is_unvalidated_route(request, "/ajax-api/3.0/mlflow/foo/123") is True
 
     def test_a_path_running_past_the_prefix_is_not_attributed_to_the_router(self):
-        from mlflow_oidc_auth.middleware.fastapi_permission_middleware import _dispatched_route
 
         app = self._prefixed_app()
         assert _dispatched_route(app.router.routes, _scope(app, "/ajax-api/3.0/mlflow/fooX/123")) is None
@@ -564,7 +556,6 @@ class TestIncludesTheWalkCannotFollow:
         assert TestClient(app).get("/ws1/models").status_code == 403
 
     def test_an_empty_nested_rest_is_not_normalised_to_slash(self):
-        from mlflow_oidc_auth.middleware.fastapi_permission_middleware import _dispatched_route
 
         app = FastAPI()
         inner = APIRouter()
@@ -647,7 +638,6 @@ class TestServedApplicationHasNoUnvalidatedRoute:
     def test_every_route_of_mlflows_routers_is_walked_at_its_real_path(self):
         """The walk reads the installed FastAPI's layout correctly for every MLflow router included."""
         from mlflow_oidc_auth.app import app
-        from mlflow_oidc_auth.middleware.fastapi_permission_middleware import expected_mlflow_routes, missed_mlflow_routes
 
         assert expected_mlflow_routes()
         assert missed_mlflow_routes(app) == set()
