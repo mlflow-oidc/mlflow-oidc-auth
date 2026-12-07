@@ -9,6 +9,7 @@ What these pin, beyond "it works":
 * deleting is scoped to the owner — another user's token id reads as not found.
 """
 
+import contextlib
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -44,6 +45,53 @@ def store(tmp_path):
     s.create_user(BOB, "Bob")
     yield s
     s.engine.dispose()
+
+
+def _quiet_refresher(store) -> None:
+    """For tests that count statements: stop the background legacy scan and keep the store the owner.
+
+    The scan shares the engine, so a scan that wakes mid-test would be counted as the request's own
+    statement. Stopping it (and checking it really exited) leaves the count exact while still
+    counting a statement the code under test issues from any thread.
+    """
+    import weakref
+
+    from mlflow_oidc_auth.repository import user_token
+
+    with user_token._refresher_lock:
+        thread = user_token._refresher["thread"]
+    user_token.stop_legacy_refresher()
+    if thread is not None and thread.ident is not None:  # recorded but never started when autostart is off
+        thread.join(timeout=60)  # generous: its first job is a hash-cost measurement a stop cannot interrupt
+        assert not thread.is_alive(), "the legacy scan thread did not stop"
+    with user_token._refresher_lock:
+        user_token._refresher["owner"] = weakref.ref(store.user_token_repo)  # still the owner, for direct scans
+
+
+@contextlib.contextmanager
+def _recorded_statements(engine):
+    """Every statement run on ``engine`` inside the block, from any thread, except connection set-up PRAGMAs."""
+    from sqlalchemy import event
+
+    statements: list[str] = []
+
+    def record(conn, cursor, statement, *a):
+        if _first_word(statement) != "PRAGMA":
+            statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        yield statements
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+
+def _first_word(statement: str) -> str:
+    return (statement.split(None, 1) or [""])[0].upper()
+
+
+def _first_words(statements: list[str]) -> list[str]:
+    return [_first_word(statement) for statement in statements]
 
 
 def _expire(store, token_id: int) -> None:
@@ -558,26 +606,20 @@ class TestLegacyPaddingOnlyWhileLegacySecretsExist:
         assert user_token._refresher["thread"].daemon
 
     def test_a_failure_after_the_ttl_expires_issues_no_extra_statement(self, store):
-        from sqlalchemy import event
-
         from mlflow_oidc_auth.repository import user_token
 
+        _quiet_refresher(store)
         _write_scrypt_secret(store, BOB, LEGACY_SECRET)
         store.user_token_repo.refresh_legacy_state()
-        statements = []
-        event.listen(
-            store.engine,
-            "before_cursor_execute",
-            lambda *a: statements.append(a[2]) if a[2].lstrip().upper().startswith(("SELECT", "INSERT", "UPDATE")) else None,
-        )
-        store.user_token_repo.check("nobody@example.com", "x")
-        first = len(statements)
-        user_token._legacy_state["checked"] -= user_token.LEGACY_FLAG_TTL_SECONDS + 1  # expired
-        store.user_token_repo.check("nobody@example.com", "x")
-        assert len(statements) - first == first == 1, statements
-        statements.clear()
-        store.user_token_repo.check(ALICE, "")
-        assert statements == [], "an empty secret needs no statement at all"
+        with _recorded_statements(store.engine) as statements:
+            store.user_token_repo.check("nobody@example.com", "x")
+            first = len(statements)
+            user_token._legacy_state["checked"] -= user_token.LEGACY_FLAG_TTL_SECONDS + 1  # expired
+            store.user_token_repo.check("nobody@example.com", "x")
+            assert len(statements) - first == first == 1, statements
+            statements.clear()
+            store.user_token_repo.check(ALICE, "")
+            assert statements == [], "an empty secret needs no statement at all"
 
     def test_noting_a_written_legacy_row_pads_until_the_next_scan(self):
         from mlflow_oidc_auth.repository import user_token
@@ -657,22 +699,17 @@ def test_init_db_scans_and_measures_nothing_on_the_calling_thread(tmp_path):
 
 
 def test_a_failed_credential_adds_no_statement_for_the_legacy_flag(tmp_path):
-    from sqlalchemy import event
-
     from mlflow_oidc_auth.repository import user_token
     from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
 
     fresh = SqlAlchemyStore()
     fresh.init_db(f"sqlite:///{tmp_path / 'warm.db'}")
-    user_token.stop_legacy_refresher(join=True)  # no background scan runs while the statements are counted
-    user_token._refresher["owner"] = __import__("weakref").ref(fresh.user_token_repo)  # still the owner, for the direct scan below
+    _quiet_refresher(fresh)  # no background scan runs while the statements are counted
     assert fresh.user_token_repo.refresh_legacy_state()
     assert user_token._legacy_state["exists"] is False
-    statements = []
-    event.listen(fresh.engine, "before_cursor_execute", lambda *a: statements.append(a[2]))
-    assert not fresh.user_token_repo.check("nobody@example.com", "mlf_00000000_" + "x" * 43)
-    selects = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
-    assert len(selects) == 1, selects  # just the one account lookup
+    with _recorded_statements(fresh.engine) as statements:
+        assert not fresh.user_token_repo.check("nobody@example.com", "mlf_00000000_" + "x" * 43)
+    assert _first_words(statements) == ["SELECT"], statements  # just the one account lookup
 
 
 def test_two_init_db_calls_leave_one_live_refresher_and_the_newest_owns_the_state(tmp_path):
@@ -1020,29 +1057,18 @@ class TestRevokedOrReplacedBetweenLookupAndVerify:
         import dataclasses
         import time as _time
 
-        from sqlalchemy import event
-
+        _quiet_refresher(store)
         _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
         assert store.user_token_repo.verify(store.user_token_repo.lookup(ALICE, good), good) is user_token_module.TokenCheck.OK  # last_used_at fresh
         fresh = store.user_token_repo.lookup(ALICE, good)
         waited = dataclasses.replace(fresh, looked_up_at=_time.monotonic() - 2.0)
-        statements = []
-
-        def record(conn, cursor, statement, *a):
-            word = statement.lstrip().split(None, 1)[0].upper()
-            if word != "PRAGMA":  # connection set-up, not a query
-                statements.append(word)
-
-        event.listen(store.engine, "before_cursor_execute", record)
-        try:
+        with _recorded_statements(store.engine) as statements:
             assert store.user_token_repo.verify(fresh, good) is user_token_module.TokenCheck.OK
-            unqueued = list(statements)
+            unqueued = _first_words(statements)
             statements.clear()
             assert store.user_token_repo.verify(waited, good) is user_token_module.TokenCheck.OK
-        finally:
-            event.remove(store.engine, "before_cursor_execute", record)
         assert unqueued == []
-        assert statements == ["SELECT"], statements
+        assert _first_words(statements) == ["SELECT"], statements
 
     def test_a_live_token_still_verifies(self, store):
         _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
