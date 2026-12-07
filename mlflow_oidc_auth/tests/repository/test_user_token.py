@@ -60,8 +60,10 @@ def _quiet_refresher(store) -> None:
 
     with user_token._refresher_lock:
         thread = user_token._refresher["thread"]
-    user_token.stop_legacy_refresher(join=True)
-    assert thread is None or not thread.is_alive(), "the legacy scan thread did not stop"
+    user_token.stop_legacy_refresher()
+    if thread is not None and thread.ident is not None:  # recorded but never started when autostart is off
+        thread.join(timeout=60)  # generous: its first job is a hash-cost measurement a stop cannot interrupt
+        assert not thread.is_alive(), "the legacy scan thread did not stop"
     with user_token._refresher_lock:
         user_token._refresher["owner"] = weakref.ref(store.user_token_repo)  # still the owner, for direct scans
 
@@ -74,7 +76,7 @@ def _recorded_statements(engine):
     statements: list[str] = []
 
     def record(conn, cursor, statement, *a):
-        if statement.lstrip().split(None, 1)[0].upper() != "PRAGMA":
+        if _first_word(statement) != "PRAGMA":
             statements.append(statement)
 
     event.listen(engine, "before_cursor_execute", record)
@@ -84,8 +86,12 @@ def _recorded_statements(engine):
         event.remove(engine, "before_cursor_execute", record)
 
 
+def _first_word(statement: str) -> str:
+    return (statement.split(None, 1) or [""])[0].upper()
+
+
 def _first_words(statements: list[str]) -> list[str]:
-    return [statement.lstrip().split(None, 1)[0].upper() for statement in statements]
+    return [_first_word(statement) for statement in statements]
 
 
 def _expire(store, token_id: int) -> None:
@@ -600,7 +606,6 @@ class TestLegacyPaddingOnlyWhileLegacySecretsExist:
         assert user_token._refresher["thread"].daemon
 
     def test_a_failure_after_the_ttl_expires_issues_no_extra_statement(self, store):
-
         from mlflow_oidc_auth.repository import user_token
 
         _quiet_refresher(store)
@@ -694,7 +699,6 @@ def test_init_db_scans_and_measures_nothing_on_the_calling_thread(tmp_path):
 
 
 def test_a_failed_credential_adds_no_statement_for_the_legacy_flag(tmp_path):
-
     from mlflow_oidc_auth.repository import user_token
     from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
 
@@ -705,8 +709,7 @@ def test_a_failed_credential_adds_no_statement_for_the_legacy_flag(tmp_path):
     assert user_token._legacy_state["exists"] is False
     with _recorded_statements(fresh.engine) as statements:
         assert not fresh.user_token_repo.check("nobody@example.com", "mlf_00000000_" + "x" * 43)
-    selects = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
-    assert len(selects) == 1, selects  # just the one account lookup
+    assert _first_words(statements) == ["SELECT"], statements  # just the one account lookup
 
 
 def test_two_init_db_calls_leave_one_live_refresher_and_the_newest_owns_the_state(tmp_path):
