@@ -1,8 +1,8 @@
 name: Semantic Pull Request
 on:
-  # pull_request, not pull_request_target: GitHub blocks pull_request_target by default on public
-  # repositories since December 2026 (every run ended in startup_failure). A read-only token is
-  # enough here: with wip off the action only reads the pull request, it posts no status.
+  # pull_request, not pull_request_target: from 2026-12-05 every pull_request_target run of this
+  # workflow ended in startup_failure (GitHub's default block of that event on public
+  # repositories). A read-only token is enough: with wip off the action only reads the PR.
   pull_request:
     types:
       - opened
@@ -16,9 +16,10 @@ permissions:
   pull-requests: read
 
 jobs:
-  # Capabilities (AGENTS.md, "agentic CI"): holds untrusted input (the PR title) and a read-only
-  # token. No secrets, changes no state, never checks out or executes PR content. Under
-  # pull_request this file comes from the PR, so a PR can edit its own check: review changes here.
+  # Capabilities (AGENTS.md, "agentic CI"): holds untrusted input (the PR title) and the read-only
+  # GITHUB_TOKEN, no other secret. Changes no state, never checks out or executes PR content.
+  # Under pull_request this file comes from the PR, so a PR can edit its own check: review
+  # changes here. GitHub does not run pull_request workflows on a PR with merge conflicts.
   main:
     name: Conventional commit title validation
     runs-on: ubuntu-latest
@@ -60,7 +61,12 @@ jobs:
           headerPatternCorrespondence: type, scope, subject
           # wip would post a commit status, which needs a token a fork PR does not get; use a
           # draft pull request instead of a "[WIP]" title
-      # Fixed text only: the PR title is never interpolated into a run step
+      # The title reaches the shell only as an environment variable, never interpolated into run
       - name: Explain work-in-progress titles
         if: failure()
-        run: echo "::error::A '[WIP]' title is not a Conventional Commits title. Open a draft pull request for work in progress instead."
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          case "$TITLE" in
+            "[WIP]"* | WIP*) echo "::error::A work-in-progress title is not a Conventional Commits title. Open a draft pull request instead." ;;
+          esac

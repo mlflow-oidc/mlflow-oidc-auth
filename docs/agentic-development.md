@@ -137,14 +137,17 @@ and scans the PR's own code (#508), and the non-GitHub third-party actions (`ama
 pinned to a commit SHA.
 
 `pr-validate-title.yml` runs on `pull_request` with a read-only token and no checkout. It used
-`pull_request_target` until GitHub began blocking that event by default on public repositories
-in December 2026. With `wip` off the action makes no writes, so it no longer needs
+`pull_request_target` until, from 2026-12-05, every run ended in `startup_failure`
+([first failed run](https://github.com/mlflow-oidc/mlflow-oidc-auth/actions/runs/47566536524)):
+GitHub's default block of that event on public repositories, reported across many projects
+(for example [kubeflow/sdk#1030](https://github.com/kubeflow/sdk/issues/1030)). With `wip` off the action makes no writes, so it no longer needs
 `pull_request_target`. The cost: under `pull_request` the workflow file comes from the PR itself,
 so a PR can change its own title check. `test_workflow_commit_types.py` pins the whole job (trigger,
 token, action commit and every input), so loosening the check also means changing that test. The repository requires
 no review and has no CODEOWNERS, so the remaining guard is the maintainer reading workflow diffs
 and the squash title before merging; a non-conforming title only costs a release, it grants
-nothing.
+nothing. GitHub does not run `pull_request` workflows while a PR has merge conflicts, so a
+conflicting PR shows no title result until the conflict is resolved.
 
 ### Disclosure
 
