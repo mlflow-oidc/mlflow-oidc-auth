@@ -476,6 +476,7 @@ test: add coverage for regex permission matching
 ### Pull Requests
 
 PR titles must follow the same Conventional Commits format (validated by `pr-validate-title.yml`).
+A `[WIP]` title fails the check: open a draft pull request for work in progress instead.
 
 ### Branches
 

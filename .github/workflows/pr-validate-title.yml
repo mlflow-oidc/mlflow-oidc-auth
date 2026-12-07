@@ -10,6 +10,8 @@ on:
       - reopened
       - synchronize
 
+# Read-only on purpose: wip, or anything else that posts a status or comment, would need a write
+# token that a fork PR does not get (mlflow_oidc_auth/tests/test_workflow_commit_types.py pins this)
 permissions:
   pull-requests: read
 
