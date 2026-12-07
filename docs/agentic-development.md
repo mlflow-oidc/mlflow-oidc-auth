@@ -131,16 +131,17 @@ altering the release path unreviewed is its own risk:
 | Actions pinned by tag, no Dependabot | `github/codeql-action@v4` and the first-party `actions/*` steps | A moved tag runs new code unreviewed. Pin to SHA and add a `dependabot.yml` for `github-actions` so the pins get update PRs. |
 | No repository-wide default | all workflows | No top-level `permissions: {}` to make grants explicit per job. |
 
-Resolved since the audit: `bandit.yml` moved off `pull_request_target` and scans the PR's own code
-(#508), and the non-GitHub third-party actions (`amannn`, `cycjimmy`, `SonarSource`, `webiny`) are
+Resolved since the audit: `bandit.yml` moved off `pull_request_target`, where the checkout was the
+base ref (see GitHub's [safer `pull_request_target` defaults](https://github.blog/changelog/2026-06-18-safer-pull_request_target-defaults-for-github-actions-checkout/)),
+and scans the PR's own code (#508), and the non-GitHub third-party actions (`amannn`, `cycjimmy`, `SonarSource`, `webiny`) are
 pinned to a commit SHA.
 
 `pr-validate-title.yml` runs on `pull_request` with a read-only token and no checkout. It used
 `pull_request_target` until GitHub began blocking that event by default on public repositories
 in December 2026. With `wip` off the action makes no writes, so it no longer needs
 `pull_request_target`. The cost: under `pull_request` the workflow file comes from the PR itself,
-so a PR can change its own title check. `test_workflow_commit_types.py` pins the trigger, token,
-patterns and types, so loosening the check also means changing that test. The repository requires
+so a PR can change its own title check. `test_workflow_commit_types.py` pins the whole job (trigger,
+token, action commit and every input), so loosening the check also means changing that test. The repository requires
 no review and has no CODEOWNERS, so the remaining guard is the maintainer reading workflow diffs
 and the squash title before merging; a non-conforming title only costs a release, it grants
 nothing.

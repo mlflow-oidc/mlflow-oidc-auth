@@ -60,3 +60,7 @@ jobs:
           headerPatternCorrespondence: type, scope, subject
           # wip would post a commit status, which needs a token a fork PR does not get; use a
           # draft pull request instead of a "[WIP]" title
+      # Fixed text only: the PR title is never interpolated into a run step
+      - name: Explain work-in-progress titles
+        if: failure()
+        run: echo "::error::A '[WIP]' title is not a Conventional Commits title. Open a draft pull request for work in progress instead."

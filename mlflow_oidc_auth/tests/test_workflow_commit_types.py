@@ -27,21 +27,38 @@ def _step_input(workflow: str, uses_prefix: str, key: str) -> str:
 def test_pr_title_check_keeps_its_rules():
     """
     The title check runs on pull_request, so a PR supplies its own copy of the workflow and could
-    loosen it. Pinning the rules here means a loosened check also has to change this test, which
-    shows in review. A read-only token is all it may hold (AGENTS.md, agentic CI).
+    loosen it. The whole job is pinned here: trigger, token, job keys, the action's commit and
+    every input. Loosening the check in any way also has to change this test, which shows in
+    review. A read-only token is all it may hold (AGENTS.md, agentic CI).
     """
     if not WORKFLOWS.is_dir():
         pytest.skip("run from a source checkout: .github/workflows is not shipped in the package")
     data = yaml.safe_load((WORKFLOWS / "pr-validate-title.yml").read_text())
     # PyYAML reads the bare key `on` as True
-    assert set(data[True]) == {"pull_request"}
+    assert data[True] == {"pull_request": {"types": ["opened", "edited", "reopened", "synchronize"]}}
     assert data["permissions"] == {"pull-requests": "read"}
-    uses_prefix = "amannn/action-semantic-pull-request"
-    assert _step_input("pr-validate-title.yml", uses_prefix, "subjectPattern") == "^(?![A-Z]).+$"
-    assert _step_input("pr-validate-title.yml", uses_prefix, "headerPattern") == r"^(\w*)(?:\(([\w$.\-*/ ]*)\))?: (.*)$"
-    with pytest.raises(KeyError):
-        # wip posts a commit status, which a read-only token cannot do
-        _step_input("pr-validate-title.yml", uses_prefix, "wip")
+    assert set(data) == {"name", True, "permissions", "jobs"}
+    assert list(data["jobs"]) == ["main"]
+    job = data["jobs"]["main"]
+    # No job-level permissions, if, continue-on-error or other override
+    assert set(job) == {"name", "runs-on", "steps"}
+    check, hint = job["steps"]
+    assert check == {
+        "uses": "amannn/action-semantic-pull-request@2252a14e810aa9b85c2d560bd7070c802206ecf6",
+        "env": {"GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}"},
+        "with": {
+            # wip is absent: it posts a commit status, which needs a write token
+            "types": check["with"]["types"],  # compared with the commit check below
+            "requireScope": False,
+            "subjectPattern": "^(?![A-Z]).+$",
+            "subjectPatternError": check["with"]["subjectPatternError"],  # message text only
+            "headerPattern": r"^(\w*)(?:\(([\w$.\-*/ ]*)\))?: (.*)$",
+            "headerPatternCorrespondence": "type, scope, subject",
+        },
+    }
+    # The hint step only prints fixed text on failure
+    assert hint["if"] == "failure()"
+    assert "${{" not in hint["run"]
 
 
 def test_pr_title_and_commit_message_checks_allow_the_same_types():
