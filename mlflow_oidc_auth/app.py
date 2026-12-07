@@ -350,7 +350,9 @@ def add_middleware_stack(oidc_app: FastAPI) -> None:
     # with root_path removed, which is what the router dispatches on).
     #
     # PermissionMiddleware MUST be added FIRST (innermost) so it runs AFTER
-    # AuthMiddleware has set request.state.username / is_admin.
+    # AuthMiddleware has set request.state.username / is_admin. It registers a
+    # websocket guard innermost of all: every other layer is HTTP-only, so the
+    # guard refuses websocket handshakes nothing would authenticate.
     #
     # Session must wrap Auth, which reads request.session.
     #
@@ -466,6 +468,12 @@ def create_app() -> FastAPI:
     logger.info("MLflow Flask app mounted at / with FastAPI auth info passing")
     # Ensure MLflow's `/graphql` route applies our per-field authorization middleware.
     install_mlflow_graphql_authorization_middleware()
+
+    # Compile the route table now that every route is in place, so a FastAPI route that no
+    # validator covers (refused to non-admins) is logged at startup, not on a first request.
+    from mlflow_oidc_auth.middleware.fastapi_permission_middleware import prime_unvalidated_routes
+
+    prime_unvalidated_routes(oidc_app)
 
     return oidc_app
 

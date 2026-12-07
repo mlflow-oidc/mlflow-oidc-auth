@@ -311,6 +311,7 @@ def test_the_gate_wraps_the_permission_decision():
 
     from mlflow_oidc_auth.app import add_middleware_stack
     from mlflow_oidc_auth.middleware import AuthMiddleware
+    from mlflow_oidc_auth.middleware.fastapi_permission_middleware import _WebsocketGuard
 
     app = FastAPI()
     add_middleware_stack(app)
@@ -318,7 +319,8 @@ def test_the_gate_wraps_the_permission_decision():
     gate = order.index(RequestGateMiddleware)
     assert order[gate - 1] is AuthMiddleware
     assert order[gate + 1] is BaseHTTPMiddleware
-    assert gate + 1 == len(order) - 1
+    # The permission layer: the HTTP permission middleware, then its websocket guard innermost.
+    assert order[gate + 2 :] == [_WebsocketGuard]
 
 
 @pytest.mark.parametrize("path", ["/prefix" + DEMO, DEMO + "/", "/api/3.0/mlflow/demo/generate"])
