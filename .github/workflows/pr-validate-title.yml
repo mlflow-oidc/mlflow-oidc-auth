@@ -1,23 +1,30 @@
 name: Semantic Pull Request
 on:
-  pull_request_target:
+  # pull_request, not pull_request_target: from 2026-12-05 every pull_request_target run of this
+  # workflow ended in startup_failure (GitHub's default block of that event on public
+  # repositories). A read-only token is enough: with wip off the action only reads the PR.
+  pull_request:
     types:
       - opened
       - edited
       - reopened
       - synchronize
 
+# Read-only on purpose: wip, or anything else that posts a status or comment, would need a write
+# token that a fork PR does not get (mlflow_oidc_auth/tests/test_workflow_commit_types.py pins this)
 permissions:
   pull-requests: read
-  statuses: write
 
 jobs:
+  # Capabilities (AGENTS.md, "agentic CI"): holds untrusted input (the PR title) and the read-only
+  # GITHUB_TOKEN, no other secret. Changes no state, never checks out or executes PR content.
+  # Under pull_request this file comes from the PR, so a PR can edit its own check: review
+  # changes here. GitHub does not run pull_request workflows on a PR with merge conflicts.
   main:
     name: Conventional commit title validation
     runs-on: ubuntu-latest
     steps:
-      # Pinned to the commit of v6.1.2: a third-party action running in a pull_request_target
-      # job with a write-scoped token on fork PR metadata.
+      # Pinned to the commit of v6.1.2, as every third-party action here should be
       - uses: amannn/action-semantic-pull-request@2252a14e810aa9b85c2d560bd7070c802206ecf6 # v6.1.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -52,4 +59,14 @@ jobs:
             doesn't start with an uppercase character.
           headerPattern: '^(\w*)(?:\(([\w$.\-*/ ]*)\))?: (.*)$'
           headerPatternCorrespondence: type, scope, subject
-          wip: true
+          # wip would post a commit status, which needs a token a fork PR does not get; use a
+          # draft pull request instead of a "[WIP]" title
+      # The title reaches the shell only as an environment variable, never interpolated into run
+      - name: Explain work-in-progress titles
+        if: failure()
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          case "$TITLE" in
+            "[WIP]"* | WIP*) echo "::error::A work-in-progress title is not a Conventional Commits title. Open a draft pull request instead." ;;
+          esac
