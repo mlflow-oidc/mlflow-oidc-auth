@@ -530,12 +530,12 @@ def _included_router(route: Any) -> tuple[Any, str] | None | UnreadableRoute:
     ``include_context``. The one place that reads that layout, so the walk, the cache and the
     dispatch cannot disagree about it.
 
-    Parameters:
-        route: An entry of a routes list.
-
     An include the walk cannot follow literally (a prefix with a path parameter, or a route inside
     whose path does not start with ``/``, which FastAPI joins to the prefix as one pattern) is
     unreadable too, so it is refused rather than misjudged.
+
+    Parameters:
+        route: An entry of a routes list (any route kind; only included routers are unwrapped).
 
     Returns:
         ``(router, prefix)`` for an included router, None for any other entry, and an
@@ -661,8 +661,7 @@ def _classify(app: Any) -> _Classification:
     websockets = []
     for route, full_path in iter_served_routes(app.router.routes):
         if _is_websocket_route(route):
-            if not is_plugin_route(route):
-                websockets.append(full_path)
+            websockets.append(full_path)  # the plugin's own too: the guard refuses every handshake
         elif _is_foreign(app, route, full_path) and (isinstance(route, (Mount, UnreadableRoute)) or _find_fastapi_validator(full_path) is None):
             refused.append((route, full_path))
     return _Classification(refused=tuple(refused), websockets=tuple(websockets))
@@ -689,11 +688,12 @@ def unvalidated_routes(app: Any) -> list[tuple[str, frozenset[str] | None]]:
     return found
 
 
-def foreign_websocket_routes(app: Any) -> list[str]:
-    """Websocket routes that are not the plugin's own.
+def websocket_routes(app: Any) -> list[str]:
+    """Every websocket route the application serves, the plugin's own included.
 
-    :class:`_WebsocketGuard` refuses every handshake; MLflow serves none today, and the coverage
-    test fails if one appears, so the refusal is noticed rather than silent.
+    :class:`_WebsocketGuard` refuses every handshake, so each of these would be refused; neither
+    MLflow nor the plugin serves one today, and the coverage test fails if one appears, so the
+    refusal is noticed rather than silent.
 
     Parameters:
         app: The FastAPI application being served.
@@ -903,13 +903,14 @@ def _dispatched_route(routes: Iterable[Any], scope: Any, prefix: str = "") -> tu
 
 
 def _degraded(request: Request, path: str) -> bool:
-    """The answer when the route table cannot be read: refuse, with two exceptions.
+    """The answer when the route table cannot be built or a route cannot be read.
 
-    A request the router hands to MLflow's Flask mount (found by walking the routes, no table
-    needed) falls through, since the Flask hooks authorize it; an unprotected path (any path
-    :func:`is_unprotected_route` accepts, a prefix match) keeps the behaviour it had before this
-    check existed, so login, callback and health probes stay answerable. That is an availability
-    trade-off for a broken layout, not a policy. Everything else is refused.
+    The serving route is resolved without the table: the plugin's own routes, MLflow's Flask mount
+    (whose hooks authorize) and FastAPI's API docs pass, any other route is refused, and a request
+    nothing serves passes (it gets a 404). Only when the serving route itself cannot be resolved
+    does an unprotected path (:func:`is_unprotected_route`, a prefix match) keep the behaviour it
+    had before this check existed, so login and health probes stay answerable; that is an
+    availability trade-off for a broken layout, not a policy.
 
     Parameters:
         request: The incoming request.
@@ -918,12 +919,19 @@ def _degraded(request: Request, path: str) -> bool:
     Returns:
         True when the request must be refused.
     """
-    if is_unprotected_route(path):
+    app = request.scope.get("app")
+    served: tuple[Any, str] | None = (UnreadableRoute(None), "")
+    if app is not None and getattr(app, "router", None) is not None:
+        try:
+            served = _dispatched_route(app.router.routes, request.scope)
+        except Exception:
+            served = (UnreadableRoute(None), "")
+    if served is None:
         return False
-    try:
-        return not _dispatches_to_flask_mount(request)
-    except Exception:
-        return True
+    route, full_path = served
+    if isinstance(route, UnreadableRoute):
+        return not is_unprotected_route(path)
+    return _is_foreign(app, route, full_path)
 
 
 def _is_unvalidated_route(request: Request, path: str) -> bool:

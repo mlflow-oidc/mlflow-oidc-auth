@@ -29,7 +29,7 @@ from mlflow_oidc_auth.middleware.fastapi_permission_middleware import (
     _is_unvalidated_route,
     add_fastapi_permission_middleware,
     expected_mlflow_routes,
-    foreign_websocket_routes,
+    websocket_routes,
     is_plugin_route,
     iter_served_routes,
     missed_mlflow_routes,
@@ -361,7 +361,23 @@ class TestOtherRouteKinds:
         monkeypatch.setattr(permission_middleware, "_route_table", broken)
         assert TestClient(anonymous).get("/health/live").status_code == 200
         assert TestClient(anonymous).get("/openapi.json").status_code == 200
-        assert TestClient(_app("alice")).get("/oidc/plugin-own").status_code == 403
+        alice = TestClient(_app("alice"))
+        assert alice.get("/oidc/plugin-own").status_code == 200  # the plugin's own routes authorize themselves
+        assert alice.get("/ajax-api/3.0/mlflow/future-thing").status_code == 403
+
+    def test_degraded_mode_does_not_open_a_foreign_route_under_an_unprotected_prefix(self, monkeypatch):
+        app = _app(None)
+
+        async def diagnostics():
+            return {"secret": "x"}
+
+        app.router.routes.insert(0, APIRoute("/health/diagnostics", _foreign(diagnostics), methods=["GET"]))
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(permission_middleware, "_route_table", broken)
+        assert TestClient(app).get("/health/diagnostics").status_code == 401
 
     def test_flask_bound_requests_keep_working_when_the_routes_cannot_be_read(self, monkeypatch):
         """The Flask mount authorizes on its own, so a broken table must not take MLflow's UI and API down."""
@@ -384,7 +400,7 @@ class TestOtherRouteKinds:
         monkeypatch.setattr(permission_middleware, "_route_table", broken)
         client = TestClient(app)
         assert client.get("/api/2.0/mlflow/experiments/search").status_code == 200
-        assert client.get("/oidc/plugin-own").status_code == 403
+        assert client.get("/ajax-api/3.0/mlflow/future-thing").status_code == 403
 
     def test_a_refused_route_whose_path_cannot_be_compiled_is_resolved_precisely(self, monkeypatch):
         def failing_compile(path):
@@ -440,7 +456,8 @@ class TestOtherRouteKinds:
         client = TestClient(_app("alice"))
         with caplog.at_level(logging.ERROR):
             for _ in range(5):
-                assert client.get("/oidc/plugin-own").status_code == 403
+                response = client.get("/ajax-api/3.0/mlflow/future-thing")
+                assert response.status_code == 403
         assert len(calls) == 1
         assert sum("Could not build the FastAPI route table" in r.getMessage() for r in caplog.records) == 1
 
@@ -479,7 +496,9 @@ class TestPriming:
         with caplog.at_level(logging.ERROR):
             prime_unvalidated_routes(app)
         assert any("Could not build the FastAPI route table" in r.getMessage() for r in caplog.records)
-        assert TestClient(app).get("/oidc/plugin-own").status_code == 403
+        client = TestClient(app)
+        assert client.get("/ajax-api/3.0/mlflow/future-thing").status_code == 403
+        assert client.get("/oidc/plugin-own").status_code == 200
 
     def test_a_walk_that_misses_mlflow_routes_is_reported(self, caplog):
         app = FastAPI()  # API docs on, MLflow's routers importable but not included
@@ -606,14 +625,14 @@ class TestRouteWalk:
         assert [path for _, path in iter_served_routes(app.router.routes)] == ["/ajax-api/3.0/mlflow/future"]
         assert unvalidated_routes(app) == [("/ajax-api/3.0/mlflow/future", frozenset({"GET"}))]
 
-    def test_foreign_websocket_routes_are_reported(self):
+    def test_websocket_routes_are_reported(self):
         app = FastAPI()
 
         async def ws(websocket: WebSocket):
             await websocket.close()
 
         app.add_api_websocket_route("/ajax-api/3.0/mlflow/ws", _foreign(ws))
-        assert foreign_websocket_routes(app) == ["/ajax-api/3.0/mlflow/ws"]
+        assert websocket_routes(app) == ["/ajax-api/3.0/mlflow/ws"]
         assert unvalidated_routes(app) == []
 
 
@@ -633,7 +652,7 @@ class TestServedApplicationHasNoUnvalidatedRoute:
     def test_no_websocket_route_bypasses_the_http_middleware(self):
         from mlflow_oidc_auth.app import app
 
-        assert foreign_websocket_routes(app) == []
+        assert websocket_routes(app) == []
 
     def test_every_route_of_mlflows_routers_is_walked_at_its_real_path(self):
         """The walk reads the installed FastAPI's layout correctly for every MLflow router included."""
@@ -667,14 +686,15 @@ class TestServedApplicationHasNoUnvalidatedRoute:
                 return _is_unvalidated_route(StarletteRequest(scope), path)
 
             assert refused("/ajax-api/3.0/mlflow/not-yet-mapped") is True
-            assert refused("/ajax-api/3.0/mlflow/not-yet-mapped", "POST") is False  # 405, handler never runs
+            assert refused("/ajax-api/3.0/mlflow/not-yet-mapped", "POST") is False  # method mismatch: the Flask mount serves it
             assert refused("/api/2.0/mlflow/experiments/search") is False  # Flask mount
             assert refused("/gateway/openai/v1/chat/completions", "POST") is False  # validated family
             assert refused("/oidc/ui/config.json") is False  # plugin route
         finally:
             del app.router.routes[next(i for i, route in enumerate(app.router.routes) if route is extra)]
-            if hasattr(app.state, "mlflow_oidc_auth_route_table"):
-                delattr(app.state, "mlflow_oidc_auth_route_table")
+            for key in ("mlflow_oidc_auth_route_table", "mlflow_oidc_auth_route_table_failed_at"):
+                if hasattr(app.state, key):
+                    delattr(app.state, key)
         assert unvalidated_routes(app) == []
 
     def test_the_walk_sees_mlflow_routes(self):

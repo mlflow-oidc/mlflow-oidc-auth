@@ -311,7 +311,6 @@ def test_the_gate_wraps_the_permission_decision():
 
     from mlflow_oidc_auth.app import add_middleware_stack
     from mlflow_oidc_auth.middleware import AuthMiddleware
-
     from mlflow_oidc_auth.middleware.fastapi_permission_middleware import _WebsocketGuard
 
     app = FastAPI()

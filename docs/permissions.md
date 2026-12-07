@@ -338,9 +338,10 @@ their dependencies and are not affected, nor are FastAPI's API docs when `ENABLE
 set. The server logs a warning naming every refused route at startup, and again the first time
 each one is refused. If the plugin ever cannot read the application's routes (a FastAPI layout it
 does not understand), it logs an error and falls back to a degraded rule until it can: requests
-MLflow's Flask app serves keep working (Flask authorizes them itself), unprotected paths (login,
-callbacks, health probes, the API docs and anything else under those prefixes) behave as they
-did before this check existed, and every other non-admin request is refused. Coverage is by path
+served by the plugin's own routes, by MLflow's Flask app (which authorizes them itself) or by the
+API docs keep working, and every other non-admin request is refused. Only when the route serving a
+request cannot be determined at all does an unprotected path (login, callbacks, health probes and
+anything else under those prefixes) behave as it did before this check existed. Coverage is by path
 family: everything under `/ajax-api/3.0/mlflow/assistant` needs only a signed-in user here.
 MLflow itself refuses its assistant's routes to callers that are not on localhost unless
 `MLFLOW_ENABLE_REMOTE_ASSISTANT` is set and the selected provider allows remote use.
