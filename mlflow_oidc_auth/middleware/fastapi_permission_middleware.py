@@ -3,7 +3,10 @@ FastAPI Permission Middleware for MLflow OIDC Auth.
 
 This middleware enforces authorization on FastAPI-native routes (gateway invocations,
 OTel trace ingestion, assistant, job API, MCP server registry, skill registry) that bypass Flask and
-therefore bypass the Flask ``before_request_hook``.
+therefore bypass the Flask ``before_request_hook``. Any other FastAPI route that is not the
+plugin's own (those authorize in their dependencies) and has no validator is refused to
+non-admins, as is any mount other than MLflow's Flask app: an unmapped route is an unauthorized
+route.
 
 It mirrors the upstream ``add_fastapi_permission_middleware`` from
 ``mlflow/server/auth/__init__.py`` but uses our OIDC-based authentication context
@@ -12,15 +15,20 @@ It mirrors the upstream ``add_fastapi_permission_middleware`` from
 
 from __future__ import annotations
 
+import functools
+import importlib
 import json
 import re
-from collections.abc import Awaitable, Callable
+import time
+from collections.abc import Awaitable, Callable, Iterable, Iterator
+from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi import FastAPI, Request
+from fastapi.routing import APIRoute, APIWebSocketRoute
 from mlflow.protos.databricks_pb2 import PERMISSION_DENIED, UNAUTHENTICATED
 from starlette.responses import JSONResponse, Response
-from starlette.routing import Match, Mount
+from starlette.routing import Match, Mount, Route, WebSocketRoute, compile_path
 
 from mlflow_oidc_auth.bridge.user import clear_auth_context, set_auth_context
 from mlflow_oidc_auth.entities.auth_context import AUTH_CONTEXT_KEY, AuthContext
@@ -416,24 +424,31 @@ def _is_mcp_server_path(path: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _under(path: str, prefix: str) -> bool:
+    """Whether ``path`` is ``prefix`` or below it at a ``/`` boundary (``/v1/tracesX`` is not)."""
+    return path == prefix or path.startswith(prefix + "/")
+
+
 def _find_fastapi_validator(
     path: str,
 ) -> Callable[[str, Request], Awaitable[bool]] | None:
     """Find the validator for a FastAPI-native route.
 
-    Returns a validator function for routes that need permission checks, or
-    ``None`` if the route should be handled by Flask (WSGI fall-through).
+    Returns a validator function for routes that need permission checks, or ``None`` when no
+    validator covers the path. ``None`` does not mean "allowed": the request then goes to the
+    Flask mount (which authorizes on its own), to a plugin route (which authorizes in its
+    dependencies), or is refused to non-admins by :func:`_is_unvalidated_route`.
     """
     if path.startswith("/gateway/"):
         return _get_gateway_validator(path)
 
-    if path.startswith("/v1/traces"):
+    if _under(path, "/v1/traces"):
         return _get_otel_validator(path)
 
-    if path.startswith(_JOBS_PREFIX):
+    if _under(path, _JOBS_PREFIX):
         return _get_job_validator(path)
 
-    if path.startswith("/ajax-api/3.0/mlflow/assistant"):
+    if _under(path, "/ajax-api/3.0/mlflow/assistant"):
         return _get_require_authentication_validator()
 
     if _is_mcp_server_path(path):
@@ -472,6 +487,516 @@ def _dispatches_to_flask_mount(request: Request) -> bool:
     return False
 
 
+# ---------------------------------------------------------------------------
+# FastAPI routes without a validator
+# ---------------------------------------------------------------------------
+
+_PLUGIN_PACKAGE = "mlflow_oidc_auth"
+_MATCH_ANYTHING = re.compile(r"^.*$", re.DOTALL)
+_STANDARD_MATCHES = (APIRoute.matches, Route.matches, Mount.matches)
+_TABLE_STATE_KEY = "mlflow_oidc_auth_route_table"
+_NESTED_PATH_KEY = "mlflow_oidc_auth.nested_route_path"
+_FAILURE_STATE_KEY = "mlflow_oidc_auth_route_table_failed_at"
+_REBUILD_BACKOFF_SECONDS = 60.0
+# MLflow's FastAPI routers create_app includes, and the function naming the prefixes each is
+# mounted under (None: included without one). The walk must find every route of each at its
+# real path; see expected_mlflow_routes.
+_MLFLOW_ROUTERS = (
+    ("mlflow.server.otel_api", "otel_router", None),
+    ("mlflow.server.job_api", "job_api_router", None),
+    ("mlflow.server.gateway_api", "gateway_router", None),
+    ("mlflow.server.assistant.api", "assistant_router", None),
+    ("mlflow.server.mcp_server_api", "mcp_server_router", "get_mcp_server_api_route_prefixes"),
+    ("mlflow.server.skill_registry_api", "skill_registry_router", "get_skill_registry_api_route_prefixes"),
+)
+
+
+class UnreadableRoute:
+    """Stand-in for a route the walk cannot read; it is refused wherever it would serve.
+
+    Parameters:
+        route: The route object the walk could not read.
+    """
+
+    def __init__(self, route: Any) -> None:
+        self.route = route
+
+
+def _included_router(route: Any) -> tuple[Any, str] | None | UnreadableRoute:
+    """The router an included-router entry wraps, and its include prefix.
+
+    FastAPI before 0.140 copies an included router's routes onto the parent; later versions keep an
+    ``_IncludedRouter`` entry with the router in ``original_router`` and the prefix in
+    ``include_context``. The one place that reads that layout, so the walk, the cache and the
+    dispatch cannot disagree about it.
+
+    Parameters:
+        route: An entry of a routes list.
+
+    An include the walk cannot follow literally (a prefix with a path parameter, or a route inside
+    whose path does not start with ``/``, which FastAPI joins to the prefix as one pattern) is
+    unreadable too, so it is refused rather than misjudged.
+
+    Returns:
+        ``(router, prefix)`` for an included router, None for any other entry, and an
+        :class:`UnreadableRoute` for an included router whose layout cannot be read.
+    """
+    included = getattr(route, "original_router", None)
+    if included is None:
+        return None
+    prefix = getattr(getattr(route, "include_context", None), "prefix", None)
+    routes = getattr(included, "routes", None)
+    if not isinstance(prefix, str) or not isinstance(routes, list) or "{" in prefix:
+        return UnreadableRoute(route)
+    if prefix and any(isinstance(getattr(r, "path", None), str) and r.path and not r.path.startswith("/") for r in routes):
+        return UnreadableRoute(route)
+    return included, prefix
+
+
+def iter_served_routes(routes: Iterable[Any], prefix: str = "") -> Iterator[tuple[Any, str]]:
+    """Yield ``(route, full_path)`` for the application's routes, in the router's dispatch order.
+
+    Descends into included routers (:func:`_included_router`). Mounts are yielded but not
+    descended. A route the walk cannot read is yielded as an :class:`UnreadableRoute` at the
+    current prefix, so the caller refuses it rather than skips it.
+
+    Parameters:
+        routes: A router's ``routes`` list.
+        prefix: The path prefix of the router being walked.
+
+    Yields:
+        Each mount, each route with an endpoint and each unreadable route, with its full path.
+    """
+    for route in routes:
+        if isinstance(route, Mount):
+            yield route, prefix + route.path
+            continue
+        included = _included_router(route)
+        if isinstance(included, UnreadableRoute):
+            yield included, prefix
+            continue
+        if included is not None:
+            yield from iter_served_routes(included[0].routes, prefix + included[1])
+            continue
+        if getattr(route, "endpoint", None) is not None and isinstance(getattr(route, "path", None), str):
+            yield route, prefix + route.path
+            continue
+        yield UnreadableRoute(route), prefix
+
+
+def _endpoint_module(route: Any) -> str:
+    """The module the route's endpoint is really defined in, looking through ``partial`` and ``wraps``."""
+    endpoint = getattr(route, "endpoint", None)
+    for _ in range(32):
+        inner = getattr(endpoint, "func", None) if isinstance(endpoint, functools.partial) else getattr(endpoint, "__wrapped__", None)
+        if inner is None:
+            break
+        endpoint = inner
+    return getattr(endpoint, "__module__", "") or ""
+
+
+def is_plugin_route(route: Any) -> bool:
+    """Whether the route's endpoint is this plugin's own.
+
+    The plugin's routes authorize in their own dependencies (rule 2 in AGENTS.md: every API is
+    gated with ``Depends()``), so this check leaves them alone; it exists for MLflow's routes.
+
+    Parameters:
+        route: A route yielded by :func:`iter_served_routes`.
+
+    Returns:
+        True when the endpoint is defined in the ``mlflow_oidc_auth`` package.
+    """
+    module = _endpoint_module(route)
+    return module == _PLUGIN_PACKAGE or module.startswith(_PLUGIN_PACKAGE + ".")
+
+
+def _is_websocket_route(route: Any) -> bool:
+    """Whether the route serves websockets (the HTTP middleware never sees those)."""
+    return isinstance(route, (WebSocketRoute, APIWebSocketRoute))
+
+
+def _is_api_docs_route(app: Any, route: Any, full_path: str) -> bool:
+    """FastAPI's own API docs routes, which the plugin configures (``ENABLE_API_DOCS``) and opens by policy."""
+    paths = {getattr(app, name, None) for name in ("docs_url", "redoc_url", "openapi_url", "swagger_ui_oauth2_redirect_url")}
+    module = _endpoint_module(route)
+    return full_path in paths and (module == "fastapi" or module.startswith("fastapi."))
+
+
+def _is_foreign(app: Any, route: Any, full_path: str) -> bool:
+    """Whether a non-admin must be refused the route unless a validator covers the request path.
+
+    True for an unreadable route, a mount other than MLflow's Flask mount (which authorizes on its
+    own), and an HTTP route that is neither the plugin's own nor FastAPI's API docs. Websocket
+    routes are refused by :class:`_WebsocketGuard`, never here.
+    """
+    if isinstance(route, UnreadableRoute):
+        return True
+    if isinstance(route, Mount):
+        return not isinstance(route.app, AuthAwareWSGIMiddleware)
+    return not (_is_websocket_route(route) or is_plugin_route(route) or _is_api_docs_route(app, route, full_path))
+
+
+def _describe(route: Any) -> str:
+    methods = getattr(route, "methods", None) if not isinstance(route, (Mount, UnreadableRoute)) else None
+    return ",".join(sorted(methods)) if methods else "*"
+
+
+@dataclass(frozen=True)
+class _Classification:
+    """One walk of the application's routes, judged once."""
+
+    refused: tuple[tuple[Any, str], ...]
+    websockets: tuple[str, ...]
+
+
+def _classify(app: Any) -> _Classification:
+    """Walk the application's routes and pick out the refused routes and foreign websocket routes.
+
+    A route is refused when it is foreign (:func:`_is_foreign`) and no validator covers its path
+    template. Every validator family is a literal path prefix, so a template under one covers
+    every concrete path the route can serve.
+    """
+    refused = []
+    websockets = []
+    for route, full_path in iter_served_routes(app.router.routes):
+        if _is_websocket_route(route):
+            if not is_plugin_route(route):
+                websockets.append(full_path)
+        elif _is_foreign(app, route, full_path) and (isinstance(route, (Mount, UnreadableRoute)) or _find_fastapi_validator(full_path) is None):
+            refused.append((route, full_path))
+    return _Classification(refused=tuple(refused), websockets=tuple(websockets))
+
+
+def unvalidated_routes(app: Any) -> list[tuple[str, frozenset[str] | None]]:
+    """Routes the middleware refuses to non-admins, as the startup log names them.
+
+    MLflow's FastAPI routers are included by ``create_app``; a route an MLflow release adds to one
+    of them outside the paths its validator covers lands here until it is mapped in
+    :func:`_find_fastapi_validator`.
+
+    Parameters:
+        app: The FastAPI application being served.
+
+    Returns:
+        ``(full_path, methods)`` for each such route; ``methods`` is None for a route that
+        declares none (a mount, an unreadable route).
+    """
+    found = []
+    for route, full_path in _classify(app).refused:
+        methods = getattr(route, "methods", None) if not isinstance(route, (Mount, UnreadableRoute)) else None
+        found.append((full_path, frozenset(methods) if methods else None))
+    return found
+
+
+def foreign_websocket_routes(app: Any) -> list[str]:
+    """Websocket routes that are not the plugin's own.
+
+    :class:`_WebsocketGuard` refuses every handshake; MLflow serves none today, and the coverage
+    test fails if one appears, so the refusal is noticed rather than silent.
+
+    Parameters:
+        app: The FastAPI application being served.
+
+    Returns:
+        The full path of each such route.
+    """
+    return list(_classify(app).websockets)
+
+
+@dataclass(frozen=True)
+class _RouteTable:
+    """Compiled patterns of the refused routes, for a cheap pre-check, and a snapshot of the routes.
+
+    The snapshot keeps the route objects alive, so comparing ids cannot mistake a new route for a
+    freed one, and compares by identity (Starlette's ``Route`` defines ``__eq__``). The table lives
+    on the application's ``state`` and is collected with it.
+    """
+
+    route_lists: tuple[tuple[Any, list, tuple[Any, ...], tuple[int, ...]], ...]
+    refused: tuple[re.Pattern[str], ...]
+    refusals_logged: set[str] = field(default_factory=set)
+
+
+def _route_lists(owner: Any) -> Iterator[tuple[Any, list]]:
+    """``(owner, routes)`` for every routes list the router dispatches through."""
+    routes = owner.routes
+    yield owner, routes
+    for route in routes:
+        included = _included_router(route)
+        if included is not None and not isinstance(included, UnreadableRoute):
+            yield from _route_lists(included[0])
+
+
+def _is_current(table: _RouteTable, app: Any) -> bool:
+    """Whether every routes list the table was built from is in place, holding the same route objects.
+
+    ``tuple(map(id, routes))`` runs in C: a few microseconds for the plugin's few hundred routes.
+    """
+    if not table.route_lists or table.route_lists[0][0] is not app.router:
+        return False
+    return all(owner.routes is routes and tuple(map(id, routes)) == ids for owner, routes, _, ids in table.route_lists)
+
+
+def _app_state(app: Any) -> Any:
+    return getattr(app, "state", None)
+
+
+def _uses_standard_matching(route: Any) -> bool:
+    """Whether the route matches like Starlette's own classes, so a compiled pattern predicts it."""
+    return getattr(type(route), "matches", None) in _STANDARD_MATCHES
+
+
+def _route_table(app: Any) -> _RouteTable:
+    """Compile and cache the refused routes' patterns, logging the routes refused.
+
+    Rebuilt when any routes list is replaced or holds different route objects. A refused route that
+    matches in its own way, or cannot be read, gets a pattern matching every path, so every request
+    is then resolved precisely.
+
+    Parameters:
+        app: The FastAPI application being served.
+
+    Returns:
+        The cached table.
+    """
+    state = _app_state(app)
+    table = getattr(state, _TABLE_STATE_KEY, None) if state is not None else None
+    if table is not None and _is_current(table, app):
+        return table
+    route_lists = tuple((owner, routes, tuple(routes), tuple(map(id, routes))) for owner, routes in _route_lists(app.router))
+    classification = _classify(app)
+    patterns = []
+    for route, full_path in classification.refused:
+        if isinstance(route, UnreadableRoute):
+            logger.error("Route walk: cannot read a route of kind %s; refusing everything it might serve", type(route.route).__name__)
+            patterns.append(_MATCH_ANYTHING)
+        elif not _uses_standard_matching(route):
+            patterns.append(_MATCH_ANYTHING)
+        else:
+            try:
+                template = full_path.rstrip("/") + "/{path:path}" if isinstance(route, Mount) else full_path
+                patterns.append(compile_path(template)[0])
+            except Exception:
+                patterns.append(_MATCH_ANYTHING)  # cannot predict it: resolve every request precisely
+    if classification.refused:
+        logger.warning(
+            "FastAPI routes without a validator are refused to non-admins: %s",
+            ", ".join(f"{_describe(route)} {full_path}" for route, full_path in classification.refused),
+        )
+    if classification.websockets:
+        logger.warning("Websocket routes are refused (no layer authenticates websockets): %s", ", ".join(classification.websockets))
+    table = _RouteTable(route_lists=route_lists, refused=tuple(patterns))
+    if state is not None:
+        setattr(state, _TABLE_STATE_KEY, table)
+        setattr(state, _FAILURE_STATE_KEY, None)
+    return table
+
+
+def expected_mlflow_routes() -> set[tuple[Any, str]]:
+    """``(endpoint, full_path)`` for every route of MLflow's FastAPI routers that ``create_app`` includes.
+
+    A router this MLflow does not ship (or that fails to import) is skipped, as ``create_app``
+    skips it; nothing is raised.
+
+    Returns:
+        The routes the walk must find, each at the path it is served under.
+    """
+    expected = set()
+    for module_name, router_name, prefixes_name in _MLFLOW_ROUTERS:
+        try:
+            module = importlib.import_module(module_name)
+            router = getattr(module, router_name)
+            prefixes = getattr(module, prefixes_name)() if prefixes_name else ("",)
+        except Exception:
+            continue
+        for prefix in prefixes:
+            expected |= {(route.endpoint, prefix + route.path) for route in router.routes if getattr(route, "endpoint", None) is not None}
+    return expected
+
+
+def missed_mlflow_routes(app: Any) -> set[tuple[Any, str]]:
+    """The routes of MLflow's routers that the walk does not find at their real path.
+
+    Parameters:
+        app: The FastAPI application being served.
+
+    Returns:
+        ``(endpoint, full_path)`` for each missed route; empty when the walk reads the layout.
+    """
+    found = {(route.endpoint, path) for route, path in iter_served_routes(app.router.routes) if getattr(route, "endpoint", None) is not None}
+    return expected_mlflow_routes() - found
+
+
+def prime_unvalidated_routes(app: FastAPI) -> None:
+    """Build the route table at startup, so refused routes are logged before the first request.
+
+    Never stops the server: an error is logged, and requests then follow
+    :func:`_is_unvalidated_route`'s degraded rule until the table builds. Also warns when the walk
+    misses routes of MLflow's own FastAPI routers (a FastAPI layout it misreads).
+
+    Parameters:
+        app: The fully built application (all routers included, Flask mounted).
+    """
+    try:
+        _route_table(app)
+    except Exception as e:
+        logger.error("Could not build the FastAPI route table (%s); see _is_unvalidated_route for how requests are judged meanwhile", type(e).__name__)
+        return
+    try:
+        missed = missed_mlflow_routes(app)
+    except Exception as e:
+        logger.warning("Could not check the route walk against MLflow's routers (%s)", type(e).__name__)
+        return
+    if missed:
+        logger.warning(
+            "Route walk missed %d route(s) of MLflow's FastAPI routers (e.g. %s); check iter_served_routes against the installed FastAPI",
+            len(missed),
+            sorted(path for _, path in missed)[0],
+        )
+
+
+def _dispatched_route(routes: Iterable[Any], scope: Any, prefix: str = "") -> tuple[Any, str] | None:
+    """The route the router will serve this scope from, using each route's own ``matches()``.
+
+    Starlette serves the first route that matches fully (path and method); one that matches only
+    the path answers 405 without running a handler, so it is not "served". An included router is
+    descended only when the routed path continues its prefix at a ``/`` boundary (FastAPI matches
+    ``prefix + route.path``), with a child scope whose path is the rest and whose ``root_path`` is
+    empty, so the routes inside judge the rest themselves (custom ``matches()`` included) whatever
+    forwarded prefix the request carries.
+
+    Parameters:
+        routes: The routes list to search, in dispatch order.
+        scope: The ASGI scope of the request.
+        prefix: The include prefix of ``routes``.
+
+    Returns:
+        ``(route, full_path)`` for the serving route (an :class:`UnreadableRoute` for one that
+        cannot be matched), or None when nothing serves the scope.
+    """
+    for route in routes:
+        included = _included_router(route)
+        if isinstance(included, UnreadableRoute):
+            return included, prefix
+        if included is not None:
+            router, include_prefix = included
+            # Inside an included router, the raw rest of the path ("" stays ""), as FastAPI matches it.
+            current = scope[_NESTED_PATH_KEY] if _NESTED_PATH_KEY in scope else routed_path(scope)
+            if not current.startswith(include_prefix):
+                continue
+            rest = current[len(include_prefix) :]
+            if include_prefix and rest and not rest.startswith("/"):
+                continue
+            served = _dispatched_route(router.routes, {**scope, "path": rest, "root_path": "", _NESTED_PATH_KEY: rest}, prefix + include_prefix)
+            if served is not None:
+                return served
+            continue
+        matches = getattr(route, "matches", None)
+        if matches is None:
+            return UnreadableRoute(route), prefix
+        match, _ = matches(scope)
+        if match is Match.FULL:
+            path = getattr(route, "path", "")
+            return route, prefix + (path if isinstance(path, str) else "")
+    return None
+
+
+def _degraded(request: Request, path: str) -> bool:
+    """The answer when the route table cannot be read: refuse, with two exceptions.
+
+    A request the router hands to MLflow's Flask mount (found by walking the routes, no table
+    needed) falls through, since the Flask hooks authorize it; an unprotected path (any path
+    :func:`is_unprotected_route` accepts, a prefix match) keeps the behaviour it had before this
+    check existed, so login, callback and health probes stay answerable. That is an availability
+    trade-off for a broken layout, not a policy. Everything else is refused.
+
+    Parameters:
+        request: The incoming request.
+        path: The routed path.
+
+    Returns:
+        True when the request must be refused.
+    """
+    if is_unprotected_route(path):
+        return False
+    try:
+        return not _dispatches_to_flask_mount(request)
+    except Exception:
+        return True
+
+
+def _is_unvalidated_route(request: Request, path: str) -> bool:
+    """Whether the router will serve this request from a route that must be refused to non-admins.
+
+    Called only for a request no validator covers. A pre-check against the refused routes'
+    patterns keeps the usual request (no refused route at all) at a cache check; only a request
+    that might hit one is dispatched precisely with :func:`_dispatched_route`. When the routes
+    cannot be read the request is judged by :func:`_degraded`; a failed build is retried at most
+    once a minute and logged once per failure.
+
+    Parameters:
+        request: The incoming request.
+        path: The routed path (:func:`routed_path`).
+
+    Returns:
+        True when the request must be refused.
+    """
+    app = request.scope.get("app")
+    state = _app_state(app)
+    if app is None or getattr(app, "router", None) is None:
+        return _degraded(request, path)
+    failed_at = getattr(state, _FAILURE_STATE_KEY, None) if state is not None else None
+    if failed_at is not None and time.monotonic() - failed_at < _REBUILD_BACKOFF_SECONDS:
+        return _degraded(request, path)
+    try:
+        table = _route_table(app)
+    except Exception as e:
+        # The whole table failed: back off rebuilding, log once per backoff window.
+        logger.error("Could not build the FastAPI route table (%s); refusing requests outside unprotected paths until it builds", type(e).__name__)
+        if state is not None:
+            setattr(state, _FAILURE_STATE_KEY, time.monotonic())
+        return _degraded(request, path)
+    if not table.refused or not any(regex.match(path) for regex in table.refused):
+        return False
+    try:
+        served = _dispatched_route(app.router.routes, request.scope)
+    except Exception as e:
+        # Only this request could not be resolved (a crafted path, say): refuse it alone.
+        logger.warning("Could not resolve the route for a request (%s); refusing it", type(e).__name__)
+        return True
+    if served is None:
+        return False
+    route, full_path = served
+    if isinstance(route, UnreadableRoute):
+        return _degraded(request, path)
+    # Decided on the request's own path: this is only reached when no validator covers it.
+    if not _is_foreign(app, route, full_path):
+        return False
+    if full_path not in table.refusals_logged:
+        table.refusals_logged.add(full_path)
+        logger.warning("Refusing non-admin requests to %s %s: no validator covers this FastAPI route", _describe(route), full_path)
+    return True
+
+
+class _WebsocketGuard:
+    """Refuses every websocket handshake.
+
+    Every other layer of the stack (session, authentication, permission) is an HTTP middleware that
+    passes websocket scopes through untouched, so nothing would authenticate one. Neither MLflow
+    nor the plugin serves websockets today; this keeps a future one from being served unchecked.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") == "websocket":
+            await send({"type": "websocket.close", "code": 1008, "reason": "websockets are not authorized by mlflow-oidc-auth"})
+            return
+        await self.app(scope, receive, send)
+
+
 def _permission_denied() -> JSONResponse:
     """The 403 for a refused request, in MLflow's error shape so its client reports a 403."""
     return JSONResponse(status_code=403, content=mlflow_error_body(PERMISSION_DENIED, "Permission denied"))
@@ -495,11 +1020,19 @@ def add_fastapi_permission_middleware(app: FastAPI) -> None:
 
     This middleware runs AFTER ``AuthMiddleware`` (which has already set
     ``request.state.username`` / ``request.state.is_admin`` and the ASGI
-    scope ``mlflow_oidc_auth`` dict).  It only activates for routes served
-    directly by FastAPI (gateway, otel, assistant, job API, MCP and skill registries) — all other
-    requests fall through to the Flask WSGI mount where the Flask hooks
-    handle authorization.
+    scope ``mlflow_oidc_auth`` dict). Routes with a validator (gateway, otel, assistant, job API,
+    MCP and skill registries) are judged by it. A request the router would serve from any other
+    route that is not the plugin's own, or from a mount other than MLflow's Flask app, is refused
+    to non-admins (401 when anonymous). Everything else falls through: to the Flask WSGI mount,
+    where the Flask hooks authorize, or to the plugin's routes, which authorize in their
+    dependencies. Also registers :class:`_WebsocketGuard` innermost.
+
+    Parameters:
+        app: The application to install the middleware on.
     """
+
+    # Innermost of all: websocket scopes pass through every HTTP middleware untouched.
+    app.add_middleware(_WebsocketGuard)
 
     @app.middleware("http")
     async def fastapi_permission_middleware(request: Request, call_next):
@@ -516,6 +1049,11 @@ def add_fastapi_permission_middleware(app: FastAPI) -> None:
             # has been written for it yet.
             if not username and not is_unprotected_route(path) and not _dispatches_to_flask_mount(request):
                 return _authentication_required()
+            # Deny by default: a FastAPI route that is not the plugin's own (those authorize in
+            # their dependencies) and has no validator would reach its handler unchecked — even on
+            # an unprotected path, where an anonymous request gets this far.
+            if not getattr(request.state, "is_admin", False) and _is_unvalidated_route(request, path):
+                return _permission_denied() if username else _authentication_required()
             # Routes without a validator authorize in their own dependencies (this plugin's
             # permission API, among others). Bridge the caller's AuthContext for them as for the
             # validators, so a resource without a grant of its own falls back to the caller's

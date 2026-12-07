@@ -327,6 +327,24 @@ are also exempt. The list is `LEGITIMATELY_OPEN` in `mlflow_oidc_auth/hooks/rout
 and the coverage sweep reads the same list. Admins are not affected. Adding a validator for a
 new MLflow route restores access for non-admins who hold the grant it requires.
 
+The same holds for MLflow's FastAPI routes (gateway, OTel ingestion, jobs, assistant, MCP
+server and skill registries), which never pass through the Flask hook. A route in one of those
+routers that falls outside the paths the plugin's validators cover is refused to non-admin users
+with `403` (`401` when anonymous, even on an otherwise unprotected path), as is any other
+sub-application mounted beside MLflow's Flask app. Every websocket handshake is refused, because
+the plugin's authentication and permission layers cannot see websockets (neither MLflow nor the
+plugin serves one today). The plugin's own routes authorize in
+their dependencies and are not affected, nor are FastAPI's API docs when `ENABLE_API_DOCS` is
+set. The server logs a warning naming every refused route at startup, and again the first time
+each one is refused. If the plugin ever cannot read the application's routes (a FastAPI layout it
+does not understand), it logs an error and falls back to a degraded rule until it can: requests
+MLflow's Flask app serves keep working (Flask authorizes them itself), unprotected paths (login,
+callbacks, health probes, the API docs and anything else under those prefixes) behave as they
+did before this check existed, and every other non-admin request is refused. Coverage is by path
+family: everything under `/ajax-api/3.0/mlflow/assistant` needs only a signed-in user here.
+MLflow itself refuses its assistant's routes to callers that are not on localhost unless
+`MLFLOW_ENABLE_REMOTE_ASSISTANT` is set and the selected provider allows remote use.
+
 ## Experiment-scoped GenAI routes
 
 These MLflow routes have no permission record of their own. They take their permission from

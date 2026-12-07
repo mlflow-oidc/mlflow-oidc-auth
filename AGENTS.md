@@ -83,7 +83,8 @@ permission check.
    RequestGate → Permission, set in `add_middleware_stack()` in `app.py`. Proxy is outermost so a forwarded
    prefix is known before Auth and Permission decide on the routed path; Session wraps Auth,
    which reads the session; RequestGate needs Auth's admin flag and must wrap the permission
-   decision. Do not reorder.
+   decision. Innermost, inside Permission, a websocket guard refuses every websocket handshake,
+   since none of the HTTP layers sees one. Do not reorder.
 4. **Flask hooks stay put** unless the task is specifically about them. They are what keeps the
    MLflow UI and API working.
 5. **Deny by default.** A missing permission grant means no access. Never add a fallback that
