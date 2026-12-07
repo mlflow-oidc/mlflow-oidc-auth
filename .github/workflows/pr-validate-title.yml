@@ -1,6 +1,9 @@
 name: Semantic Pull Request
 on:
-  pull_request_target:
+  # pull_request, not pull_request_target: GitHub blocks pull_request_target by default on public
+  # repositories since December 2026 (every run ended in startup_failure). A read-only token is
+  # enough here: with wip off the action only reads the pull request, it posts no status.
+  pull_request:
     types:
       - opened
       - edited
@@ -9,15 +12,16 @@ on:
 
 permissions:
   pull-requests: read
-  statuses: write
 
 jobs:
+  # Capabilities (AGENTS.md, "agentic CI"): holds untrusted input (the PR title) and a read-only
+  # token. No secrets, changes no state, never checks out or executes PR content. Under
+  # pull_request this file comes from the PR, so a PR can edit its own check: review changes here.
   main:
     name: Conventional commit title validation
     runs-on: ubuntu-latest
     steps:
-      # Pinned to the commit of v6.1.2: a third-party action running in a pull_request_target
-      # job with a write-scoped token on fork PR metadata.
+      # Pinned to the commit of v6.1.2, as every third-party action here should be
       - uses: amannn/action-semantic-pull-request@2252a14e810aa9b85c2d560bd7070c802206ecf6 # v6.1.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -52,4 +56,5 @@ jobs:
             doesn't start with an uppercase character.
           headerPattern: '^(\w*)(?:\(([\w$.\-*/ ]*)\))?: (.*)$'
           headerPatternCorrespondence: type, scope, subject
-          wip: true
+          # wip would post a commit status, which needs a token a fork PR does not get; use a
+          # draft pull request instead of a "[WIP]" title
