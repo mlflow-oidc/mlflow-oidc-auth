@@ -405,8 +405,9 @@ With this rule, the group `team-acme-ds` gets `EDIT` on the workspace `acme`, an
   `partner:team-acme-ds` — so a rule written for your own groups never matches a partner's. To
   cover a partner, write a rule for its namespace: `^partner:team-(?P<ws>[a-z0-9-]+)-ds$`.
 - A group created by a provider other than `default` is only ever matched under its prefixed name.
-- The workspace must already exist. A group whose workspace does not exist is skipped and reported;
-  rules never create workspaces.
+- The workspace must already exist. A group whose workspace does not exist is skipped and reported —
+  unless `WORKSPACE_RULES_AUTO_CREATE` is on, in which case an arriving group creates it
+  ([below](#creating-workspaces-from-groups)).
 - The shared `default` workspace is never granted by a rule, whatever the pattern matches. Grant it
   by hand.
 
@@ -451,7 +452,7 @@ the same way.
 
 | Event | What happens |
 |---|---|
-| A group arrives — SCIM `POST /Groups`, admin `POST .../permissions/groups`, or a login that creates groups | Every enabled `enforce` rule is applied to the groups that arrived, and only those. |
+| A group arrives — SCIM `POST /Groups`, admin `POST .../permissions/groups`, or a login that creates groups | Every enabled `enforce` rule is applied to the groups that arrived, and only those. With `WORKSPACE_RULES_AUTO_CREATE`, this is also the only event that creates a missing workspace; a new user's first bearer-token request, with `OIDC_PROVISION_ON_BEARER_AUTH` on, counts as an arrival. |
 | A rule is created, updated or enabled | The rule is backfilled over every existing group: it grants what it matches and removes the grants it holds that it no longer matches. |
 | A rule is deleted, disabled or switched to `report` | Only that rule's grants are removed; the other enforcing rules are then applied to the groups that lost one. |
 | A rule is only renamed | Nothing: no grant changes. |
@@ -463,6 +464,79 @@ saved; its response carries an `error`, and saving it again with any of its patt
 mode or enabled — even unchanged — retries. Groups that arrive any other
 way are picked up by the next backfill. A rule failing on arrival is logged and audited (`workspace_rule.failed`) and never fails
 the login or the SCIM request that brought the group.
+
+### Creating workspaces from groups
+
+By default a rule only attaches a group to a workspace that **already exists**, so onboarding a
+tenant is two steps: create the workspace, then create the group. Set
+`WORKSPACE_RULES_AUTO_CREATE=true` and it is one: **creating the group in your identity provider
+creates the workspace and grants the group on it.** With the rule
+
+```
+Pattern:     ^workspace-(?P<ws>[a-z0-9-]+)$
+Permission:  EDIT
+Mode:        enforce
+```
+
+the group `workspace-newco` arriving over SCIM creates the workspace `newco` and gives the group `EDIT`
+on it. The setting is for the operator, not for rule authors: it applies to every enforcing rule.
+
+**Keep the pattern away from groups that are not tenants.** A pattern that also matches your login
+group or your administrators' group (`OIDC_GROUP_NAME`, `OIDC_ADMIN_GROUP_NAME` — `mlflow-users` and
+`mlflow-admins` in this documentation) creates a workspace for each, `users` and `admins`, and gives
+those groups `EDIT` on it. Which groups it catches also depends on order: only an arriving group
+*creates* a workspace, so `mlflow-users`, already there when the directory pushed it, would get none
+while `mlflow-admins` would. That difference does not last: once a workspace `users` exists, saving
+the rule grants `mlflow-users` on it. Choose a prefix nothing else uses.
+
+What it does, and does not, do:
+
+- **Only an arrival creates.** A workspace is created when a group arrives (SCIM create, admin
+  create-group, a login that brings a new group, or — with `OIDC_PROVISION_ON_BEARER_AUTH` — a new
+  user's first request with a bearer token whose groups are new) and only for a pair the rule would
+  grant. Saving,
+  enabling or previewing a rule over groups that already exist creates nothing — a broad rule cannot
+  mass-create workspaces — and neither does disabling or deleting a rule. Those groups' workspaces
+  stay missing and reported until you create them (or the group arrives again).
+- **Never `default`, never above the ceiling, never for a shadowed rule.** A rule that would only
+  skip a group does not create its workspace. `report`-mode and disabled rules create nothing.
+- **Only plain names are created.** The workspace is created through MLflow's own workspace store,
+  so its validation applies: lowercase letters, digits and inner hyphens, 2 to 63 characters, and
+  not a reserved name (`workspaces`, `api`, ...). The plugin checks first that the name is nothing
+  but lowercase letters, digits and hyphens, because MLflow's own check lets a trailing newline
+  through (`default\n` would pass it, and look like `default` in a list). A name either refuses stays
+  missing and is reported as the ordinary `skip: workspace does not exist`, nothing is granted, and
+  the directory's request still succeeds. So is a workspace provider that cannot create workspaces.
+- **An outage grants nothing.** If MLflow's workspace store fails, the rule fails
+  (`workspace_rule.failed`) as it does for a read: that rule writes no grant for that arrival (other
+  rules still run), and the group is still created. A rule creates its workspaces one by one before it
+  writes any grant, so the ones created before the failure stay (each audited as `workspace.provisioned`) with no grant on them. Saving the
+  rule again, or the group arriving again, grants on them; the rest stay missing until a group arrives
+  again.
+- **Nothing is ever deleted.** Deleting or renaming the group, or the rule, leaves the workspace and
+  its experiments and models in place. Workspace deletion stays a deliberate act through MLflow's
+  workspace API — and it does not stay done while a matching group can arrive again: a group that is
+  deleted and pushed again, or a new one, creates the workspace once more. When you delete a workspace
+  for good, remove or rename its group, or narrow the rule, first.
+- **Rules are not the only way a login creates a workspace.** The workspace claim
+  (`OIDC_WORKSPACE_CLAIM_NAME`) can create one too, and this setting does not govern it.
+- **Nobody becomes its owner.** The group gets the rule's permission and no individual user gets
+  anything, so the group cannot update or delete the workspace unless you raised
+  `WORKSPACE_RULES_MAX_PERMISSION` to `MANAGE` and wrote the rule that way. An administrator, or
+  anyone who already holds `MANAGE` on it (for example through a workspace regex grant that matches its
+  name), can. It uses the server's default artifact root, and its description says it was created from
+  a group.
+- **It is audited**: `workspace.provisioned` names the workspace; the grant that follows is audited
+  as `permission.provisioned`, which names the rule and the group.
+
+Whoever can create a group whose name matches an enforcing rule can now create a workspace, not only
+join one — and there is no limit: a login (or a first bearer-token request) whose groups claim carries
+ten matching groups creates ten workspaces, and a tenant's workspace can be created, and held, by someone else's group before the
+tenant arrives. Treat the pattern as the access control: a prefix your identity provider only gives to
+groups an administrator creates, and that your login and administrators' groups do not share
+(`workspace-` in the example above; `mlflow-` would catch `mlflow-users` and `mlflow-admins`), a
+workspace part restricted to the characters MLflow accepts, and — if your directory lets many people create groups — an identity-provider rule that
+pushes only the groups you mean to. The server logs a warning at startup when this is on.
 
 ### Report mode
 
@@ -491,7 +565,7 @@ Mode:        enforce
 |---|---|
 | `team-acme-ds` | `EDIT` on `acme` |
 | `team-globex-ds` | `EDIT` on `globex` |
-| `team-umbrella-ds` | skip: workspace does not exist — granted automatically once the workspace is created and the rule is saved again |
+| `team-umbrella-ds` | skip: workspace does not exist — granted automatically once the workspace is created and the rule is saved again (with [`WORKSPACE_RULES_AUTO_CREATE`](#creating-workspaces-from-groups), the group's arrival creates it instead) |
 | `team-default-ds` | skip: the default workspace is never granted by a rule |
 | `team-acme-ds-old` | no match — the whole name must match |
 | `partner:team-acme-ds` | no match — a partner provider's group carries its prefix |
@@ -570,7 +644,7 @@ always takes the workspace from the group's name.
 |---|---|---|
 | `data-scientists` → `acme` | The group name does not contain the workspace name, so there is nothing for `(?P<ws>...)` to capture | Grant the group on the workspace's page |
 | Anyone → the `default` workspace | Rules never grant it | Grant it by hand |
-| A workspace created on demand | Rules never create workspaces | Create the workspace; save the rule again to backfill |
+| A workspace created on demand | Rules do not create workspaces unless `WORKSPACE_RULES_AUTO_CREATE` is on, and then only when a group arrives | Create the workspace; save the rule again to backfill — or turn the setting on ([above](#creating-workspaces-from-groups)) |
 | `MANAGE` | Above the default ceiling | Raise `WORKSPACE_RULES_MAX_PERMISSION` — and read the startup warning |
 
 #### Rolling a rule out through the API
@@ -605,6 +679,7 @@ see the [API reference](api-reference#workspace-group-rules-admin-only) for ever
 | `workspace_rule.create` / `.update` / `.delete` | An administrator changes a rule |
 | `permission.provisioned` | A rule created or changed a grant; `detail` holds `rule_id`, `workspace`, `group`, `permission` (and `previous` for a change) |
 | `permission.deprovisioned` | A rule removed one of its grants |
+| `workspace.provisioned` | `WORKSPACE_RULES_AUTO_CREATE` created a workspace for an arriving group; `resource_id` is the workspace |
 | `workspace_rule.skipped` | An enforcing rule left a group alone; `detail.reason` says why (`manual grant`, `workspace does not exist`, `held by rule N`, a shadowing rule, the ceiling, the `default` workspace) |
 | `workspace_rule.failed` | A rule could not run for groups that arrived, or a saved rule's backfill failed (`detail.operation: backfill`) |
 

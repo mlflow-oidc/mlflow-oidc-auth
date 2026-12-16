@@ -226,6 +226,7 @@ These settings only apply when `MLFLOW_ENABLE_WORKSPACES=true`.
 | `WORKSPACE_CACHE_MAX_SIZE` | Integer | `1024` | Maximum number of entries in the workspace permission cache. Grants and denials are kept in two separate caches of this size, so denials can never evict a grant |
 | `WORKSPACE_CACHE_TTL_SECONDS` | Integer | `300` | Time-to-live (seconds) for cached workspace grants. Cached denials expire after the smaller of this and `PERMISSION_CACHE_TTL_SECONDS` |
 | `WORKSPACE_RULES_MAX_PERMISSION` | String | `EDIT` | Highest permission a [workspace group rule](workspaces#group-rules) may grant: `READ`, `USE`, `EDIT` or `MANAGE`. `MANAGE` logs a startup warning; an unrecognised value is treated as `READ`. Grants held by a rule above it are removed at startup |
+| `WORKSPACE_RULES_AUTO_CREATE` | Boolean | `false` | Let a [workspace group rule](workspaces#creating-workspaces-from-groups) create the workspace its group names when the group **arrives** (SCIM, admin create-group, a login or a new user's first bearer-token request that brings the group) and the workspace does not exist. Off, a rule only attaches groups to workspaces that already exist. Needs `MLFLOW_ENABLE_WORKSPACES`; logs a startup warning when on. Never applies to a backfill, a preview or the `default` workspace |
 
 ### SCIM
 

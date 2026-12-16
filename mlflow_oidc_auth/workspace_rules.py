@@ -14,13 +14,15 @@ What the directory can influence is bounded:
   the rule is saved *and* when it is applied, so lowering the ceiling stops over-ceiling rules;
 * a rule writes only rows carrying its own ``rule_id``. A manual grant is never created, changed or
   removed by a rule, and an administrator's edit of a rule's grant makes it manual;
-* the workspace must already exist in MLflow — a rule never creates one;
+* the workspace must already exist in MLflow — a rule never creates one, unless
+  ``WORKSPACE_RULES_AUTO_CREATE`` is on and the group is arriving;
 * nothing here runs unless ``MLFLOW_ENABLE_WORKSPACES`` is on.
 
 When rules run:
 
 * on a group's arrival — SCIM create, admin create, and a login that brings new groups — only for
-  those groups (:func:`apply_rules_for_groups`);
+  those groups (:func:`apply_rules_for_groups`). With ``WORKSPACE_RULES_AUTO_CREATE`` an arrival also
+  creates the missing workspace a rule is about to grant on;
 * on rule create, update or enable — a backfill over every group (:func:`backfill`);
 * on rule delete or disable — only that rule's grants are removed (:func:`remove`).
 
@@ -34,7 +36,7 @@ from dataclasses import dataclass, field, replace
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from mlflow.exceptions import MlflowException
-from mlflow.protos.databricks_pb2 import RESOURCE_DOES_NOT_EXIST, ErrorCode
+from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE, RESOURCE_ALREADY_EXISTS, RESOURCE_DOES_NOT_EXIST, ErrorCode
 
 from mlflow_oidc_auth.audit import emit_audit_event
 from mlflow_oidc_auth.config import config
@@ -56,7 +58,11 @@ WORKSPACE_GROUP = "ws"
 REASON_MISSING_WORKSPACE = "workspace does not exist"
 REASON_ABOVE_CEILING = "permission above WORKSPACE_RULES_MAX_PERMISSION"
 REASON_DEFAULT_WORKSPACE = "the default workspace is never granted by a rule"
+AUTO_CREATED_DESCRIPTION = "Created automatically from a group by a workspace group rule"
 CEILING_ACTOR = "system:workspace-rules-ceiling"
+
+# MLflow's own name check ends in ``$``, so it accepts "default\n" and "acme\n": look-alikes of real workspaces.
+_CREATABLE_NAME = re.compile(r"[a-z0-9-]+")
 
 # The shared workspace every deployment has (app.py seeds it). It holds resources from before
 # workspaces and from clients that send no workspace, so a group name — chosen by whoever can
@@ -189,6 +195,41 @@ class _WorkspaceExists:
             raise WorkspaceStoreUnavailable(f"MLflow's workspace store failed: {type(exc).__name__}") from exc
 
 
+class _WorkspaceProvisioner(_WorkspaceExists):
+    """:class:`_WorkspaceExists` that creates a missing workspace through MLflow's workspace store.
+
+    The store validates the name, and a name it refuses stays missing. Any other failure raises
+    :class:`WorkspaceStoreUnavailable`, as for a read: nothing is granted on a workspace that may not exist.
+    """
+
+    def __init__(self, source: str):
+        super().__init__()
+        self._source = source
+
+    def _check(self, name: str) -> bool:
+        return super()._check(name) or self._create(name)
+
+    def _create(self, name: str) -> bool:
+        from mlflow.store.workspace import Workspace
+
+        if not _CREATABLE_NAME.fullmatch(name):
+            return False
+        try:
+            self._store.create_workspace(Workspace(name=name, description=AUTO_CREATED_DESCRIPTION))
+        except NotImplementedError:
+            return False
+        except MlflowException as exc:
+            if exc.error_code == ErrorCode.Name(RESOURCE_ALREADY_EXISTS):
+                return True
+            if exc.error_code == ErrorCode.Name(INVALID_PARAMETER_VALUE):
+                return False
+            raise WorkspaceStoreUnavailable(f"MLflow's workspace store failed: {exc.error_code}") from exc
+        except Exception as exc:
+            raise WorkspaceStoreUnavailable(f"MLflow's workspace store failed: {type(exc).__name__}") from exc
+        emit_audit_event("workspace.provisioned", self._source, resource_type="workspace", resource_id=name)
+        return True
+
+
 @dataclass
 class Plan:
     """What one rule wants for a set of groups, before the database says what is already there.
@@ -223,10 +264,12 @@ def evaluate(
         group_names: Local group names to consider.
         competitors: The enabled enforce rules. A lower-id one matching the same group and
             workspace shadows ``rule``. Loaded from the store when omitted.
-        workspace_exists: Workspace existence check; MLflow's workspace store when omitted.
+        workspace_exists: Workspace existence check; MLflow's workspace store when omitted. It is
+            consulted last, so :class:`_WorkspaceProvisioner` never creates a workspace for a
+            shadowed rule, one above the ceiling or the default workspace.
 
     Returns:
-        The plan. Nothing is written.
+        The plan. Nothing is written to the grant tables.
     """
     if competitors is None:
         competitors = [r for r in store.list_workspace_group_rules(enabled_only=True) if r.mode == MODE_ENFORCE]
@@ -452,10 +495,10 @@ def reapply_after_removal(removed: Iterable[RuleGrantChange], *, actor: str) -> 
     groups = {c.group for c in removed if c.applied and c.action == "remove"}
     if not groups:
         return []
-    return [c for c in apply_rules_for_groups(groups, source=actor) if c.applied]
+    return [c for c in apply_rules_for_groups(groups, source=actor, create_workspaces=False) if c.applied]
 
 
-def apply_rules_for_groups(group_names: Iterable[str], *, source: str) -> List[RuleGrantChange]:
+def apply_rules_for_groups(group_names: Iterable[str], *, source: str, create_workspaces: bool = True) -> List[RuleGrantChange]:
     """Apply every enforcing rule to the given groups. Never raises.
 
     Called after the group writes at the three places groups arrive — SCIM create, the admin
@@ -464,10 +507,14 @@ def apply_rules_for_groups(group_names: Iterable[str], *, source: str) -> List[R
     that brought the group. Each rule runs in its own transaction, so one failing rule does not stop
     the others. A workspace store that cannot answer fails the rule — nothing is written.
 
+    With ``WORKSPACE_RULES_AUTO_CREATE`` on, a missing workspace a rule is about to grant on is
+    created first (audited as ``workspace.provisioned``) — unless ``create_workspaces`` is False.
+
     Parameters:
         group_names: Local group names.
         source: Who brought them — ``scim``, ``oidc:<id>``, ``saml:<id>`` or the admin's username.
             Recorded as the actor of the audit events.
+        create_workspaces: False when re-applying rules that no arriving group caused.
 
     Returns:
         Every line from every enforcing rule; empty when workspaces are off or nothing matched.
@@ -485,7 +532,7 @@ def apply_rules_for_groups(group_names: Iterable[str], *, source: str) -> List[R
     if not rules or not names:
         return []
 
-    exists = _WorkspaceExists()
+    exists = _WorkspaceProvisioner(source) if create_workspaces and config.WORKSPACE_RULES_AUTO_CREATE else _WorkspaceExists()
     changes: List[RuleGrantChange] = []
     for rule in rules:
         try:
