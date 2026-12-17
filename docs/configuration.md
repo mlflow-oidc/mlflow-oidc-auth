@@ -227,7 +227,7 @@ These settings only apply when `MLFLOW_ENABLE_WORKSPACES=true`.
 | `WORKSPACE_CACHE_TTL_SECONDS` | Integer | `300` | Time-to-live (seconds) for cached workspace grants. Cached denials expire after the smaller of this and `PERMISSION_CACHE_TTL_SECONDS` |
 | `WORKSPACE_RULES_MAX_PERMISSION` | String | `EDIT` | Highest permission a [workspace group rule](workspaces#group-rules) may grant: `READ`, `USE`, `EDIT` or `MANAGE`. `MANAGE` logs a startup warning; an unrecognised value is treated as `READ`. Grants held by a rule above it are removed at startup |
 | `WORKSPACE_RULES_AUTO_CREATE` | Boolean | `false` | Let a [workspace group rule](workspaces#creating-workspaces-from-groups) create the workspace its group names when the group **arrives** (SCIM, admin create-group, a login or a new user's first bearer-token request that brings the group) and the workspace does not exist. Off, a rule only attaches groups to workspaces that already exist. Needs `MLFLOW_ENABLE_WORKSPACES`; logs a startup warning when on. Never applies to a backfill, a preview or the `default` workspace |
-| `WORKSPACE_RULES_AUTO_CREATE_LIMIT` | Integer | `10` | The most workspaces one arrival (a SCIM or admin group create, a login, a first bearer-token request) may [create](workspaces#creating-workspaces-from-groups). The rest are skipped and reported. `0` creates none; a negative value is treated as `0` |
+| `WORKSPACE_RULES_AUTO_CREATE_LIMIT` | Integer | `10` | The most workspaces one arrival (a SCIM or admin group create, a login, a first bearer-token request) may [create](workspaces#creating-workspaces-from-groups). The rest are skipped and reported. `0` creates none; a value that is not an integer of 0 or more logs a warning and is treated as `10` |
 
 ### SCIM
 

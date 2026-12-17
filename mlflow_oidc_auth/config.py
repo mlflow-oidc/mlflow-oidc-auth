@@ -269,7 +269,7 @@ class AppConfig:
         # Let a workspace group rule create the workspace a group names when the group arrives. Needs MLFLOW_ENABLE_WORKSPACES.
         self.WORKSPACE_RULES_AUTO_CREATE = config_manager.get_bool("WORKSPACE_RULES_AUTO_CREATE", default=False)
         # The most workspaces one arrival (a SCIM or admin group create, a login, a first bearer request) may create.
-        self.WORKSPACE_RULES_AUTO_CREATE_LIMIT = max(0, config_manager.get_int("WORKSPACE_RULES_AUTO_CREATE_LIMIT", default=10))
+        self.WORKSPACE_RULES_AUTO_CREATE_LIMIT = config_manager.get_non_negative_int("WORKSPACE_RULES_AUTO_CREATE_LIMIT", 10)
 
         # Proxy trust settings
         self.TRUSTED_PROXIES = config_manager.get_list("TRUSTED_PROXIES", default=[])

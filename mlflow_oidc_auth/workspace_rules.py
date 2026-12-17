@@ -289,9 +289,9 @@ class _WorkspaceProvisioner(_WorkspaceExists):
         return self._exists(name) or self._create(name)
 
     def _create(self, name: str) -> bool:
-        from mlflow_oidc_auth.utils.mlflow_workspaces import CREATABLE_WORKSPACE_NAME, create_workspace
+        from mlflow_oidc_auth.utils.mlflow_workspaces import create_workspace, is_creatable_workspace_name
 
-        if not CREATABLE_WORKSPACE_NAME.fullmatch(name):
+        if not is_creatable_workspace_name(name):
             self._reasons[name] = REASON_NAME_REFUSED
             return False
         if self._created >= self._limit:
@@ -299,7 +299,7 @@ class _WorkspaceProvisioner(_WorkspaceExists):
             logger.warning("Not creating workspace %r for groups from %s: WORKSPACE_RULES_AUTO_CREATE_LIMIT (%d) reached", name, self._source, self._limit)
             return False
         try:
-            create_workspace(name, AUTO_CREATED_DESCRIPTION)
+            create_workspace(name, AUTO_CREATED_DESCRIPTION, store=self._workspace_store())
         except NotImplementedError:
             logger.warning("WORKSPACE_RULES_AUTO_CREATE is on, but MLflow's workspace provider cannot create workspaces")
             return False

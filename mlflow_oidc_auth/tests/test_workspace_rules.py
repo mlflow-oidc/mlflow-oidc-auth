@@ -1035,7 +1035,7 @@ class TestAutoCreate:
 
         assert mlflow_workspaces.create_calls == [] and grants(store) == {}
 
-    @pytest.mark.parametrize(("raw", "expected"), [(None, 10), ("3", 3), ("0", 0), ("-4", 0), ("lots", 10)])
+    @pytest.mark.parametrize(("raw", "expected"), [(None, 10), ("3", 3), ("0", 0), ("-4", 10), ("lots", 10)])
     def test_the_limit_setting(self, raw, expected):
         from unittest.mock import patch
 

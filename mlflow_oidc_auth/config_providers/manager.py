@@ -326,6 +326,32 @@ class ConfigManager:
             return default
         return value
 
+    def get_non_negative_int(self, key: str, default: int) -> int:
+        """Get a configuration value that must be an integer of 0 or more.
+
+        As :meth:`get_positive_int`, but 0 is valid. A value that is not an integer, or is negative,
+        logs a warning naming the setting and returns ``default``.
+
+        Parameters:
+            key: The configuration key.
+            default: Value to return if not set or invalid.
+
+        Returns:
+            The integer value.
+        """
+        raw = self.get(key)
+        if raw is None or raw == "":
+            return default
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            value = None
+        if value is None or value < 0:
+            # The value is never echoed: the same lookup also serves secrets from the configured providers.
+            logger.warning("%s must be an integer of 0 or more; ignoring the configured value and using %d.", key, default)
+            return default
+        return value
+
     def get_list(self, key: str, default: list | None = None, separator: str = ",") -> list[str]:
         """Get a list configuration value.
 

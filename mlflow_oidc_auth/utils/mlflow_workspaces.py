@@ -13,6 +13,7 @@ test that pins them fails first.
 """
 
 import re
+from typing import Any, Optional
 
 from mlflow.exceptions import MlflowException
 
@@ -23,12 +24,19 @@ CREATABLE_WORKSPACE_NAME = re.compile(r"[a-z0-9-]+")
 DEFAULT_WORKSPACE_NAME = "default"
 
 
-def create_workspace(name: str, description: str) -> None:
+def is_creatable_workspace_name(name: str) -> bool:
+    """Whether the plugin may create a workspace called ``name`` (MLflow's own checks still follow)."""
+    return name != DEFAULT_WORKSPACE_NAME and len(name) <= 63 and bool(CREATABLE_WORKSPACE_NAME.fullmatch(name))
+
+
+def create_workspace(name: str, description: str, store: Optional[Any] = None) -> None:
     """Create the workspace ``name`` the way MLflow's create handler would.
 
     Parameters:
         name: The workspace name.
         description: Its description.
+        store: MLflow's workspace store; the caller's, so the lookup before and the write go to the
+            same one. MLflow's own when omitted.
 
     Raises:
         MlflowException: ``INVALID_PARAMETER_VALUE`` when the name is refused (by this module or by
@@ -40,8 +48,8 @@ def create_workspace(name: str, description: str) -> None:
     from mlflow.store.workspace import Workspace
     from mlflow.store.workspace.abstract_store import WorkspaceNameValidator
 
-    if name == DEFAULT_WORKSPACE_NAME or not CREATABLE_WORKSPACE_NAME.fullmatch(name):
+    if not is_creatable_workspace_name(name):
         raise MlflowException.invalid_parameter_value("This workspace name is not created automatically")
     WorkspaceNameValidator.validate(name)
     handlers._ensure_artifact_root_available(None)
-    handlers._get_workspace_store().create_workspace(Workspace(name=name, description=description))
+    (store if store is not None else handlers._get_workspace_store()).create_workspace(Workspace(name=name, description=description))
