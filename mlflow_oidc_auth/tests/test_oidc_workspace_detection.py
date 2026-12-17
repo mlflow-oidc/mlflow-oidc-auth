@@ -8,7 +8,9 @@ Verifies, against the real function:
 - Plugin error resilience: the warning names the error type only, the login continues
 """
 
+import asyncio
 import sys
+import threading
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -51,7 +53,11 @@ def plugin(monkeypatch):
 
 
 def _assign(userinfo=None, access_token="tok-123", username="alice@example.com"):
-    auth_router._assign_login_workspaces(userinfo or {}, access_token, username, actor="oidc:default")
+    """As the OIDC callback does it: the plugin (when configured) off the event loop first, then the assignment."""
+    detected = None
+    if auth_router.config.OIDC_WORKSPACE_DETECTION_PLUGIN:
+        detected = asyncio.run(auth_router._detect_login_workspaces(access_token))
+    auth_router._assign_login_workspaces(userinfo or {}, detected, username, actor="oidc:default")
 
 
 class TestWorkspaceDetectionPlugin:
@@ -93,6 +99,76 @@ class TestWorkspaceDetectionPlugin:
 
         _assign()
 
+        assigned.assert_not_called()
+
+    def test_the_plugin_never_runs_on_the_event_loop_thread(self, assigned, plugin):
+        seen = []
+        plugin.get_user_workspaces.side_effect = lambda token: seen.append(threading.current_thread().name) or ["acme"]
+
+        _assign()
+
+        assert seen == ["mlflow-oidc-workspace-plugin"]
+        assigned.assert_called_once_with("acme", "alice@example.com", "NO_PERMISSIONS")
+
+    def test_a_hung_plugin_is_abandoned_and_the_login_goes_on_without_its_workspaces(self, assigned, plugin, monkeypatch, caplog):
+        from mlflow_oidc_auth.middleware import auth_middleware
+
+        release = threading.Event()
+        plugin.get_user_workspaces.side_effect = lambda token: release.wait(5) and ["late"]
+        monkeypatch.setattr(auth_middleware, "PROVISION_WAIT_SECONDS", 0.2)
+
+        with caplog.at_level("WARNING"):
+            _assign()
+        release.set()
+
+        assigned.assert_not_called()
+        assert any("did not finish in time" in r.getMessage() for r in caplog.records)
+
+    def test_a_result_that_fails_while_being_read_gives_no_workspaces_and_never_fails_the_login(self, assigned, plugin):
+        def failing():
+            yield "acme"
+            raise ConnectionError("page 2 failed")
+
+        plugin.get_user_workspaces.side_effect = lambda token: failing()
+
+        _assign()
+
+        assigned.assert_not_called()
+
+    def test_a_full_workspace_budget_skips_the_plugin_and_never_takes_a_group_slot(self, assigned, plugin, monkeypatch, caplog):
+        from mlflow_oidc_auth.middleware import auth_middleware
+
+        monkeypatch.setattr(auth_middleware.WORKSPACE_PLUGIN_SLOTS, "alive", auth_middleware.WORKSPACE_PLUGIN_SLOTS.limit)
+        group_slots_before = auth_middleware._plugin_alive
+
+        with caplog.at_level("WARNING"):
+            _assign()
+
+        skipped = [r for r in caplog.records if "workspace-detection calls" in r.getMessage()]
+        assert [r.levelname for r in skipped] == ["WARNING"], "logged once, as a warning: the login goes on"
+
+        plugin.get_user_workspaces.assert_not_called()
+        assigned.assert_not_called()
+        assert auth_middleware._plugin_alive == group_slots_before
+
+    def test_a_workspace_call_uses_its_own_budget(self, assigned, plugin):
+        from mlflow_oidc_auth.middleware import auth_middleware
+
+        seen = []
+        plugin.get_user_workspaces.side_effect = lambda token: seen.append((auth_middleware._plugin_alive, auth_middleware.WORKSPACE_PLUGIN_SLOTS.alive)) or [
+            "acme"
+        ]
+
+        _assign()
+
+        assert seen == [(0, 1)]
+        assert auth_middleware.WORKSPACE_PLUGIN_SLOTS.alive == 0
+
+    def test_a_saml_login_with_a_plugin_configured_gets_no_workspaces(self, assigned, plugin):
+        """SAML has no access token: the plugin is not run, and the claim is not used instead."""
+        auth_router._assign_login_workspaces({"workspace": ["claimed"]}, None, "alice@example.com", actor="saml:default")
+
+        plugin.get_user_workspaces.assert_not_called()
         assigned.assert_not_called()
 
 

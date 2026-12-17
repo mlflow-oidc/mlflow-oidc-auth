@@ -18,7 +18,7 @@ import threading
 import time
 from collections import OrderedDict
 from contextvars import ContextVar
-from typing import NamedTuple, Optional, Tuple, Union
+from typing import Any, Callable, NamedTuple, Optional, Tuple, Union
 
 from cachetools import TTLCache
 from fastapi import Request, Response
@@ -268,8 +268,106 @@ _UNSET = object()  # no groups computed ahead: the claims (or an inline call) de
 _SKIPPED = object()  # no decision would read them: not computed
 
 
+class PluginSlots:
+    """A separate, non-waiting budget of live plugin threads, for a plugin whose answer gates nothing.
+
+    The shared :data:`_PLUGIN_MAX_ALIVE` slots belong to group detection, which decides who may sign in
+    (bearer first use and interactive login). A plugin that only adds to a login — workspace detection —
+    gets its own budget, so a hung one can never take those slots; when its budget is full the call is
+    skipped at once rather than waited for.
+    """
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self.alive = 0
+        self._lock = threading.Lock()
+
+    def try_take(self) -> bool:
+        with self._lock:
+            if self.alive >= self.limit:
+                return False
+            self.alive += 1
+            return True
+
+    def release(self) -> None:
+        with self._lock:
+            self.alive -= 1
+
+
+#: Workspace detection's own budget of live plugin threads on interactive login: it gates nothing, so it
+#: never takes the group-detection slots that decide who may sign in.
+WORKSPACE_PLUGIN_SLOTS = PluginSlots(8)
+
+
+async def run_detection_plugin(call: Callable[[], Any], *, kind: str, slots: Optional[PluginSlots] = None) -> Tuple[bool, Any]:
+    """Run an operator's detection plugin on its own daemon thread, under a hard deadline.
+
+    The plugin is the operator's code and may hang. It never runs on the event loop, on a pool worker or
+    under a stripe. It takes one of the shared :data:`_PLUGIN_MAX_ALIVE` group-detection slots (waiting for
+    one within the deadline), unless ``slots`` gives it a budget of its own (taken without waiting).
+
+    Parameters:
+        call: The plugin call, with its arguments bound. It runs in a copy of the caller's context.
+        kind: ``group`` or ``workspace``: names the thread and the log lines.
+        slots: A plugin's own budget (:class:`PluginSlots`); the shared group-detection slots when omitted.
+
+    Returns:
+        ``(True, result)``, or ``(False, exception class name)`` when the plugin raised.
+
+    Raises:
+        AuthUnavailable: The plugin did not finish within :data:`PROVISION_WAIT_SECONDS` (abandoned: the
+            thread runs on, holding its slot until it ends), or :data:`_PLUGIN_MAX_ALIVE` calls stayed alive
+            for the whole wait.
+    """
+    started = time.monotonic()
+    if slots is None:
+        await _take_plugin_slot(started)
+        release = _release_plugin_slot
+    else:
+        if not slots.try_take():  # the caller logs it: such a plugin gates nothing, so this is no refusal
+            raise AuthUnavailable(f"too many {kind}-detection calls are running ({slots.limit}; a hung plugin?)")
+        release = slots.release
+    remaining = max(0.0, PROVISION_WAIT_SECONDS - (time.monotonic() - started))
+    loop = asyncio.get_running_loop()
+    outcome: asyncio.Future = loop.create_future()
+    context = contextvars.copy_context()
+
+    def deliver(result) -> None:
+        if not outcome.done():
+            outcome.set_result(result)
+
+    def run() -> None:
+        try:
+            result = (True, context.run(call))
+        except BaseException as e:  # the plugin's own failure
+            result = (False, type(e).__name__)
+        finally:
+            release()
+        try:
+            loop.call_soon_threadsafe(deliver, result)
+        except RuntimeError:  # the loop is gone (shutdown)
+            pass
+
+    try:
+        threading.Thread(target=run, name=f"mlflow-oidc-{kind}-plugin", daemon=True).start()
+    except BaseException as e:
+        release()  # the thread never ran, so nothing else will give its slot back
+        if isinstance(e, Exception):
+            raise AuthUnavailable(f"a {kind}-detection thread could not be started") from e
+        raise
+    try:
+        return await asyncio.wait_for(outcome, remaining)
+    except asyncio.TimeoutError:
+        _log_refusal(
+            f"{kind}_plugin_hung",
+            "%s detection abandoned after %.0f seconds; the plugin call is still running" % (kind.capitalize(), PROVISION_WAIT_SECONDS),
+            level=logging.ERROR,
+        )
+        raise AuthUnavailable(f"{kind} detection did not finish in time") from None
+
+
 async def _run_group_plugin(token: str, payload) -> object:
-    """Run the group-detection plugin on its own daemon thread, under a hard deadline.
+    """Run the group-detection plugin for a bearer provisioning, through :func:`run_detection_plugin`.
 
     Parameters:
         token: The raw bearer token (the plugin's input).
@@ -283,43 +381,9 @@ async def _run_group_plugin(token: str, payload) -> object:
             :data:`_PLUGIN_MAX_ALIVE` calls stayed alive for the whole wait: a 503, never remembered.
     """
     plugin = config.OIDC_GROUP_DETECTION_PLUGIN
-    started = time.monotonic()
-    await _take_plugin_slot(started)
-    remaining = max(0.0, PROVISION_WAIT_SECONDS - (time.monotonic() - started))
-    loop = asyncio.get_running_loop()
-    outcome: asyncio.Future = loop.create_future()
-    context = contextvars.copy_context()
-
-    def deliver(result) -> None:
-        if not outcome.done():
-            outcome.set_result(result)
-
-    def run() -> None:
-        try:
-            result = (True, normalize_group_values(context.run(call_group_detection_plugin, plugin, token, {"access_token": token, "claims": payload})))
-        except BaseException as e:  # the plugin's own failure
-            result = (False, type(e).__name__)
-        finally:
-            _release_plugin_slot()
-        try:
-            loop.call_soon_threadsafe(deliver, result)
-        except RuntimeError:  # the loop is gone (shutdown)
-            pass
-
-    try:
-        threading.Thread(target=run, name="mlflow-oidc-group-plugin", daemon=True).start()
-    except BaseException as e:
-        _release_plugin_slot()  # the thread never ran, so nothing else will give its slot back
-        if isinstance(e, Exception):
-            raise AuthUnavailable("a group-detection thread could not be started") from e
-        raise
-    try:
-        ok, value = await asyncio.wait_for(outcome, remaining)
-    except asyncio.TimeoutError:
-        _log_refusal(
-            "group_plugin_hung", "Group detection abandoned after %.0f seconds; the plugin call is still running" % PROVISION_WAIT_SECONDS, level=logging.ERROR
-        )
-        raise AuthUnavailable("group detection did not finish in time") from None
+    ok, value = await run_detection_plugin(
+        lambda: normalize_group_values(call_group_detection_plugin(plugin, token, {"access_token": token, "claims": payload})), kind="group"
+    )
     if not ok:
         logger.warning("Failed to read groups for bearer provisioning: %s", value)
         return _PLUGIN_FAILED

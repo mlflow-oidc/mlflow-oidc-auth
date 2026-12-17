@@ -1392,38 +1392,108 @@ def _workspace_names(value: Any, source: str) -> list[str]:
     return []
 
 
-def _assign_login_workspaces(userinfo: dict, access_token: Optional[str], username: str, *, actor: str) -> None:
+#: :func:`_detect_login_groups` got no answer in time (a slow plugin, or every slot taken): worth retrying.
+GROUP_DETECTION_UNAVAILABLE = object()
+
+
+async def _detect_login_groups(access_token: Optional[str], token_response: dict) -> Optional[Any]:
+    """Ask ``OIDC_GROUP_DETECTION_PLUGIN`` for a login's groups, off the event loop.
+
+    Run as the bearer path runs it
+    (:func:`~mlflow_oidc_auth.middleware.auth_middleware.run_detection_plugin`): its own daemon thread,
+    a deadline, shared slots. Groups decide who may sign in, so a plugin that fails or does not finish
+    in time fails the login rather than letting it go on without them.
+
+    Parameters:
+        access_token: The OAuth access token (the plugin's input).
+        token_response: The full token response, for a plugin that declares a ``token_response`` parameter (#250).
+
+    Returns:
+        The normalized group names (an empty list when the plugin found none, ``None`` included: the group
+        gate then refuses as usual); :data:`GROUP_DETECTION_UNAVAILABLE` when it did not finish in time or no
+        slot freed up (worth retrying); None when the plugin raised.
+    """
+    from mlflow_oidc_auth.middleware.auth_middleware import run_detection_plugin
+
+    plugin = config.OIDC_GROUP_DETECTION_PLUGIN
+    try:
+        # Normalized on the plugin's thread: a result that is a lazy iterable does its work there, not on the loop.
+        ok, value = await run_detection_plugin(lambda: normalize_group_values(call_group_detection_plugin(plugin, access_token, token_response)), kind="group")
+    except AuthUnavailable as unavailable:
+        # The runner's own text: it names the cause (deadline, every slot taken, no thread) and carries no token.
+        logger.error("Group detection plugin unavailable, the login is refused: %s", unavailable)
+        return GROUP_DETECTION_UNAVAILABLE
+    if not ok:
+        # The type only: a plugin's message may carry the access token or a response body.
+        logger.error("Group detection plugin error: %s", value)
+        return None
+    return value
+
+
+async def _detect_login_workspaces(access_token: Optional[str]) -> list[str]:
+    """Ask ``OIDC_WORKSPACE_DETECTION_PLUGIN`` for a login's workspaces, off the event loop. Never raises.
+
+    The plugin is the operator's code and may call out over the network or hang, so it runs on its own
+    daemon thread under the same deadline as the group-detection plugin
+    (:func:`~mlflow_oidc_auth.middleware.auth_middleware.run_detection_plugin`), with its own budget of 8
+    live calls. A plugin that raises, does not finish in time, or finds its budget full gives no
+    workspaces, and the login goes on.
+
+    Parameters:
+        access_token: The OAuth access token (the plugin's input), or None: then nothing is detected.
+
+    Returns:
+        The workspace names; empty when there is no token or the plugin failed.
+    """
+    import importlib
+
+    from mlflow_oidc_auth.middleware.auth_middleware import WORKSPACE_PLUGIN_SLOTS, run_detection_plugin
+
+    if access_token is None:
+        return []
+    plugin = config.OIDC_WORKSPACE_DETECTION_PLUGIN
+    try:
+        # Read on the plugin's thread too: a result that is a lazy iterable does its work there, and fails there.
+        ok, value = await run_detection_plugin(
+            lambda: _workspace_names(importlib.import_module(plugin).get_user_workspaces(access_token), "workspace detection plugin"),
+            kind="workspace",
+            slots=WORKSPACE_PLUGIN_SLOTS,
+        )
+    except AuthUnavailable as unavailable:
+        # The runner's own text: it names the cause (deadline, every slot taken, no thread) and carries no token.
+        logger.warning("Workspace detection plugin unavailable, the login goes on without its workspaces: %s", unavailable)
+        return []
+    if not ok:
+        # The type only: a plugin's message may carry the access token or a response body.
+        logger.warning("Workspace detection plugin error: %s", value)
+        return []
+    return value
+
+
+def _assign_login_workspaces(userinfo: dict, detected_workspaces: Optional[list[str]], username: str, *, actor: str) -> None:
     """Join a user to the workspaces their login names, creating missing ones (WSOIDC-01..04). Never raises.
 
-    The names come from ``OIDC_WORKSPACE_DETECTION_PLUGIN`` when one is configured — and only from it:
-    a login without an OAuth access token (SAML) then gets none — else from the workspace claim
+    The names come from ``OIDC_WORKSPACE_DETECTION_PLUGIN`` when one is configured — and only from it,
+    through ``detected_workspaces`` (:func:`_detect_login_workspaces`, run before this): a login it was
+    not run for (SAML, which has no access token) gets none — else from the workspace claim
     (``OIDC_WORKSPACE_CLAIM_NAME``, or the SAML attribute of that name). The user is granted
     ``OIDC_WORKSPACE_DEFAULT_PERMISSION`` on each that exists or that this login creates, and nothing
     on any other: a grant on a missing name would take effect for whoever creates that workspace later.
 
     Parameters:
         userinfo: The login's claims or attributes.
-        access_token: The OAuth access token, or None (SAML).
+        detected_workspaces: What the detection plugin returned for this login, or None when it was not run.
         username: The user signing in.
         actor: ``<method>:<provider id>``, for the audit event.
     """
-    import importlib
-
     from mlflow.exceptions import MlflowException
     from mlflow.protos.databricks_pb2 import RESOURCE_ALREADY_EXISTS, ErrorCode
 
     from mlflow_oidc_auth.store import store as ws_store
 
-    user_workspaces: list[str] = []
     if config.OIDC_WORKSPACE_DETECTION_PLUGIN:
         source = "workspace detection plugin"
-        if access_token is not None:
-            try:
-                plugin_value = importlib.import_module(config.OIDC_WORKSPACE_DETECTION_PLUGIN).get_user_workspaces(access_token)
-                user_workspaces = _workspace_names(plugin_value, source)
-            except Exception as ws_plugin_err:
-                # The type only: a plugin's message may carry the access token or a response body.
-                logger.warning("Workspace detection plugin error: %s", type(ws_plugin_err).__name__)
+        user_workspaces = list(detected_workspaces or [])
     else:
         source = "workspace claim"
         user_workspaces = _workspace_names(userinfo.get(config.OIDC_WORKSPACE_CLAIM_NAME, []), source)
@@ -1507,7 +1577,6 @@ def _provision_login(
     display_name: str,
     userinfo: dict[str, Any],
     user_groups: list,
-    access_token: Optional[str],
     method: str = "oidc",
 ) -> tuple[Optional[str], list[str]]:
     """Everything a login does once the provider has proven who the user is.
@@ -1522,8 +1591,12 @@ def _provision_login(
         display_name: The display name to record.
         userinfo: Claims (OIDC) or attributes (SAML). ``sub`` is the provider's subject.
         user_groups: Group names the provider asserted.
-        access_token: The OAuth access token, for detection plugins; None for SAML.
         method: ``oidc`` or ``saml``, recorded as who wrote the user row.
+
+    Workspaces come from the claim and are assigned here. With ``OIDC_WORKSPACE_DETECTION_PLUGIN`` set
+    they are not: the plugin needs an access token and may call out over the network, so the OIDC callback
+    runs it, off the event loop, only once this has admitted the login, and assigns them itself
+    (:func:`_detect_login_workspaces`). A SAML login, with no access token, then gets none.
 
     Returns:
         ``(username, [])`` on success, ``(None, errors)`` when the login is refused.
@@ -1697,8 +1770,8 @@ def _provision_login(
             apply_rules_for_groups(arrived, source=f"{method}:{provider.id}")
 
     # Workspace detection (per D-07, D-08, WSOIDC-01/02/03)
-    if config.MLFLOW_ENABLE_WORKSPACES:
-        _assign_login_workspaces(userinfo, access_token, username, actor=f"{method}:{provider.id}")
+    if config.MLFLOW_ENABLE_WORKSPACES and not config.OIDC_WORKSPACE_DETECTION_PLUGIN:
+        _assign_login_workspaces(userinfo, None, username, actor=f"{method}:{provider.id}")
 
     if admission is not None and admission.kind == BY_PATTERN:
         # A pattern admits groups nobody listed by name (#78), so say which one let this user in.
@@ -2057,10 +2130,20 @@ async def _process_oidc_callback_fastapi(request: Request, session, provider_id:
             # Get user groups. A plugin that declares a ``token_response`` parameter also
             # receives the full authlib token response (id_token, access_token, userinfo, ...);
             # a plugin written against the original single-argument signature is unaffected (#250).
+            # The plugins are the operator's code and may call out or hang: each runs on its own daemon
+            # thread under a deadline (as on the bearer path), never on the event loop.
             if config.OIDC_GROUP_DETECTION_PLUGIN:
-                user_groups = call_group_detection_plugin(config.OIDC_GROUP_DETECTION_PLUGIN, access_token, token_response)
+                user_groups = await _detect_login_groups(access_token, token_response)
+                if user_groups is GROUP_DETECTION_UNAVAILABLE:
+                    errors.append("Sign-in is busy right now; please try again in a moment")
+                    return None, errors
+                if user_groups is None:
+                    errors.append("Failed to update user/groups")
+                    return None, errors
             else:
                 user_groups = userinfo.get(config.OIDC_GROUPS_ATTRIBUTE, [])
+            # The workspace plugin runs only for an admitted login: after _provision_login, not before.
+            detect_workspaces = bool(config.MLFLOW_ENABLE_WORKSPACES and config.OIDC_WORKSPACE_DETECTION_PLUGIN)
 
             # A lone group arrives as a string (JumpCloud); non-string and empty entries are
             # dropped, so an unusable claim admits nobody (#78).
@@ -2074,11 +2157,15 @@ async def _process_oidc_callback_fastapi(request: Request, session, provider_id:
                 display_name=display_name,
                 userinfo=userinfo,
                 user_groups=user_groups,
-                access_token=access_token,
             )
             if provision_errors:
                 errors.extend(provision_errors)
                 return None, errors
+            if detect_workspaces:
+                # After the user and groups are committed: a request cancelled during this wait leaves
+                # them without the plugin's workspaces until the next login, which assigns them again.
+                detected = await _detect_login_workspaces(access_token)
+                _assign_login_workspaces(userinfo, detected, username, actor=f"oidc:{provider.id}")
 
         except Exception as e:
             logger.error(f"User/group management error: {str(e)}")

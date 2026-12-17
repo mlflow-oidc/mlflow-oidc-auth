@@ -129,9 +129,7 @@ def login(username, groups, *, prov=None, method="oidc"):
     prov = prov or provider()
     # No ``sub`` for the default provider: the pre-registry single-provider login, which names the
     # account from the claims and adopts the existing row.
-    return _provision_login(
-        prov, username=username, display_name="Alice", userinfo={"email": username}, user_groups=list(groups), access_token=None, method=method
-    )
+    return _provision_login(prov, username=username, display_name="Alice", userinfo={"email": username}, user_groups=list(groups), method=method)
 
 
 class TestLoginDoesNotStripTheDirectorysGroups:

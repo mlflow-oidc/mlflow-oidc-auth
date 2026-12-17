@@ -173,7 +173,7 @@ def login(username, groups, *, prov=None):
     userinfo = {"email": username}
     if prov.id != "default":
         userinfo["sub"] = f"sub-{username}"
-    return _provision_login(prov, username=username, display_name="Alice", userinfo=userinfo, user_groups=list(groups), access_token=None, method="oidc")
+    return _provision_login(prov, username=username, display_name="Alice", userinfo=userinfo, user_groups=list(groups), method="oidc")
 
 
 def events(audit_events, name):

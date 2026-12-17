@@ -346,7 +346,6 @@ async def _complete_saml_login(request: Request, provider: ProviderConfig, form:
             display_name=display_name,
             userinfo=userinfo,
             user_groups=groups,
-            access_token=None,
             method="saml",
         )
     except Exception as exc:
