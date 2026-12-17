@@ -58,11 +58,25 @@ WORKSPACE_GROUP = "ws"
 REASON_MISSING_WORKSPACE = "workspace does not exist"
 REASON_ABOVE_CEILING = "permission above WORKSPACE_RULES_MAX_PERMISSION"
 REASON_DEFAULT_WORKSPACE = "the default workspace is never granted by a rule"
+REASON_NAME_REFUSED = "workspace name refused"
+REASON_CREATION_LIMIT = "WORKSPACE_RULES_AUTO_CREATE_LIMIT reached for this arrival"
 AUTO_CREATED_DESCRIPTION = "Created automatically from a group by a workspace group rule"
 CEILING_ACTOR = "system:workspace-rules-ceiling"
 
-# MLflow's own name check ends in ``$``, so it accepts "default\n" and "acme\n": look-alikes of real workspaces.
+# The only names a rule creates. MLflow's own check ends in ``$``, so it also accepts "default\n" and
+# "acme\n" — look-alikes of real workspaces.
 _CREATABLE_NAME = re.compile(r"[a-z0-9-]+")
+
+
+def _lookup_safe(name: str) -> bool:
+    """Whether ``name`` may be looked up at all: no control character or whitespace.
+
+    Such a name is a look-alike ("acme\n") or a driver error (a NUL on PostgreSQL), never a
+    workspace to grant on. Anything else is left to the workspace provider, which may allow names
+    MLflow's own stores do not.
+    """
+    return name.isprintable() and not any(c.isspace() for c in name)
+
 
 # The shared workspace every deployment has (app.py seeds it). It holds resources from before
 # workspaces and from clients that send no workspace, so a group name — chosen by whoever can
@@ -164,7 +178,8 @@ class _WorkspaceExists:
 
     A workspace the store reports missing is skipped. A store that cannot answer at all raises
     :class:`WorkspaceStoreUnavailable` instead: treating an outage as "every workspace is missing"
-    would make a backfill remove every grant the rule holds.
+    would make a backfill remove every grant the rule holds. A name holding a control character or
+    whitespace never reaches the store and counts as missing.
     """
 
     def __init__(self):
@@ -176,7 +191,15 @@ class _WorkspaceExists:
             self._known[name] = self._check(name)
         return self._known[name]
 
-    def _check(self, name: str) -> bool:
+    def missing_reason(self, name: str) -> str:
+        """Why ``name`` is reported missing, for the ``skip`` line."""
+        return REASON_MISSING_WORKSPACE
+
+    def existing_only(self) -> Callable[[str], bool]:
+        """A check sharing this one's answers that never creates a workspace."""
+        return self
+
+    def _workspace_store(self):
         if self._store is None:
             try:
                 from mlflow.server import handlers
@@ -184,48 +207,95 @@ class _WorkspaceExists:
                 self._store = handlers._get_workspace_store()
             except Exception as exc:
                 raise WorkspaceStoreUnavailable(f"MLflow's workspace store cannot be reached: {type(exc).__name__}") from exc
+        return self._store
+
+    def _check(self, name: str) -> bool:
+        return self._exists(name)
+
+    def _exists(self, name: str) -> bool:
+        if not _lookup_safe(name):
+            return False
         try:
-            self._store.get_workspace(name)
+            self._workspace_store().get_workspace(name)
             return True
         except MlflowException as exc:
             if exc.error_code == ErrorCode.Name(RESOURCE_DOES_NOT_EXIST):
                 return False
             raise WorkspaceStoreUnavailable(f"MLflow's workspace store failed: {exc.error_code}") from exc
+        except WorkspaceStoreUnavailable:
+            raise
         except Exception as exc:
             raise WorkspaceStoreUnavailable(f"MLflow's workspace store failed: {type(exc).__name__}") from exc
+
+
+class _ExistingOnly:
+    """The non-creating view of a :class:`_WorkspaceProvisioner`: its answers so far, else a plain lookup."""
+
+    def __init__(self, provisioner: "_WorkspaceProvisioner"):
+        self._provisioner = provisioner
+
+    def __call__(self, name: str) -> bool:
+        known = self._provisioner._known
+        if name not in known:
+            known[name] = self._provisioner._exists(name)
+        return known[name]
+
+    def missing_reason(self, name: str) -> str:
+        return self._provisioner.missing_reason(name)
 
 
 class _WorkspaceProvisioner(_WorkspaceExists):
     """:class:`_WorkspaceExists` that creates a missing workspace through MLflow's workspace store.
 
-    The store validates the name, and a name it refuses stays missing. Any other failure raises
-    :class:`WorkspaceStoreUnavailable`, as for a read: nothing is granted on a workspace that may not exist.
+    Used only for an arrival with ``WORKSPACE_RULES_AUTO_CREATE`` on. The store validates the name,
+    and a name it refuses stays missing. At most ``limit`` workspaces are created; the rest stay
+    missing and are reported. Any other failure raises :class:`WorkspaceStoreUnavailable`, as for a
+    read: nothing is granted on a workspace that may not exist.
     """
 
-    def __init__(self, source: str):
+    def __init__(self, source: str, limit: int):
         super().__init__()
         self._source = source
+        self._limit = max(0, limit)
+        self._created = 0
+        self._reasons: Dict[str, str] = {}
+
+    def missing_reason(self, name: str) -> str:
+        return self._reasons.get(name, REASON_MISSING_WORKSPACE)
+
+    def existing_only(self) -> Callable[[str], bool]:
+        return _ExistingOnly(self)
 
     def _check(self, name: str) -> bool:
-        return super()._check(name) or self._create(name)
+        return self._exists(name) or self._create(name)
 
     def _create(self, name: str) -> bool:
         from mlflow.store.workspace import Workspace
 
         if not _CREATABLE_NAME.fullmatch(name):
+            self._reasons[name] = REASON_NAME_REFUSED
+            return False
+        if self._created >= self._limit:
+            self._reasons[name] = REASON_CREATION_LIMIT
+            logger.warning("Not creating workspace %r for groups from %s: WORKSPACE_RULES_AUTO_CREATE_LIMIT (%d) reached", name, self._source, self._limit)
             return False
         try:
-            self._store.create_workspace(Workspace(name=name, description=AUTO_CREATED_DESCRIPTION))
+            self._workspace_store().create_workspace(Workspace(name=name, description=AUTO_CREATED_DESCRIPTION))
         except NotImplementedError:
+            logger.warning("WORKSPACE_RULES_AUTO_CREATE is on, but MLflow's workspace provider cannot create workspaces")
             return False
         except MlflowException as exc:
             if exc.error_code == ErrorCode.Name(RESOURCE_ALREADY_EXISTS):
                 return True
             if exc.error_code == ErrorCode.Name(INVALID_PARAMETER_VALUE):
+                # The name, or MLflow's own workspace settings: the code says which kind, the message is not logged.
+                self._reasons[name] = REASON_NAME_REFUSED
+                logger.warning("MLflow refused to create workspace %r for a workspace group rule: %s", name, exc.error_code)
                 return False
             raise WorkspaceStoreUnavailable(f"MLflow's workspace store failed: {exc.error_code}") from exc
         except Exception as exc:
             raise WorkspaceStoreUnavailable(f"MLflow's workspace store failed: {type(exc).__name__}") from exc
+        self._created += 1
         emit_audit_event("workspace.provisioned", self._source, resource_type="workspace", resource_id=name)
         return True
 
@@ -291,7 +361,8 @@ def evaluate(
         elif workspace == DEFAULT_WORKSPACE:
             plan.items.append(RuleGrantChange("skip", group, workspace, rule.permission, reason=REASON_DEFAULT_WORKSPACE))
         elif not exists(workspace):
-            plan.items.append(RuleGrantChange("skip", group, workspace, rule.permission, reason=REASON_MISSING_WORKSPACE))
+            reason = exists.missing_reason(workspace) if hasattr(exists, "missing_reason") else REASON_MISSING_WORKSPACE
+            plan.items.append(RuleGrantChange("skip", group, workspace, rule.permission, reason=reason))
         else:
             plan.desired[(workspace, group)] = rule.permission
     return plan
@@ -495,10 +566,10 @@ def reapply_after_removal(removed: Iterable[RuleGrantChange], *, actor: str) -> 
     groups = {c.group for c in removed if c.applied and c.action == "remove"}
     if not groups:
         return []
-    return [c for c in apply_rules_for_groups(groups, source=actor, create_workspaces=False) if c.applied]
+    return [c for c in apply_rules_for_groups(groups, source=actor) if c.applied]
 
 
-def apply_rules_for_groups(group_names: Iterable[str], *, source: str, create_workspaces: bool = True) -> List[RuleGrantChange]:
+def apply_rules_for_groups(group_names: Iterable[str], *, source: str, create_workspaces: bool = False) -> List[RuleGrantChange]:
     """Apply every enforcing rule to the given groups. Never raises.
 
     Called after the group writes at the three places groups arrive — SCIM create, the admin
@@ -507,14 +578,16 @@ def apply_rules_for_groups(group_names: Iterable[str], *, source: str, create_wo
     that brought the group. Each rule runs in its own transaction, so one failing rule does not stop
     the others. A workspace store that cannot answer fails the rule — nothing is written.
 
-    With ``WORKSPACE_RULES_AUTO_CREATE`` on, a missing workspace a rule is about to grant on is
-    created first (audited as ``workspace.provisioned``) — unless ``create_workspaces`` is False.
+    With ``create_workspaces`` and ``WORKSPACE_RULES_AUTO_CREATE`` both on, a missing workspace a rule
+    is about to grant on is created first (audited as ``workspace.provisioned``), at most
+    ``WORKSPACE_RULES_AUTO_CREATE_LIMIT`` of them for the call.
 
     Parameters:
         group_names: Local group names.
         source: Who brought them — ``scim``, ``oidc:<id>``, ``saml:<id>`` or the admin's username.
             Recorded as the actor of the audit events.
-        create_workspaces: False when re-applying rules that no arriving group caused.
+        create_workspaces: True only where groups arrive (SCIM, admin create-group, a login, a new
+            user's first bearer request). Off by default, so no other caller creates a workspace.
 
     Returns:
         Every line from every enforcing rule; empty when workspaces are off or nothing matched.
@@ -532,7 +605,10 @@ def apply_rules_for_groups(group_names: Iterable[str], *, source: str, create_wo
     if not rules or not names:
         return []
 
-    exists = _WorkspaceProvisioner(source) if create_workspaces and config.WORKSPACE_RULES_AUTO_CREATE else _WorkspaceExists()
+    if create_workspaces and config.WORKSPACE_RULES_AUTO_CREATE:
+        exists: _WorkspaceExists = _WorkspaceProvisioner(source, config.WORKSPACE_RULES_AUTO_CREATE_LIMIT)
+    else:
+        exists = _WorkspaceExists()
     changes: List[RuleGrantChange] = []
     for rule in rules:
         try:
@@ -540,7 +616,8 @@ def apply_rules_for_groups(group_names: Iterable[str], *, source: str, create_wo
             if not plan.desired and not plan.items:
                 continue
             rule_changes = _execute(plan, scope=names, dry_run=False)
-            rule_changes = _take_over_held(rule, rule_changes, rules, exists, source)
+            # Taking over a pair another rule holds never creates: that pair's workspace already exists.
+            rule_changes = _take_over_held(rule, rule_changes, rules, exists.existing_only(), source)
             _audit(rule, rule_changes, source)
             changes.extend(rule_changes)
         except Exception as exc:

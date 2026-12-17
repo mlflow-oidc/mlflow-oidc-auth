@@ -467,10 +467,15 @@ the login or the SCIM request that brought the group.
 
 ### Creating workspaces from groups
 
+> **The rule pattern becomes the access control.** With this on, whoever can create a group whose
+> name matches an enforcing rule can create a workspace, not only join one. Use a prefix that only
+> groups an administrator creates carry, and that your login and administrators' groups
+> (`OIDC_GROUP_NAME`, `OIDC_ADMIN_GROUP_NAME`) do not share — `workspace-` below, never `mlflow-`,
+> which would make workspaces `users` and `admins`. The server logs a warning at startup.
+
 By default a rule only attaches a group to a workspace that **already exists**, so onboarding a
-tenant is two steps: create the workspace, then create the group. Set
-`WORKSPACE_RULES_AUTO_CREATE=true` and it is one: **creating the group in your identity provider
-creates the workspace and grants the group on it.** With the rule
+tenant is two steps. Set `WORKSPACE_RULES_AUTO_CREATE=true` and it is one: creating the group in your
+identity provider creates the workspace and grants the group on it. With the rule
 
 ```
 Pattern:     ^workspace-(?P<ws>[a-z0-9-]+)$
@@ -478,65 +483,39 @@ Permission:  EDIT
 Mode:        enforce
 ```
 
-the group `workspace-newco` arriving over SCIM creates the workspace `newco` and gives the group `EDIT`
-on it. The setting is for the operator, not for rule authors: it applies to every enforcing rule.
+the group `workspace-newco` arriving over SCIM creates the workspace `newco` and gives the group
+`EDIT` on it. The setting applies to every enforcing rule.
 
-**Keep the pattern away from groups that are not tenants.** A pattern that also matches your login
-group or your administrators' group (`OIDC_GROUP_NAME`, `OIDC_ADMIN_GROUP_NAME` — `mlflow-users` and
-`mlflow-admins` in this documentation) creates a workspace for each, `users` and `admins`, and gives
-those groups `EDIT` on it. Which groups it catches also depends on order: only an arriving group
-*creates* a workspace, so `mlflow-users`, already there when the directory pushed it, would get none
-while `mlflow-admins` would. That difference does not last: once a workspace `users` exists, saving
-the rule grants `mlflow-users` on it. Choose a prefix nothing else uses.
+- **Only an arrival creates**: a SCIM group create, the admin create-group endpoint, a login that
+  brings a new group, or — with `OIDC_PROVISION_ON_BEARER_AUTH` — a new user's first bearer-token
+  request. Saving, enabling, previewing, disabling or deleting a rule creates nothing, so a broad
+  rule cannot mass-create workspaces; those groups' workspaces stay missing until you create them.
+- **At most `WORKSPACE_RULES_AUTO_CREATE_LIMIT` per arrival** (default `10`; `0` creates none). A
+  login whose groups claim names more new workspaces creates the first ones and reports the rest as
+  `skip: WORKSPACE_RULES_AUTO_CREATE_LIMIT reached for this arrival`, with a warning in the log.
+  Those groups do not arrive again, so nothing retries them: create their workspaces and save the
+  rule again to grant them. The same goes for a name that was refused.
+- **Only where the rule would grant.** A shadowed rule, a rule above `WORKSPACE_RULES_MAX_PERMISSION`,
+  a `report`-mode or disabled rule, and the `default` workspace create nothing.
+- **Only plain names are created.** A name must be lowercase letters, digits and hyphens before it reaches
+  MLflow — MLflow's own check lets a trailing newline through (`default\n`) — and MLflow then applies
+  its own rules (2–63 characters, inner hyphens, no reserved names). A refused name is reported as
+  `skip: workspace name refused`, with MLflow's error code in the log; nothing is granted and the
+  directory's request still succeeds. A workspace provider that cannot create workspaces is reported
+  as `skip: workspace does not exist`.
+- **A workspace may be created without its grant.** Creation in MLflow and the grant in this plugin
+  are two writes. If the grant does not follow — MLflow's workspace store fails partway through an
+  arrival, or the rule is edited or deleted at that moment — the rule fails (`workspace_rule.failed`)
+  and the workspaces it already created stay, ungranted. Saving the rule again grants on them.
+- **Nothing is deleted, and nobody owns it.** Deleting the group or the rule leaves the workspace.
+  The group gets the rule's permission and no user gets `MANAGE`; an administrator, or someone who
+  already holds `MANAGE` on it (for example through a workspace regex grant), can update or delete
+  it. A deleted workspace comes back if a matching group arrives again, so narrow the rule or remove
+  the group first.
+- **It is audited** as `workspace.provisioned`; the grant that follows as `permission.provisioned`.
 
-What it does, and does not, do:
-
-- **Only an arrival creates.** A workspace is created when a group arrives (SCIM create, admin
-  create-group, a login that brings a new group, or — with `OIDC_PROVISION_ON_BEARER_AUTH` — a new
-  user's first request with a bearer token whose groups are new) and only for a pair the rule would
-  grant. Saving,
-  enabling or previewing a rule over groups that already exist creates nothing — a broad rule cannot
-  mass-create workspaces — and neither does disabling or deleting a rule. Those groups' workspaces
-  stay missing and reported until you create them (or the group arrives again).
-- **Never `default`, never above the ceiling, never for a shadowed rule.** A rule that would only
-  skip a group does not create its workspace. `report`-mode and disabled rules create nothing.
-- **Only plain names are created.** The workspace is created through MLflow's own workspace store,
-  so its validation applies: lowercase letters, digits and inner hyphens, 2 to 63 characters, and
-  not a reserved name (`workspaces`, `api`, ...). The plugin checks first that the name is nothing
-  but lowercase letters, digits and hyphens, because MLflow's own check lets a trailing newline
-  through (`default\n` would pass it, and look like `default` in a list). A name either refuses stays
-  missing and is reported as the ordinary `skip: workspace does not exist`, nothing is granted, and
-  the directory's request still succeeds. So is a workspace provider that cannot create workspaces.
-- **An outage grants nothing.** If MLflow's workspace store fails, the rule fails
-  (`workspace_rule.failed`) as it does for a read: that rule writes no grant for that arrival (other
-  rules still run), and the group is still created. A rule creates its workspaces one by one before it
-  writes any grant, so the ones created before the failure stay (each audited as `workspace.provisioned`) with no grant on them. Saving the
-  rule again, or the group arriving again, grants on them; the rest stay missing until a group arrives
-  again.
-- **Nothing is ever deleted.** Deleting or renaming the group, or the rule, leaves the workspace and
-  its experiments and models in place. Workspace deletion stays a deliberate act through MLflow's
-  workspace API — and it does not stay done while a matching group can arrive again: a group that is
-  deleted and pushed again, or a new one, creates the workspace once more. When you delete a workspace
-  for good, remove or rename its group, or narrow the rule, first.
-- **Rules are not the only way a login creates a workspace.** The workspace claim
-  (`OIDC_WORKSPACE_CLAIM_NAME`) can create one too, and this setting does not govern it.
-- **Nobody becomes its owner.** The group gets the rule's permission and no individual user gets
-  anything, so the group cannot update or delete the workspace unless you raised
-  `WORKSPACE_RULES_MAX_PERMISSION` to `MANAGE` and wrote the rule that way. An administrator, or
-  anyone who already holds `MANAGE` on it (for example through a workspace regex grant that matches its
-  name), can. It uses the server's default artifact root, and its description says it was created from
-  a group.
-- **It is audited**: `workspace.provisioned` names the workspace; the grant that follows is audited
-  as `permission.provisioned`, which names the rule and the group.
-
-Whoever can create a group whose name matches an enforcing rule can now create a workspace, not only
-join one — and there is no limit: a login (or a first bearer-token request) whose groups claim carries
-ten matching groups creates ten workspaces, and a tenant's workspace can be created, and held, by someone else's group before the
-tenant arrives. Treat the pattern as the access control: a prefix your identity provider only gives to
-groups an administrator creates, and that your login and administrators' groups do not share
-(`workspace-` in the example above; `mlflow-` would catch `mlflow-users` and `mlflow-admins`), a
-workspace part restricted to the characters MLflow accepts, and — if your directory lets many people create groups — an identity-provider rule that
-pushes only the groups you mean to. The server logs a warning at startup when this is on.
+The workspace claim (`OIDC_WORKSPACE_CLAIM_NAME`) can also create a workspace at login; this setting
+does not govern it.
 
 ### Report mode
 

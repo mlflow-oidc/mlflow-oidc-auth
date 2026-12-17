@@ -1505,7 +1505,7 @@ def _provision_login(
         if arrived:
             from mlflow_oidc_auth.workspace_rules import apply_rules_for_groups
 
-            apply_rules_for_groups(arrived, source=f"{method}:{provider.id}")
+            apply_rules_for_groups(arrived, source=f"{method}:{provider.id}", create_workspaces=True)
 
     # Workspace detection (per D-07, D-08, WSOIDC-01/02/03)
     # Layered approach: plugin first, JWT claim fallback, then auto-assign

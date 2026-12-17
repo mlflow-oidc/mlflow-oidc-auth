@@ -17,7 +17,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from mlflow.exceptions import MlflowException
-from mlflow.protos.databricks_pb2 import INTERNAL_ERROR, RESOURCE_ALREADY_EXISTS, RESOURCE_DOES_NOT_EXIST
+from mlflow.protos.databricks_pb2 import INTERNAL_ERROR, INVALID_PARAMETER_VALUE, RESOURCE_ALREADY_EXISTS, RESOURCE_DOES_NOT_EXIST
 from mlflow.store.workspace.abstract_store import WorkspaceNameValidator
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -51,9 +51,13 @@ class _WorkspaceStore:
     def __init__(self, names):
         self.names = set(names)
         self.create_calls = []
+        self.get_calls = []
         self.create_error = None
 
     def get_workspace(self, name):
+        self.get_calls.append(name)
+        if "\x00" in name:
+            raise ValueError("A string literal cannot contain NUL (0x00) characters.")  # what psycopg raises
         if name not in self.names:
             raise MlflowException(f"Workspace '{name}' not found", RESOURCE_DOES_NOT_EXIST)
         return SimpleNamespace(name=name)
@@ -839,14 +843,18 @@ class TestAutoCreate:
         assert grants(store) == {}
         assert events(audit_events, "workspace.provisioned") == []
         [skipped] = events(audit_events, "workspace_rule.skipped")
-        assert skipped["detail"]["reason"] == workspace_rules.REASON_MISSING_WORKSPACE
+        assert skipped["detail"]["reason"] == workspace_rules.REASON_NAME_REFUSED
         assert not (mlflow_workspaces.names - WORKSPACES), "a workspace appeared under a refused name"
 
     @pytest.mark.parametrize("name", ["default\n", "acme\n", "api\n", "newco\n", " newco", "new co", "NEWCO", "new_co", "new.co", "néwco", "newco\x00"])
     def test_a_name_with_anything_but_lowercase_letters_digits_and_hyphens_never_reaches_mlflow(self, mlflow_workspaces, name):
-        assert workspace_rules._WorkspaceProvisioner("scim")(name) is False
+        provisioner = workspace_rules._WorkspaceProvisioner("scim", 10)
 
+        assert provisioner(name) is False
         assert mlflow_workspaces.create_calls == []
+        assert provisioner.missing_reason(name) == workspace_rules.REASON_NAME_REFUSED
+        if not name.isprintable() or any(c.isspace() for c in name):
+            assert mlflow_workspaces.get_calls == [], "a control character or whitespace is never even looked up"
 
     def test_mlflows_validator_does_accept_a_trailing_newline(self):
         """Why the check above exists. If MLflow fixes its validator this fails: delete it."""
@@ -958,6 +966,153 @@ class TestAutoCreate:
 
         assert mlflow_workspaces.create_calls == []
         assert grants(store) == {}
+
+    def test_a_name_no_workspace_can_have_does_not_fail_the_rule_for_the_other_groups(self, client, store, mlflow_workspaces, audit_events, auto_create):
+        """A NUL in a capture is a driver error on PostgreSQL, not "not found": it must never reach the store."""
+        rule_id = create_rule(client, pattern=r"^team-(?P<ws>[^:/]+)$")["rule"]["id"]
+        audit_events.clear()
+
+        login(ALICE, ["mlflow-users", "team-acme", "team-x\x00y"])
+
+        assert "x\x00y" not in mlflow_workspaces.get_calls
+        assert grants(store) == {("acme", "team-acme"): ("EDIT", rule_id)}
+        assert events(audit_events, "workspace_rule.failed") == []
+
+    def test_without_auto_create_a_name_no_workspace_can_have_is_a_skip_too(self, client, store, mlflow_workspaces, audit_events, monkeypatch):
+        monkeypatch.setattr(config, "WORKSPACE_RULES_AUTO_CREATE", False)
+        rule_id = create_rule(client, pattern=r"^team-(?P<ws>[^:/]+)$")["rule"]["id"]
+
+        login(ALICE, ["mlflow-users", "team-acme", "team-x\x00y"])
+
+        assert "x\x00y" not in mlflow_workspaces.get_calls
+        assert grants(store) == {("acme", "team-acme"): ("EDIT", rule_id)}
+        assert events(audit_events, "workspace_rule.failed") == []
+
+    def test_a_refusal_by_mlflow_is_logged_with_its_code(self, client, store, scim, mlflow_workspaces, audit_events, auto_create, caplog):
+        mlflow_workspaces.create_error = MlflowException("artifact root is not allowed", INVALID_PARAMETER_VALUE)
+        create_rule(client)
+
+        with caplog.at_level(logging.WARNING):
+            client.post(SCIM_GROUPS, headers=scim, json=group_body_minimal("team-newco"))
+
+        assert grants(store) == {}
+        [skipped] = events(audit_events, "workspace_rule.skipped")
+        assert skipped["detail"]["reason"] == workspace_rules.REASON_NAME_REFUSED
+        assert any("INVALID_PARAMETER_VALUE" in r.getMessage() for r in caplog.records)
+        assert not any("artifact root" in r.getMessage() for r in caplog.records), "MLflow's message may echo configuration"
+
+    def test_one_arrival_creates_at_most_the_limit(self, client, store, mlflow_workspaces, audit_events, auto_create, monkeypatch, caplog):
+        monkeypatch.setattr(config, "WORKSPACE_RULES_AUTO_CREATE_LIMIT", 2)
+        rule_id = create_rule(client)["rule"]["id"]
+        audit_events.clear()
+
+        with caplog.at_level(logging.WARNING):
+            _, errors = login(ALICE, ["mlflow-users", "team-aaa", "team-bbb", "team-ccc", "team-acme"])
+
+        assert errors == []
+        assert mlflow_workspaces.create_calls == ["aaa", "bbb"]
+        assert grants(store) == {(ws, f"team-{ws}"): ("EDIT", rule_id) for ws in ("aaa", "bbb", "acme")}, "an existing workspace is not counted"
+        [skipped] = events(audit_events, "workspace_rule.skipped")
+        assert (skipped["detail"]["group"], skipped["detail"]["reason"]) == ("team-ccc", workspace_rules.REASON_CREATION_LIMIT)
+        assert any("WORKSPACE_RULES_AUTO_CREATE_LIMIT" in r.getMessage() for r in caplog.records)
+
+    def test_the_limit_is_per_arrival(self, client, store, scim, mlflow_workspaces, auto_create, monkeypatch):
+        monkeypatch.setattr(config, "WORKSPACE_RULES_AUTO_CREATE_LIMIT", 1)
+        create_rule(client)
+
+        client.post(SCIM_GROUPS, headers=scim, json=group_body_minimal("team-aaa"))
+        client.post(SCIM_GROUPS, headers=scim, json=group_body_minimal("team-bbb"))
+
+        assert mlflow_workspaces.create_calls == ["aaa", "bbb"]
+
+    def test_a_limit_of_zero_creates_nothing(self, client, store, scim, mlflow_workspaces, auto_create, monkeypatch):
+        monkeypatch.setattr(config, "WORKSPACE_RULES_AUTO_CREATE_LIMIT", 0)
+        create_rule(client)
+
+        client.post(SCIM_GROUPS, headers=scim, json=group_body_minimal("team-newco"))
+
+        assert mlflow_workspaces.create_calls == [] and grants(store) == {}
+
+    @pytest.mark.parametrize(("raw", "expected"), [(None, 10), ("3", 3), ("0", 0), ("-4", 0), ("lots", 10)])
+    def test_the_limit_setting(self, raw, expected):
+        from unittest.mock import patch
+
+        from mlflow_oidc_auth.config import AppConfig
+
+        with patch.dict("os.environ", {} if raw is None else {"WORKSPACE_RULES_AUTO_CREATE_LIMIT": raw}) as env:
+            if raw is None:
+                env.pop("WORKSPACE_RULES_AUTO_CREATE_LIMIT", None)
+            assert AppConfig().WORKSPACE_RULES_AUTO_CREATE_LIMIT == expected
+
+    def test_a_caller_that_does_not_ask_creates_nothing(self, store, mlflow_workspaces, auto_create, client):
+        """``create_workspaces`` is off by default: only the four arrival points turn it on."""
+        create_rule(client)
+        store.populate_groups(["team-newco"])
+
+        workspace_rules.apply_rules_for_groups(["team-newco"], source="someone")
+
+        assert mlflow_workspaces.create_calls == [] and grants(store) == {}
+
+    def test_the_take_over_check_never_creates(self, mlflow_workspaces):
+        """What ``_take_over_held`` gets: the provisioner's answers so far, and a plain lookup for the rest."""
+        provisioner = workspace_rules._WorkspaceProvisioner("scim", 10)
+        assert provisioner("newco") is True
+        check = provisioner.existing_only()
+
+        assert check("newco") is True, "it sees what this arrival created"
+        assert check("acme") is True
+        assert check("other") is False
+        assert check("bad\n") is False
+        assert mlflow_workspaces.create_calls == ["newco"]
+        assert "bad\n" not in mlflow_workspaces.get_calls
+
+    def test_a_take_over_during_an_arrival_creates_nothing(self, client, store, mlflow_workspaces, auto_create, monkeypatch):
+        seen = []
+        real = workspace_rules._take_over_held
+
+        def spy(rule, changes, competitors, exists, actor):
+            seen.append(exists)
+            return real(rule, changes, competitors, exists, actor)
+
+        monkeypatch.setattr(workspace_rules, "_take_over_held", spy)
+        create_rule(client)
+        store.populate_groups(["team-newco"])
+        seen.clear()  # saving the rule backfilled it
+
+        workspace_rules.apply_rules_for_groups(["team-newco"], source="scim", create_workspaces=True)
+
+        assert mlflow_workspaces.create_calls == ["newco"]
+        assert seen and all(isinstance(e, workspace_rules._ExistingOnly) for e in seen)
+
+    def test_a_backfill_never_grants_on_a_look_alike_workspace(self, client, store, mlflow_workspaces, monkeypatch):
+        """``acme\\n`` may exist (MLflow's validator lets it through): a rule still never grants on it."""
+        monkeypatch.setattr(config, "WORKSPACE_RULES_AUTO_CREATE", False)
+        mlflow_workspaces.names.add("acme\n")
+        store.populate_groups(["team-acme\n", "team-acme"])
+
+        rule_id = create_rule(client, pattern=r"^team-(?P<ws>[^:/]+)$")["rule"]["id"]
+
+        assert grants(store) == {("acme", "team-acme"): ("EDIT", rule_id)}
+        assert "acme\n" not in mlflow_workspaces.get_calls
+
+    def test_a_backfill_grants_on_a_name_only_a_custom_provider_allows(self, client, store, mlflow_workspaces, monkeypatch):
+        """The strict name check is for creating; a workspace provider may hold names MLflow's own stores refuse."""
+        monkeypatch.setattr(config, "WORKSPACE_RULES_AUTO_CREATE", False)
+        mlflow_workspaces.names.add("Data_Science")
+        store.populate_groups(["team-Data_Science"])
+
+        rule_id = create_rule(client, pattern=r"^team-(?P<ws>[^:/]+)$")["rule"]["id"]
+
+        assert grants(store) == {("Data_Science", "team-Data_Science"): ("EDIT", rule_id)}
+
+    def test_a_custom_provider_name_is_granted_but_never_created(self, client, store, mlflow_workspaces, auto_create):
+        create_rule(client, pattern=r"^team-(?P<ws>[^:/]+)$")
+        mlflow_workspaces.names.add("Data_Science")
+
+        login(ALICE, ["mlflow-users", "team-Data_Science", "team-New_Co"])
+
+        assert set(grants(store)) == {("Data_Science", "team-Data_Science")}
+        assert mlflow_workspaces.create_calls == []
 
 
 class TestNoInteractiveLoginIntoAServiceAccount:

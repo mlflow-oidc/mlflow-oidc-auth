@@ -268,6 +268,8 @@ class AppConfig:
         self.WORKSPACE_RULES_MAX_PERMISSION = config_manager.get("WORKSPACE_RULES_MAX_PERMISSION", "EDIT")
         # Let a workspace group rule create the workspace a group names when the group arrives. Needs MLFLOW_ENABLE_WORKSPACES.
         self.WORKSPACE_RULES_AUTO_CREATE = config_manager.get_bool("WORKSPACE_RULES_AUTO_CREATE", default=False)
+        # The most workspaces one arrival (a SCIM or admin group create, a login, a first bearer request) may create.
+        self.WORKSPACE_RULES_AUTO_CREATE_LIMIT = max(0, config_manager.get_int("WORKSPACE_RULES_AUTO_CREATE_LIMIT", default=10))
 
         # Proxy trust settings
         self.TRUSTED_PROXIES = config_manager.get_list("TRUSTED_PROXIES", default=[])
@@ -562,7 +564,8 @@ class AppConfig:
         if self.WORKSPACE_RULES_AUTO_CREATE and self.MLFLOW_ENABLE_WORKSPACES:
             logger.warning(
                 "WORKSPACE_RULES_AUTO_CREATE is on: anyone who can create a group matching an enforcing workspace group rule "
-                "can create its workspace. Keep rule patterns narrow."
+                "can create its workspace (at most %d per arrival, WORKSPACE_RULES_AUTO_CREATE_LIMIT). Keep rule patterns narrow.",
+                self.WORKSPACE_RULES_AUTO_CREATE_LIMIT,
             )
 
     def _resolve_workspace_creation_permission(self) -> None:

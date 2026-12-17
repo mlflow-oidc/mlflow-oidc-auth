@@ -301,7 +301,7 @@ async def create_group(
             resource_id=group_name,
         )
         # Workspace group rules for the new group (#418). Never raises.
-        apply_rules_for_groups([group_name], source=admin_username)
+        apply_rules_for_groups([group_name], source=admin_username, create_workspaces=True)
         response.status_code = 201
         return StatusMessageResponse(message=f"Group {group_name} successfully created")
 

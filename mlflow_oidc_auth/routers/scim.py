@@ -1157,7 +1157,7 @@ async def scim_create_group(request: Request) -> JSONResponse:
     )
     # Workspace group rules for the new group (#418). Never raises: the directory's request succeeds
     # whatever a rule does.
-    apply_rules_for_groups([name], source=SCIM_SOURCE)
+    apply_rules_for_groups([name], source=SCIM_SOURCE, create_workspaces=True)
     resource = _to_scim_group(detail, request)
     return scim_response(resource, status_code=201, headers={"Location": resource["meta"]["location"]})
 
