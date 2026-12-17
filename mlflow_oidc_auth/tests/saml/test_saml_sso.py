@@ -431,7 +431,13 @@ class TestWorkspaceAssignment:
     def granted(self, store, monkeypatch):
         from mlflow_oidc_auth.tests.saml.conftest import _patch_live_configs
 
+        from types import SimpleNamespace
+
+        from mlflow.server import handlers
+
         _patch_live_configs(monkeypatch, MLFLOW_ENABLE_WORKSPACES=True, OIDC_WORKSPACE_CLAIM_NAME="workspace")
+        # The workspace exists: a login grants only on a workspace MLflow's store confirms or creates.
+        monkeypatch.setattr(handlers, "_get_workspace_store", lambda *a, **k: SimpleNamespace(get_workspace=lambda name: SimpleNamespace(name=name)))
         calls = []
         monkeypatch.setattr(store, "create_workspace_permission", lambda *args, **kwargs: calls.append(args))
         return calls

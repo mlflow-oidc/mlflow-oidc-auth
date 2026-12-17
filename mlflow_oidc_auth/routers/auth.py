@@ -5,8 +5,9 @@ This router handles OIDC authentication flows including login, logout, and callb
 """
 
 import asyncio
+import enum
 import time
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
@@ -17,7 +18,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 
 from mlflow_oidc_auth.auth import AuthUnavailable
 from mlflow_oidc_auth.auth_pools import AUTH_DB_POOL, PROVISION_WAIT_SECONDS, is_store_unavailable, raise_503_if_not_judged
-from mlflow_oidc_auth.audit import emit_audit_event
+from mlflow_oidc_auth.audit import emit_audit_event, emit_audit_event_after_commit
 from mlflow_oidc_auth.authorization_response import IssuerMismatchError, validate_response_issuer
 from mlflow_oidc_auth.identity_resolution import IdentityDecision, Resolution, resolve_identity
 from mlflow_oidc_auth.provisioning_policy import admin_from_claims, apply_provisioning_policy, groups_to_apply
@@ -1286,6 +1287,196 @@ def _is_service_account(username: str) -> bool:
         raise
 
 
+#: The most workspace names one login's claim or detection plugin may bring: each is a store lookup.
+MAX_LOGIN_WORKSPACES = 200
+
+
+class ClaimedWorkspace(enum.Enum):
+    """What :func:`_ensure_claimed_workspace` found. Only ``EXISTS`` and ``CREATED`` may be granted on."""
+
+    EXISTS = "exists"
+    CREATED = "created"
+    #: Missing, and no creation was tried.
+    MISSING = "missing"
+    #: Missing after a creation was tried and failed: counts against the limit like a creation.
+    MISSING_AFTER_ATTEMPT = "missing after attempt"
+
+
+def _ensure_claimed_workspace(
+    ws_store: Any, name: str, *, may_create: bool, actor: str, username: str, source: str = "workspace claim"
+) -> tuple[ClaimedWorkspace, str]:
+    """Make sure the workspace a login's workspace claim names exists, creating it if it does not (WSOIDC-04).
+
+    A name with a control character or whitespace is never looked up: it is a look-alike
+    (``default\\n``) or a driver error (a NUL). Any other name is looked up as it is, so a workspace
+    a custom provider holds under a name MLflow's own stores refuse is still joined. Only creation
+    is limited to plain names (:func:`~mlflow_oidc_auth.utils.mlflow_workspaces.is_creatable_workspace_name`)
+    and runs MLflow's create-handler checks.
+
+    Parameters:
+        ws_store: MLflow's workspace store.
+        name: The workspace name from the claim or the detection plugin.
+        may_create: False once this login has tried ``OIDC_WORKSPACE_AUTO_CREATE_LIMIT`` creations.
+        actor: Who brought it, ``<method>:<provider id>``, for the audit event.
+        username: The user whose login named it, for the audit event.
+        source: Where the name came from — ``workspace claim`` or ``workspace detection plugin``.
+
+    Returns:
+        What was found, and the workspace's name as the store gives it — the one to grant on, which a
+        store matching names case-insensitively may spell differently from the claim. The status is
+        ``EXISTS`` when it already exists (or a concurrent login created it first), ``CREATED`` when this
+        call created it, ``MISSING_AFTER_ATTEMPT`` when creating it failed — MLflow refused it, the
+        provider cannot create workspaces, or the store failed — and ``MISSING`` when it is missing and
+        no creation was tried: the name is not looked up or not created, the limit is reached, or the
+        lookup failed.
+    """
+    from mlflow.exceptions import MlflowException
+    from mlflow.protos.databricks_pb2 import RESOURCE_ALREADY_EXISTS, RESOURCE_DOES_NOT_EXIST, ErrorCode
+
+    from mlflow_oidc_auth.utils.mlflow_workspaces import create_workspace, is_creatable_workspace_name
+
+    if len(name) > 255 or not name.isprintable() or any(c.isspace() for c in name):
+        logger.warning("Ignoring a workspace from the %s of %s: it holds whitespace or a control character, or is too long", source, username)
+        return ClaimedWorkspace.MISSING, name
+    try:
+        found = ws_store.get_workspace(name)
+        stored = getattr(found, "name", None)
+        return ClaimedWorkspace.EXISTS, stored if isinstance(stored, str) and stored else name
+    except MlflowException as exc:
+        if exc.error_code != ErrorCode.Name(RESOURCE_DOES_NOT_EXIST):
+            logger.warning("Could not look up workspace %r from the %s: %s", name, source, exc.error_code)
+            return ClaimedWorkspace.MISSING, name
+    except Exception as exc:
+        logger.warning("Could not look up workspace %r from the %s: %s", name, source, type(exc).__name__)
+        return ClaimedWorkspace.MISSING, name
+
+    if not is_creatable_workspace_name(name):
+        logger.warning("Not creating workspace %r from the %s of %s: only 1 to 63 lowercase letters, digits and hyphens are created", name, source, username)
+        return ClaimedWorkspace.MISSING, name
+    if not may_create:
+        logger.warning("Not creating workspace %r from the %s of %s: OIDC_WORKSPACE_AUTO_CREATE_LIMIT reached for this login", name, source, username)
+        return ClaimedWorkspace.MISSING, name
+    try:
+        create_workspace(name, "", store=ws_store)
+    except MlflowException as exc:
+        if exc.error_code == ErrorCode.Name(RESOURCE_ALREADY_EXISTS):
+            return ClaimedWorkspace.EXISTS, name
+        # The code says which kind of refusal; the message may echo configuration and is not logged.
+        logger.warning("Failed to auto-create workspace %r from the %s: %s", name, source, exc.error_code)
+        return ClaimedWorkspace.MISSING_AFTER_ATTEMPT, name
+    except Exception as exc:
+        # NotImplementedError: a workspace provider that cannot create workspaces.
+        logger.warning("Failed to auto-create workspace %r from the %s: %s", name, source, type(exc).__name__)
+        return ClaimedWorkspace.MISSING_AFTER_ATTEMPT, name
+    logger.info("Auto-created workspace %r from the %s of %s", name, source, username)
+    emit_audit_event_after_commit("workspace.provisioned", actor, resource_type="workspace", resource_id=name, detail={"source": source, "user": username})
+    return ClaimedWorkspace.CREATED, name
+
+
+def _workspace_names(value: Any, source: str) -> list[str]:
+    """A workspace claim's or detection plugin's value as a list of names: one string, or a list of them."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value] if value else []
+    if isinstance(value, (set, frozenset)):
+        value = sorted(value, key=str)  # a stable order, so the same names fall under the limit every login
+    if isinstance(value, Iterable) and not isinstance(value, (Mapping, bytes)):
+        # Each name once, in order: a repeated name is looked up and granted once.
+        names = list(dict.fromkeys(str(v) for v in value if v is not None and str(v)))
+        if len(names) > MAX_LOGIN_WORKSPACES:
+            logger.warning("The %s names %d workspaces; only the first %d are considered", source, len(names), MAX_LOGIN_WORKSPACES)
+            names = names[:MAX_LOGIN_WORKSPACES]
+        return names
+    logger.warning("Ignoring workspaces from the %s: expected a string or a list, got %s", source, type(value).__name__)
+    return []
+
+
+def _assign_login_workspaces(userinfo: dict, access_token: Optional[str], username: str, *, actor: str) -> None:
+    """Join a user to the workspaces their login names, creating missing ones (WSOIDC-01..04). Never raises.
+
+    The names come from ``OIDC_WORKSPACE_DETECTION_PLUGIN`` when one is configured — and only from it:
+    a login without an OAuth access token (SAML) then gets none — else from the workspace claim
+    (``OIDC_WORKSPACE_CLAIM_NAME``, or the SAML attribute of that name). The user is granted
+    ``OIDC_WORKSPACE_DEFAULT_PERMISSION`` on each that exists or that this login creates, and nothing
+    on any other: a grant on a missing name would take effect for whoever creates that workspace later.
+
+    Parameters:
+        userinfo: The login's claims or attributes.
+        access_token: The OAuth access token, or None (SAML).
+        username: The user signing in.
+        actor: ``<method>:<provider id>``, for the audit event.
+    """
+    import importlib
+
+    from mlflow.exceptions import MlflowException
+    from mlflow.protos.databricks_pb2 import RESOURCE_ALREADY_EXISTS, ErrorCode
+
+    from mlflow_oidc_auth.store import store as ws_store
+
+    user_workspaces: list[str] = []
+    if config.OIDC_WORKSPACE_DETECTION_PLUGIN:
+        source = "workspace detection plugin"
+        if access_token is not None:
+            try:
+                plugin_value = importlib.import_module(config.OIDC_WORKSPACE_DETECTION_PLUGIN).get_user_workspaces(access_token)
+                user_workspaces = _workspace_names(plugin_value, source)
+            except Exception as ws_plugin_err:
+                # The type only: a plugin's message may carry the access token or a response body.
+                logger.warning("Workspace detection plugin error: %s", type(ws_plugin_err).__name__)
+    else:
+        source = "workspace claim"
+        user_workspaces = _workspace_names(userinfo.get(config.OIDC_WORKSPACE_CLAIM_NAME, []), source)
+    if not user_workspaces:
+        return
+
+    try:
+        from mlflow.server.handlers import _get_workspace_store
+
+        ws_mlflow_store = _get_workspace_store()
+    except Exception as ws_store_err:
+        logger.warning(
+            "Cannot access MLflow's workspace store, so none of %d workspace(s) from the %s could be checked; %s was assigned to none: %s",
+            len(user_workspaces),
+            source,
+            username,
+            type(ws_store_err).__name__,
+        )
+        return
+
+    attempts = 0
+    skipped = 0
+    for ws_name in user_workspaces:
+        found, granted_name = _ensure_claimed_workspace(
+            ws_mlflow_store,
+            ws_name,
+            may_create=attempts < config.OIDC_WORKSPACE_AUTO_CREATE_LIMIT,
+            actor=actor,
+            username=username,
+            source=source,
+        )
+        if found is ClaimedWorkspace.MISSING_AFTER_ATTEMPT:
+            attempts += 1
+        if found in (ClaimedWorkspace.MISSING, ClaimedWorkspace.MISSING_AFTER_ATTEMPT):
+            skipped += 1
+            continue
+        if found is ClaimedWorkspace.CREATED:
+            attempts += 1
+
+        try:
+            ws_store.create_workspace_permission(granted_name, username, config.OIDC_WORKSPACE_DEFAULT_PERMISSION)
+            logger.info("Auto-assigned user %s to workspace %r with the configured default permission", username, granted_name)
+        except MlflowException as perm_err:
+            if perm_err.error_code == ErrorCode.Name(RESOURCE_ALREADY_EXISTS):
+                logger.debug("Workspace permission already exists for %s in %r", username, granted_name)
+            else:
+                logger.warning("Could not assign %s to workspace %r: %s", username, granted_name, perm_err.error_code)
+        except Exception as perm_err:
+            logger.warning("Could not assign %s to workspace %r: %s", username, granted_name, type(perm_err).__name__)
+    if skipped:
+        logger.warning("Assigned %s to none of %d workspace(s) from the %s: they do not exist and were not created", username, skipped, source)
+
+
 def _account_is_inactive(username: str) -> bool:
     """Whether ``username`` names an existing account that is deactivated.
 
@@ -1340,8 +1531,6 @@ def _provision_login(
     Raises:
         Exception: Whatever user or group management raised; the caller reports it.
     """
-    import importlib
-
     import mlflow_oidc_auth.user as user_module
 
     errors: list[str] = []
@@ -1508,72 +1697,8 @@ def _provision_login(
             apply_rules_for_groups(arrived, source=f"{method}:{provider.id}")
 
     # Workspace detection (per D-07, D-08, WSOIDC-01/02/03)
-    # Layered approach: plugin first, JWT claim fallback, then auto-assign
     if config.MLFLOW_ENABLE_WORKSPACES:
-        user_workspaces: list[str] = []
-        if config.OIDC_WORKSPACE_DETECTION_PLUGIN:
-            # A configured plugin is the only source of workspace membership. It reads an OAuth
-            # access token; a login without one (SAML) is assigned nothing rather than falling
-            # back to a claim or attribute the operator chose not to trust.
-            if access_token is not None:
-                try:
-                    user_workspaces = importlib.import_module(config.OIDC_WORKSPACE_DETECTION_PLUGIN).get_user_workspaces(access_token)
-                except Exception as ws_plugin_err:
-                    logger.warning(f"Workspace detection plugin error: {ws_plugin_err}")
-        else:
-            # JWT claim fallback
-            claim_value = userinfo.get(config.OIDC_WORKSPACE_CLAIM_NAME, [])
-            if isinstance(claim_value, str):
-                user_workspaces = [claim_value]
-            elif isinstance(claim_value, list):
-                user_workspaces = [str(w) for w in claim_value]
-
-        # Auto-create workspaces that don't exist yet (WSOIDC-04)
-        try:
-            from mlflow.server.handlers import _get_workspace_store
-
-            ws_mlflow_store = _get_workspace_store()
-        except Exception as ws_store_err:
-            logger.warning(f"Cannot access MLflow workspace store for auto-create: {ws_store_err}")
-            ws_mlflow_store = None
-
-        # Auto-assign workspace memberships
-        from mlflow_oidc_auth.store import store as ws_store
-
-        for ws_name in user_workspaces:
-            if not ws_name:
-                continue
-
-            # Auto-create workspace if it doesn't exist (WSOIDC-04)
-            if ws_mlflow_store is not None:
-                try:
-                    ws_mlflow_store.get_workspace(ws_name)
-                except Exception:
-                    # Workspace doesn't exist — try to create it
-                    try:
-                        from mlflow.store.workspace import (
-                            Workspace as MlflowWorkspace,
-                        )
-
-                        ws_mlflow_store.create_workspace(
-                            MlflowWorkspace(name=ws_name, description=""),
-                        )
-                        logger.info(f"Auto-created workspace '{ws_name}' during OIDC login for user {username}")
-                    except Exception as create_err:
-                        # Creation may fail if name is invalid or race condition
-                        logger.warning(f"Failed to auto-create workspace '{ws_name}': {create_err}")
-
-            # Assign permission (existing logic)
-            try:
-                ws_store.create_workspace_permission(
-                    ws_name,
-                    username,
-                    config.OIDC_WORKSPACE_DEFAULT_PERMISSION,
-                )
-                logger.info("Auto-assigned user %s to workspace %r with the configured default permission", username, ws_name)
-            except Exception:
-                # Permission already exists — not an error (idempotent)
-                logger.debug(f"Workspace permission already exists for {username} in '{ws_name}'")
+        _assign_login_workspaces(userinfo, access_token, username, actor=f"{method}:{provider.id}")
 
     if admission is not None and admission.kind == BY_PATTERN:
         # A pattern admits groups nobody listed by name (#78), so say which one let this user in.

@@ -219,6 +219,7 @@ These settings only apply when `MLFLOW_ENABLE_WORKSPACES=true`.
 |----------|------|---------|-------------|
 | `OIDC_WORKSPACE_DEFAULT_PERMISSION` | String | `NO_PERMISSIONS` | Permission level auto-assigned to users for workspaces detected during OIDC login |
 | `OIDC_WORKSPACE_CLAIM_NAME` | String | `workspace` | OIDC token claim name used for workspace detection during login |
+| `OIDC_WORKSPACE_AUTO_CREATE_LIMIT` | Integer | `10` | The most workspaces one login's workspace claim (or detection plugin) may create. The rest are created at later logins; assignment to workspaces that already exist is not limited. `0` creates none; a value that is not an integer of 0 or more logs a warning and is treated as `10` |
 | `OIDC_WORKSPACE_DETECTION_PLUGIN` | String | None | Python module path for a custom workspace detection plugin. Used to extract workspace assignments from the OIDC token |
 | `OIDC_WORKSPACE_REQUIRE_CREATION_CONTEXT` | Boolean | `false` | Reject workspace-gated create requests when no workspace context is present |
 | `OIDC_WORKSPACE_DENY_DEFAULT_CREATION` | Boolean | `false` | Reject non-admin workspace-gated create requests that resolve to the `default` workspace, including requests that send no workspace context |
