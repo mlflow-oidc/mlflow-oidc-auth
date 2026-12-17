@@ -119,9 +119,7 @@ def login(username, groups, monkeypatch):
         group_sync_mode="authoritative",
         admin_source="claims",
     )
-    username, errors = _provision_login(
-        provider, username=username, display_name=username, userinfo={"email": username}, user_groups=["mlflow-users", *groups], access_token=None
-    )
+    username, errors = _provision_login(provider, username=username, display_name=username, userinfo={"email": username}, user_groups=["mlflow-users", *groups])
     assert errors == []
     return username
 

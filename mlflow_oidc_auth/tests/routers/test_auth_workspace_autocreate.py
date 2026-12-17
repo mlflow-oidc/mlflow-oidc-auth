@@ -278,6 +278,76 @@ class TestOidcWorkspaceAutoCreate:
         assert errors == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("groups", "admitted"), [(["other-group"], False), (["user-group"], True)])
+async def test_the_workspace_plugin_runs_only_for_an_admitted_login(monkeypatch, groups, admitted):
+    """It may call out over the network: a login the group gate refuses never reaches it."""
+    from mlflow_oidc_auth.routers import auth as auth_router
+
+    calls = []
+
+    async def detect(token):
+        calls.append(token)
+        return []
+
+    monkeypatch.setattr(auth_router, "_detect_login_workspaces", detect)
+    case = TestOidcWorkspaceAutoCreate()
+    config_mock = case._make_config_mock(enable_workspaces=True, plugin="some.plugin")
+    with patch("mlflow_oidc_auth.routers.auth.config") as mock_config_obj, patch("mlflow_oidc_auth.routers.auth.oauth") as mock_oauth:
+        for attr in dir(config_mock):
+            if not attr.startswith("_"):
+                setattr(mock_config_obj, attr, getattr(config_mock, attr))
+        mock_config_obj.OIDC_GROUP_NAME_PATTERN = None
+        mock_oauth.oidc.authorize_access_token = AsyncMock(
+            return_value={"access_token": "token", "id_token": "id-token", "userinfo": {"email": "user@example.com", "name": "U", "groups": groups}}
+        )
+        request, session = case._make_request_and_session()
+        with (
+            patch("mlflow_oidc_auth.store.store"),
+            patch("mlflow_oidc_auth.user.create_user"),
+            patch("mlflow_oidc_auth.user.populate_groups"),
+            patch("mlflow_oidc_auth.user.update_user"),
+        ):
+            email, errors = await auth_router._process_oidc_callback_fastapi(request, session)
+
+    assert (email is not None) is admitted, errors
+    assert calls == (["token"] if admitted else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [("raised", "Failed to update user/groups"), ("unavailable", "Sign-in is busy right now; please try again in a moment")],
+)
+async def test_a_group_plugin_that_fails_refuses_the_login_before_anything_is_written(monkeypatch, answer, message):
+    """Groups decide admission: a plugin that raises, hangs or finds no slot never lets the login through."""
+    from mlflow_oidc_auth.routers import auth as auth_router
+
+    async def failing(access_token, token_response):
+        return None if answer == "raised" else auth_router.GROUP_DETECTION_UNAVAILABLE
+
+    monkeypatch.setattr(auth_router, "_detect_login_groups", failing)
+    provision = MagicMock()
+    monkeypatch.setattr(auth_router, "_provision_login", provision)
+    case = TestOidcWorkspaceAutoCreate()
+    config_mock = case._make_config_mock(enable_workspaces=True)
+    with patch("mlflow_oidc_auth.routers.auth.config") as mock_config_obj, patch("mlflow_oidc_auth.routers.auth.oauth") as mock_oauth:
+        for attr in dir(config_mock):
+            if not attr.startswith("_"):
+                setattr(mock_config_obj, attr, getattr(config_mock, attr))
+        mock_config_obj.OIDC_GROUP_DETECTION_PLUGIN = "some.group.plugin"
+        mock_oauth.oidc.authorize_access_token = AsyncMock(
+            return_value={"access_token": "token", "id_token": "id-token", "userinfo": {"email": "user@example.com", "name": "U", "groups": ["user-group"]}}
+        )
+        request, session = case._make_request_and_session()
+        with patch("mlflow_oidc_auth.user.create_user") as create_user:
+            email, errors = await auth_router._process_oidc_callback_fastapi(request, session)
+
+    assert (email, errors) == (None, [message])
+    provision.assert_not_called()
+    create_user.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("value", "names"),
     [

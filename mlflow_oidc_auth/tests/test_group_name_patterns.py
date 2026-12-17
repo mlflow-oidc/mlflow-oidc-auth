@@ -80,9 +80,7 @@ def _provider():
 def login(groups, *, method="oidc", username=NEWCOMER):
     from mlflow_oidc_auth.routers.auth import _provision_login
 
-    return _provision_login(
-        _provider(), username=username, display_name="Newcomer", userinfo={"email": username}, user_groups=groups, access_token=None, method=method
-    )
+    return _provision_login(_provider(), username=username, display_name="Newcomer", userinfo={"email": username}, user_groups=groups, method=method)
 
 
 def pattern_events(events):
