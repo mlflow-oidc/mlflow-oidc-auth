@@ -266,6 +266,10 @@ class AppConfig:
         # only by raising this, and is warned about at startup. Normalised by
         # _resolve_workspace_rules_max_permission below.
         self.WORKSPACE_RULES_MAX_PERMISSION = config_manager.get("WORKSPACE_RULES_MAX_PERMISSION", "EDIT")
+        # Let a workspace group rule create the workspace a group names when the group arrives. Needs MLFLOW_ENABLE_WORKSPACES.
+        self.WORKSPACE_RULES_AUTO_CREATE = config_manager.get_bool("WORKSPACE_RULES_AUTO_CREATE", default=False)
+        # The most workspaces one arrival (a SCIM or admin group create, a login, a first bearer request) may create.
+        self.WORKSPACE_RULES_AUTO_CREATE_LIMIT = config_manager.get_non_negative_int("WORKSPACE_RULES_AUTO_CREATE_LIMIT", 10)
 
         # Proxy trust settings
         self.TRUSTED_PROXIES = config_manager.get_list("TRUSTED_PROXIES", default=[])
@@ -353,6 +357,7 @@ class AppConfig:
 
         # Run last: these read settings loaded above.
         self._resolve_workspace_rules_max_permission()
+        self._warn_if_workspace_rules_auto_create()
         self._resolve_workspace_creation_permission()
         self._warn_if_resource_creation_restriction_is_inert()
         self._warn_if_default_permission_is_permissive()
@@ -555,6 +560,17 @@ class AppConfig:
             logger.warning(
                 "WORKSPACE_RULES_MAX_PERMISSION=MANAGE lets workspace group rules grant MANAGE, which can update or delete a workspace "
                 "and grant MANAGE onward. Anyone who can create a group whose name matches such a rule gains that. Prefer EDIT."
+            )
+
+    def _warn_if_workspace_rules_auto_create(self) -> None:
+        """Warn at startup that a matching group name can now bring a workspace into being."""
+        if self.WORKSPACE_RULES_AUTO_CREATE and not self.MLFLOW_ENABLE_WORKSPACES:
+            logger.warning("WORKSPACE_RULES_AUTO_CREATE has no effect without MLFLOW_ENABLE_WORKSPACES.")
+        elif self.WORKSPACE_RULES_AUTO_CREATE and self.MLFLOW_ENABLE_WORKSPACES:
+            logger.warning(
+                "WORKSPACE_RULES_AUTO_CREATE is on: anyone who can create a group matching an enforcing workspace group rule "
+                "can create its workspace (at most %d per arrival, WORKSPACE_RULES_AUTO_CREATE_LIMIT). Keep rule patterns narrow.",
+                self.WORKSPACE_RULES_AUTO_CREATE_LIMIT,
             )
 
     def _resolve_workspace_creation_permission(self) -> None:

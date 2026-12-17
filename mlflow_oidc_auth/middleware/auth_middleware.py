@@ -1605,7 +1605,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 if arrived:
                     from mlflow_oidc_auth.workspace_rules import apply_rules_for_groups
 
-                    apply_rules_for_groups(arrived, source=written_by)
+                    apply_rules_for_groups(arrived, source=written_by, create_workspaces=True)
             # Bound like a login binds it, so this account answers to this provider's subject
             # alone and another provider cannot later adopt it by asserting the same name. A bind
             # that fails (the subject already names another account) leaves the account unbound:
