@@ -36,9 +36,18 @@ from dataclasses import dataclass, field, replace
 from typing import Callable, Dict, Iterable, List, Optional, Protocol, Sequence, Set, Tuple
 
 from mlflow.exceptions import MlflowException
-from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE, RESOURCE_ALREADY_EXISTS, RESOURCE_DOES_NOT_EXIST, ErrorCode
+from mlflow.protos.databricks_pb2 import (
+    ABORTED,
+    INTERNAL_ERROR,
+    INVALID_PARAMETER_VALUE,
+    REQUEST_LIMIT_EXCEEDED,
+    RESOURCE_ALREADY_EXISTS,
+    RESOURCE_DOES_NOT_EXIST,
+    TEMPORARILY_UNAVAILABLE,
+    ErrorCode,
+)
 
-from mlflow_oidc_auth.audit import emit_audit_event
+from mlflow_oidc_auth.audit import emit_audit_event, emit_audit_event_after_commit
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.entities.workspace_rule import RuleGrantChange, WorkspaceGroupRule
 from mlflow_oidc_auth.logger import get_logger
@@ -61,8 +70,13 @@ REASON_DEFAULT_WORKSPACE = "the default workspace is never granted by a rule"
 REASON_NAME_REFUSED = "workspace name refused"
 REASON_CREATION_LIMIT = "WORKSPACE_RULES_AUTO_CREATE_LIMIT reached for this arrival"
 REASON_CREATE_FAILED = "workspace could not be created"
+REASON_NO_ARTIFACT_ROOT = "no artifact root for a new workspace"
 AUTO_CREATED_DESCRIPTION = "Created automatically from a group by a workspace group rule"
 CEILING_ACTOR = "system:workspace-rules-ceiling"
+
+# MLflow error codes that say the store is failing, not that this one workspace was refused: a creation
+# failing with one fails the rule, loudly, as a failed read does.
+_STORE_FAILURE_CODES = frozenset(ErrorCode.Name(c) for c in (INTERNAL_ERROR, TEMPORARILY_UNAVAILABLE, REQUEST_LIMIT_EXCEEDED, ABORTED))
 
 
 def _lookup_safe(name: str) -> bool:
@@ -267,7 +281,7 @@ class _WorkspaceProvisioner(_WorkspaceExists):
 
     Used only for an arrival with ``WORKSPACE_RULES_AUTO_CREATE`` on. Creation runs MLflow's create
     handler's checks (:func:`~mlflow_oidc_auth.utils.mlflow_workspaces.create_workspace`); a name
-    refused there, a creation MLflow rejects, the ``limit`` and a provider that cannot create all
+    refused there, a creation MLflow rejects, the ``limit`` (of creations tried, not made) and a provider that cannot create all
     leave the workspace missing, for that name only. A store that fails outright raises
     :class:`WorkspaceStoreUnavailable`, as for a read: nothing is granted on a workspace that may not exist.
     """
@@ -276,7 +290,7 @@ class _WorkspaceProvisioner(_WorkspaceExists):
         super().__init__()
         self._source = source
         self._limit = max(0, limit)
-        self._created = 0
+        self._attempts = 0
         self._reasons: Dict[str, str] = {}
 
     def missing_reason(self, name: str) -> str:
@@ -289,23 +303,33 @@ class _WorkspaceProvisioner(_WorkspaceExists):
         return self._exists(name) or self._create(name)
 
     def _create(self, name: str) -> bool:
-        from mlflow_oidc_auth.utils.mlflow_workspaces import create_workspace, is_creatable_workspace_name
+        from mlflow_oidc_auth.utils.mlflow_workspaces import ArtifactRootUnavailable, create_workspace, is_creatable_workspace_name
 
         if not is_creatable_workspace_name(name):
             self._reasons[name] = REASON_NAME_REFUSED
             return False
-        if self._created >= self._limit:
+        if self._attempts >= self._limit:
             self._reasons[name] = REASON_CREATION_LIMIT
             logger.warning("Not creating workspace %r for groups from %s: WORKSPACE_RULES_AUTO_CREATE_LIMIT (%d) reached", name, self._source, self._limit)
             return False
+        # Counted whatever comes of it, so a store refusing every creation costs at most ``limit`` writes.
+        self._attempts += 1
         try:
             create_workspace(name, AUTO_CREATED_DESCRIPTION, store=self._workspace_store())
+        except ArtifactRootUnavailable:
+            self._reasons[name] = REASON_NO_ARTIFACT_ROOT
+            logger.warning(
+                "WORKSPACE_RULES_AUTO_CREATE is on, but no artifact root is available for a new workspace: start the server with --default-artifact-root"
+            )
+            return False
         except NotImplementedError:
             logger.warning("WORKSPACE_RULES_AUTO_CREATE is on, but MLflow's workspace provider cannot create workspaces")
             return False
         except MlflowException as exc:
             if exc.error_code == ErrorCode.Name(RESOURCE_ALREADY_EXISTS):
                 return True
+            if exc.error_code in _STORE_FAILURE_CODES:
+                raise WorkspaceStoreUnavailable(f"MLflow's workspace store failed: {exc.error_code}") from exc
             # The code says which kind of refusal; the message may echo configuration and is not logged.
             refused = exc.error_code == ErrorCode.Name(INVALID_PARAMETER_VALUE)
             self._reasons[name] = REASON_NAME_REFUSED if refused else REASON_CREATE_FAILED
@@ -313,8 +337,8 @@ class _WorkspaceProvisioner(_WorkspaceExists):
             return False
         except Exception as exc:
             raise WorkspaceStoreUnavailable(f"MLflow's workspace store failed: {type(exc).__name__}") from exc
-        self._created += 1
-        emit_audit_event("workspace.provisioned", self._source, resource_type="workspace", resource_id=name)
+        # The workspace is committed: an audit sink that fails must not turn that into a failed rule.
+        emit_audit_event_after_commit("workspace.provisioned", self._source, resource_type="workspace", resource_id=name)
         return True
 
 

@@ -185,7 +185,20 @@ class TestConfigManager(unittest.TestCase):
         manager = ConfigManager(auto_discover=False)
         manager.register_provider(
             MockConfigProvider(
-                {"ZERO": "0", "FIVE": "5", "TYPED": 7, "NEG": "-1", "WORD": "off-secret", "EMPTY": "", "BOOL": True, "FRACTION": 2.9, "TEXT_FRACTION": "2.9"}
+                {
+                    "ZERO": "0",
+                    "FIVE": "5",
+                    "TYPED": 7,
+                    "NEG": "-1",
+                    "WORD": "off-secret",
+                    "EMPTY": "",
+                    "BOOL": True,
+                    "FRACTION": 2.9,
+                    "TEXT_FRACTION": "2.9",
+                    "UNDERSCORE": "1_0",
+                    "PLUS": "+5",
+                    "WIDE": "１０",
+                }
             )
         )
 
@@ -200,7 +213,10 @@ class TestConfigManager(unittest.TestCase):
             self.assertEqual(manager.get_non_negative_int("BOOL", 10), 10)
             self.assertEqual(manager.get_non_negative_int("FRACTION", 10), 10)
             self.assertEqual(manager.get_non_negative_int("TEXT_FRACTION", 10), 10)
-        self.assertEqual(len(logs.records), 5)
+            self.assertEqual(manager.get_non_negative_int("UNDERSCORE", 7), 7)
+            self.assertEqual(manager.get_non_negative_int("PLUS", 7), 7)
+            self.assertEqual(manager.get_non_negative_int("WIDE", 7), 7)
+        self.assertEqual(len(logs.records), 8)
         self.assertFalse(any("off-secret" in r.getMessage() for r in logs.records))
 
     def _default_on(self, value):

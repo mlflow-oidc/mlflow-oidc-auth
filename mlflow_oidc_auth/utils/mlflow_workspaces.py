@@ -24,9 +24,23 @@ CREATABLE_WORKSPACE_NAME = re.compile(r"[a-z0-9-]+")
 DEFAULT_WORKSPACE_NAME = "default"
 
 
+class ArtifactRootUnavailable(MlflowException):
+    """Neither the server nor the new workspace has an artifact root: MLflow creates no workspace then."""
+
+
 def is_creatable_workspace_name(name: str) -> bool:
-    """Whether the plugin may create a workspace called ``name`` (MLflow's own checks still follow)."""
-    return name != DEFAULT_WORKSPACE_NAME and len(name) <= 63 and bool(CREATABLE_WORKSPACE_NAME.fullmatch(name))
+    """Whether ``name`` passes every name check creation makes: this module's and MLflow's validator
+    (2 to 63 characters, no leading or trailing hyphen, not a reserved name). A name that fails is
+    refused before anything is written."""
+    from mlflow.store.workspace.abstract_store import WorkspaceNameValidator
+
+    if name == DEFAULT_WORKSPACE_NAME or not CREATABLE_WORKSPACE_NAME.fullmatch(name):
+        return False
+    try:
+        WorkspaceNameValidator.validate(name)
+    except MlflowException:
+        return False
+    return True
 
 
 def create_workspace(name: str, description: str, store: Optional[Any] = None) -> None:
@@ -39,17 +53,20 @@ def create_workspace(name: str, description: str, store: Optional[Any] = None) -
             same one. MLflow's own when omitted.
 
     Raises:
+        ArtifactRootUnavailable: No artifact root is configured (an ``INVALID_PARAMETER_VALUE``).
         MlflowException: ``INVALID_PARAMETER_VALUE`` when the name is refused (by this module or by
-            MLflow's validator) or no artifact root is configured; ``RESOURCE_ALREADY_EXISTS`` when it
-            already exists; anything else the store raises.
+            MLflow's validator); ``RESOURCE_ALREADY_EXISTS`` when it already exists; anything else
+            the store raises.
         NotImplementedError: The workspace provider cannot create workspaces.
     """
+    from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE
     from mlflow.server import handlers
     from mlflow.store.workspace import Workspace
-    from mlflow.store.workspace.abstract_store import WorkspaceNameValidator
 
     if not is_creatable_workspace_name(name):
         raise MlflowException.invalid_parameter_value("This workspace name is not created automatically")
-    WorkspaceNameValidator.validate(name)
-    handlers._ensure_artifact_root_available(None)
+    try:
+        handlers._ensure_artifact_root_available(None)
+    except MlflowException as exc:
+        raise ArtifactRootUnavailable("No artifact root is available for a new workspace", INVALID_PARAMETER_VALUE) from exc
     (store if store is not None else handlers._get_workspace_store()).create_workspace(Workspace(name=name, description=description))

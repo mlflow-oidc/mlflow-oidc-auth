@@ -17,7 +17,14 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from mlflow.exceptions import MlflowException
-from mlflow.protos.databricks_pb2 import INTERNAL_ERROR, INVALID_PARAMETER_VALUE, RESOURCE_ALREADY_EXISTS, RESOURCE_DOES_NOT_EXIST
+from mlflow.protos.databricks_pb2 import (
+    INTERNAL_ERROR,
+    INVALID_PARAMETER_VALUE,
+    PERMISSION_DENIED,
+    RESOURCE_ALREADY_EXISTS,
+    RESOURCE_DOES_NOT_EXIST,
+    TEMPORARILY_UNAVAILABLE,
+)
 from mlflow.store.workspace.abstract_store import WorkspaceNameValidator
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -1124,7 +1131,7 @@ class TestAutoCreate:
         def refuse_bbb(workspace):
             if workspace.name == "bbb":
                 mlflow_workspaces.create_calls.append(workspace.name)
-                raise MlflowException("permission denied", INTERNAL_ERROR)
+                raise MlflowException("permission denied", PERMISSION_DENIED)
             return create(workspace)
 
         monkeypatch.setattr(mlflow_workspaces, "create_workspace", refuse_bbb)
@@ -1154,7 +1161,44 @@ class TestAutoCreate:
         assert response.status_code == 201
         assert mlflow_workspaces.create_calls == [] and grants(store) == {}
         [skipped] = events(audit_events, "workspace_rule.skipped")
-        assert skipped["detail"]["reason"] == workspace_rules.REASON_NAME_REFUSED
+        assert skipped["detail"]["reason"] == workspace_rules.REASON_NO_ARTIFACT_ROOT
+
+    @pytest.mark.parametrize("code", [INTERNAL_ERROR, TEMPORARILY_UNAVAILABLE])
+    def test_a_store_failing_on_create_fails_the_rule_loudly(self, client, store, scim, mlflow_workspaces, audit_events, auto_create, code):
+        """A transient store error is an outage, not a refusal of this name: reported as a failed rule, as a failed read is."""
+        mlflow_workspaces.create_error = MlflowException("database is locked", code)
+        create_rule(client)
+
+        response = client.post(SCIM_GROUPS, headers=scim, json=group_body_minimal("team-newco"))
+
+        assert response.status_code == 201
+        assert grants(store) == {}
+        assert events(audit_events, "workspace_rule.failed")
+        assert events(audit_events, "workspace_rule.skipped") == []
+
+    def test_failed_creations_count_against_the_limit(self, client, store, mlflow_workspaces, auto_create, monkeypatch):
+        monkeypatch.setattr(config, "WORKSPACE_RULES_AUTO_CREATE_LIMIT", 2)
+        mlflow_workspaces.create_error = MlflowException("permission denied", PERMISSION_DENIED)
+        create_rule(client)
+
+        login(ALICE, ["mlflow-users", "team-aaa", "team-bbb", "team-ccc", "team-ddd"])
+
+        assert mlflow_workspaces.create_calls == ["aaa", "bbb"]
+
+    def test_an_audit_sink_that_fails_after_the_creation_does_not_lose_the_grant(self, client, store, scim, mlflow_workspaces, auto_create, monkeypatch):
+        rule_id = create_rule(client)["rule"]["id"]
+        real = audit.emit_audit_event
+
+        def failing(event, *args, **kwargs):
+            if event == "workspace.provisioned":
+                raise RuntimeError("audit sink down")
+            return real(event, *args, **kwargs)
+
+        monkeypatch.setattr(audit, "emit_audit_event", failing)
+
+        client.post(SCIM_GROUPS, headers=scim, json=group_body_minimal("team-newco"))
+
+        assert grants(store) == {("newco", "team-newco"): ("EDIT", rule_id)}
 
     def test_auto_create_without_workspaces_warns_that_it_does_nothing(self, caplog):
         from unittest.mock import patch

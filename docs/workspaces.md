@@ -490,8 +490,9 @@ the group `workspace-newco` arriving over SCIM creates the workspace `newco` and
   brings a new group, or — with `OIDC_PROVISION_ON_BEARER_AUTH` — a new user's first bearer-token
   request. Saving, enabling, previewing, disabling or deleting a rule creates nothing, so a broad
   rule cannot mass-create workspaces; those groups' workspaces stay missing until you create them.
-- **At most `WORKSPACE_RULES_AUTO_CREATE_LIMIT` per arrival** (default `10`; `0` creates none). A
-  login whose groups claim names more new workspaces creates the first ones and reports the rest as
+- **At most `WORKSPACE_RULES_AUTO_CREATE_LIMIT` creations tried per arrival** (default `10`; `0`
+  creates none). A failed creation counts too. Rules run in id order and groups in name order, so a
+  login whose groups claim names more new workspaces creates those first in that order and reports the rest as
   `skip: WORKSPACE_RULES_AUTO_CREATE_LIMIT reached for this arrival`, with a warning in the log.
   Those groups do not arrive again, so nothing retries them: create their workspaces and save the
   rule again to grant them. The same goes for a name that was refused.
@@ -505,14 +506,15 @@ the group `workspace-newco` arriving over SCIM creates the workspace `newco` and
   as `skip: workspace does not exist`.
 - **MLflow's create checks apply.** Creation runs what `POST /api/3.0/mlflow/workspaces` checks first,
   including that an artifact root is available: on a server started without `--default-artifact-root`
-  nothing is created, and the group is reported as `skip: workspace name refused`.
+  nothing is created, and the group is reported as `skip: no artifact root for a new workspace`.
 - **A workspace may be created without its grant.** Creation in MLflow and the grant in this plugin
   are two writes, and the workspace is created before the grant is decided against the database. It
   stays ungranted when that grant does not follow: MLflow's workspace store fails partway through an
   arrival (`workspace_rule.failed`), the rule is edited, disabled or deleted at that moment, or the
   group already holds a manual grant or another rule's grant there. A creation MLflow rejects for one
-  name (`skip: workspace could not be created`) costs only that name. Saving the rule again grants
-  on whatever is left ungranted.
+  name (`skip: workspace could not be created`) costs only that name; a store that is failing
+  (an internal error, temporarily unavailable) fails the rule as a failed read does. Saving the rule
+  again grants on whatever is left ungranted.
 - **Rules never grant on a name with whitespace or a control character**, with or without this
   setting: such a name is never looked up and counts as missing. MLflow's server cannot address such a
   workspace anyway.

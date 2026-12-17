@@ -346,11 +346,8 @@ class ConfigManager:
         value = None
         if isinstance(raw, int) and not isinstance(raw, bool):
             value = raw
-        elif isinstance(raw, str):
-            try:
-                value = int(raw.strip())
-            except ValueError:
-                value = None
+        elif isinstance(raw, str) and raw.strip().isascii() and raw.strip().isdigit():
+            value = int(raw.strip())
         if value is None or value < 0:
             # The value is never echoed: the same lookup also serves secrets from the configured providers.
             logger.warning("%s must be an integer of 0 or more; ignoring the configured value and using %d.", key, default)

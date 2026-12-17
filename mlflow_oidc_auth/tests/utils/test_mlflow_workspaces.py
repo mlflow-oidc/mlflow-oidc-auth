@@ -6,7 +6,7 @@ import pytest
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE, ErrorCode
 
-from mlflow_oidc_auth.utils.mlflow_workspaces import create_workspace, is_creatable_workspace_name
+from mlflow_oidc_auth.utils.mlflow_workspaces import ArtifactRootUnavailable, create_workspace, is_creatable_workspace_name
 
 
 class _Store:
@@ -59,9 +59,10 @@ def test_no_artifact_root_creates_nothing(ws_store, monkeypatch):
 
     monkeypatch.setattr(handlers, "_ensure_artifact_root_available", no_root)
 
-    with pytest.raises(MlflowException):
+    with pytest.raises(ArtifactRootUnavailable) as raised:
         create_workspace("newco", "")
 
+    assert raised.value.error_code == ErrorCode.Name(INVALID_PARAMETER_VALUE)
     assert ws_store.created == []
 
 
@@ -73,6 +74,20 @@ def test_the_callers_store_is_the_one_written_to(ws_store):
     assert own.created == [("newco", "")] and ws_store.created == []
 
 
-@pytest.mark.parametrize(("name", "ok"), [("newco", True), ("a" * 63, True), ("a" * 64, False), ("default", False), ("new\n", False)])
+@pytest.mark.parametrize(
+    ("name", "ok"),
+    [
+        ("newco", True),
+        ("a" * 63, True),
+        ("a" * 64, False),
+        ("default", False),
+        ("new\n", False),
+        ("x", False),
+        ("-ab", False),
+        ("ab-", False),
+        ("api", False),
+        ("workspaces", False),
+    ],
+)
 def test_is_creatable_workspace_name(name, ok):
     assert is_creatable_workspace_name(name) is ok
