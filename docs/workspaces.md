@@ -503,10 +503,19 @@ the group `workspace-newco` arriving over SCIM creates the workspace `newco` and
   `skip: workspace name refused`, with MLflow's error code in the log; nothing is granted and the
   directory's request still succeeds. A workspace provider that cannot create workspaces is reported
   as `skip: workspace does not exist`.
+- **MLflow's create checks apply.** Creation runs what `POST /api/3.0/mlflow/workspaces` checks first,
+  including that an artifact root is available: on a server started without `--default-artifact-root`
+  nothing is created, and the group is reported as `skip: workspace name refused`.
 - **A workspace may be created without its grant.** Creation in MLflow and the grant in this plugin
-  are two writes. If the grant does not follow — MLflow's workspace store fails partway through an
-  arrival, or the rule is edited or deleted at that moment — the rule fails (`workspace_rule.failed`)
-  and the workspaces it already created stay, ungranted. Saving the rule again grants on them.
+  are two writes, and the workspace is created before the grant is decided against the database. It
+  stays ungranted when that grant does not follow: MLflow's workspace store fails partway through an
+  arrival (`workspace_rule.failed`), the rule is edited, disabled or deleted at that moment, or the
+  group already holds a manual grant or another rule's grant there. A creation MLflow rejects for one
+  name (`skip: workspace could not be created`) costs only that name. Saving the rule again grants
+  on whatever is left ungranted.
+- **Rules never grant on a name with whitespace or a control character**, with or without this
+  setting: such a name is never looked up and counts as missing. MLflow's server cannot address such a
+  workspace anyway.
 - **Nothing is deleted, and nobody owns it.** Deleting the group or the rule leaves the workspace.
   The group gets the rule's permission and no user gets `MANAGE`; an administrator, or someone who
   already holds `MANAGE` on it (for example through a workspace regex grant), can update or delete

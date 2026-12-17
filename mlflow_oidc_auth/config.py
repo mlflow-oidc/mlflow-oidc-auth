@@ -561,7 +561,9 @@ class AppConfig:
 
     def _warn_if_workspace_rules_auto_create(self) -> None:
         """Warn at startup that a matching group name can now bring a workspace into being."""
-        if self.WORKSPACE_RULES_AUTO_CREATE and self.MLFLOW_ENABLE_WORKSPACES:
+        if self.WORKSPACE_RULES_AUTO_CREATE and not self.MLFLOW_ENABLE_WORKSPACES:
+            logger.warning("WORKSPACE_RULES_AUTO_CREATE has no effect without MLFLOW_ENABLE_WORKSPACES.")
+        elif self.WORKSPACE_RULES_AUTO_CREATE and self.MLFLOW_ENABLE_WORKSPACES:
             logger.warning(
                 "WORKSPACE_RULES_AUTO_CREATE is on: anyone who can create a group matching an enforcing workspace group rule "
                 "can create its workspace (at most %d per arrival, WORKSPACE_RULES_AUTO_CREATE_LIMIT). Keep rule patterns narrow.",

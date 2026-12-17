@@ -102,6 +102,8 @@ def mlflow_workspaces(monkeypatch):
 
     ws_store = _WorkspaceStore(WORKSPACES)
     monkeypatch.setattr(handlers, "_get_workspace_store", lambda *a, **k: ws_store)
+    # MLflow's create-handler check; the real one reads the tracking store's artifact root.
+    monkeypatch.setattr(handlers, "_ensure_artifact_root_available", lambda root: None)
     return ws_store
 
 
@@ -883,7 +885,7 @@ class TestAutoCreate:
     def test_a_store_failure_while_creating_writes_nothing_and_does_not_fail_the_request(
         self, client, store, scim, mlflow_workspaces, audit_events, auto_create
     ):
-        mlflow_workspaces.create_error = MlflowException("database is locked", INTERNAL_ERROR)
+        mlflow_workspaces.create_error = RuntimeError("database is locked")
         create_rule(client)
 
         response = client.post(SCIM_GROUPS, headers=scim, json=group_body_minimal("team-newco"))
@@ -902,7 +904,7 @@ class TestAutoCreate:
         def fail_on_the_second(workspace):
             if len(mlflow_workspaces.create_calls) == 1:
                 mlflow_workspaces.create_calls.append(workspace.name)
-                raise MlflowException("database is locked", INTERNAL_ERROR)
+                raise RuntimeError("database is locked")
             return create(workspace)
 
         monkeypatch.setattr(mlflow_workspaces, "create_workspace", fail_on_the_second)
@@ -1065,6 +1067,8 @@ class TestAutoCreate:
         assert check("bad\n") is False
         assert mlflow_workspaces.create_calls == ["newco"]
         assert "bad\n" not in mlflow_workspaces.get_calls
+        assert provisioner("other") is True, "a miss in the non-creating view must not stop a later creation"
+        assert mlflow_workspaces.create_calls == ["newco", "other"]
 
     def test_a_take_over_during_an_arrival_creates_nothing(self, client, store, mlflow_workspaces, auto_create, monkeypatch):
         seen = []
@@ -1113,6 +1117,54 @@ class TestAutoCreate:
 
         assert set(grants(store)) == {("Data_Science", "team-Data_Science")}
         assert mlflow_workspaces.create_calls == []
+
+    def test_a_rejected_creation_costs_only_that_name(self, client, store, mlflow_workspaces, audit_events, auto_create, monkeypatch):
+        create = mlflow_workspaces.create_workspace
+
+        def refuse_bbb(workspace):
+            if workspace.name == "bbb":
+                mlflow_workspaces.create_calls.append(workspace.name)
+                raise MlflowException("permission denied", INTERNAL_ERROR)
+            return create(workspace)
+
+        monkeypatch.setattr(mlflow_workspaces, "create_workspace", refuse_bbb)
+        rule_id = create_rule(client)["rule"]["id"]
+        audit_events.clear()
+
+        _, errors = login(ALICE, ["mlflow-users", "team-aaa", "team-bbb", "team-acme"])
+
+        assert errors == []
+        assert grants(store) == {("aaa", "team-aaa"): ("EDIT", rule_id), ("acme", "team-acme"): ("EDIT", rule_id)}
+        [skipped] = events(audit_events, "workspace_rule.skipped")
+        assert (skipped["detail"]["group"], skipped["detail"]["reason"]) == ("team-bbb", workspace_rules.REASON_CREATE_FAILED)
+        assert events(audit_events, "workspace_rule.failed") == []
+
+    def test_no_artifact_root_creates_nothing(self, client, store, scim, mlflow_workspaces, audit_events, auto_create, monkeypatch):
+        """MLflow's create handler refuses a workspace when no artifact root is available; so does this."""
+        from mlflow.server import handlers
+
+        def no_root(root):
+            raise MlflowException.invalid_parameter_value("Cannot create or update workspace without an artifact root.")
+
+        monkeypatch.setattr(handlers, "_ensure_artifact_root_available", no_root)
+        create_rule(client)
+
+        response = client.post(SCIM_GROUPS, headers=scim, json=group_body_minimal("team-newco"))
+
+        assert response.status_code == 201
+        assert mlflow_workspaces.create_calls == [] and grants(store) == {}
+        [skipped] = events(audit_events, "workspace_rule.skipped")
+        assert skipped["detail"]["reason"] == workspace_rules.REASON_NAME_REFUSED
+
+    def test_auto_create_without_workspaces_warns_that_it_does_nothing(self, caplog):
+        from unittest.mock import patch
+
+        from mlflow_oidc_auth.config import AppConfig
+
+        with patch.dict("os.environ", {"WORKSPACE_RULES_AUTO_CREATE": "true", "MLFLOW_ENABLE_WORKSPACES": "false"}), caplog.at_level(logging.WARNING):
+            AppConfig()
+
+        assert any("WORKSPACE_RULES_AUTO_CREATE has no effect" in r.getMessage() for r in caplog.records)
 
 
 class TestNoInteractiveLoginIntoAServiceAccount:
