@@ -180,6 +180,45 @@ class TestConfigManager(unittest.TestCase):
         self.assertFalse(manager.get_bool("NONEXISTENT"))
         self.assertTrue(manager.get_bool("NONEXISTENT", default=True))
 
+    def test_get_non_negative_int(self) -> None:
+        """0 is valid; anything else that is not an integer of 0 or more warns and falls back, never echoing the value."""
+        manager = ConfigManager(auto_discover=False)
+        manager.register_provider(
+            MockConfigProvider(
+                {
+                    "ZERO": "0",
+                    "FIVE": "5",
+                    "TYPED": 7,
+                    "NEG": "-1",
+                    "WORD": "off-secret",
+                    "EMPTY": "",
+                    "BOOL": True,
+                    "FRACTION": 2.9,
+                    "TEXT_FRACTION": "2.9",
+                    "UNDERSCORE": "1_0",
+                    "PLUS": "+5",
+                    "WIDE": "１０",
+                }
+            )
+        )
+
+        self.assertEqual(manager.get_non_negative_int("ZERO", 10), 0)
+        self.assertEqual(manager.get_non_negative_int("FIVE", 10), 5)
+        self.assertEqual(manager.get_non_negative_int("TYPED", 10), 7)
+        self.assertEqual(manager.get_non_negative_int("EMPTY", 10), 10)
+        self.assertEqual(manager.get_non_negative_int("MISSING", 10), 10)
+        with self.assertLogs(level="WARNING") as logs:
+            self.assertEqual(manager.get_non_negative_int("NEG", 10), 10)
+            self.assertEqual(manager.get_non_negative_int("WORD", 10), 10)
+            self.assertEqual(manager.get_non_negative_int("BOOL", 10), 10)
+            self.assertEqual(manager.get_non_negative_int("FRACTION", 10), 10)
+            self.assertEqual(manager.get_non_negative_int("TEXT_FRACTION", 10), 10)
+            self.assertEqual(manager.get_non_negative_int("UNDERSCORE", 7), 7)
+            self.assertEqual(manager.get_non_negative_int("PLUS", 7), 7)
+            self.assertEqual(manager.get_non_negative_int("WIDE", 7), 7)
+        self.assertEqual(len(logs.records), 8)
+        self.assertFalse(any("off-secret" in r.getMessage() for r in logs.records))
+
     def _default_on(self, value):
         manager = ConfigManager(auto_discover=False)
         provider = MockConfigProvider({} if value is None else {"FLAG": value})

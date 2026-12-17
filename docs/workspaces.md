@@ -332,6 +332,16 @@ When a user logs in via OIDC, the plugin can automatically detect and provision 
 2. **Claim-based detection**: Falls back to reading the `OIDC_WORKSPACE_CLAIM_NAME` claim from the OIDC token (default claim: `workspace`)
 3. **Auto-provisioning**: Detected workspaces are created if they don't exist, and the user is assigned `OIDC_WORKSPACE_DEFAULT_PERMISSION` (default: `NO_PERMISSIONS`)
 
+A name is created only if it is made of lowercase letters, digits and hyphens (MLflow's own check
+lets a trailing newline through, so `default\n` would otherwise list like `default`) and passes the
+checks MLflow's own create endpoint runs, including an available artifact root. One login creates at
+most `OIDC_WORKSPACE_AUTO_CREATE_LIMIT` workspaces (default `10`); the rest are created at later logins. Creation
+attempts that fail count too. A name is joined as the workspace store spells it, and one login
+considers at most 200 names; a name holding whitespace or a control character is never looked up. The user is assigned only to a workspace that exists or that the login has just created:
+a name that is refused, a workspace provider that cannot create workspaces, or a workspace store
+that fails gets no assignment, and the login still succeeds. Each creation is audited as
+`workspace.provisioned` with `detail.source: workspace claim` and `detail.user`.
+
 ### Configuration
 
 ```bash

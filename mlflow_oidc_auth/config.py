@@ -290,6 +290,9 @@ class AppConfig:
 
         # OIDC workspace detection settings
         self.OIDC_WORKSPACE_CLAIM_NAME = config_manager.get("OIDC_WORKSPACE_CLAIM_NAME", "workspace")
+        # The most workspaces one login's workspace claim (or detection plugin) may create; the rest are
+        # created at later logins. Grants on workspaces that exist are not limited.
+        self.OIDC_WORKSPACE_AUTO_CREATE_LIMIT = config_manager.get_non_negative_int("OIDC_WORKSPACE_AUTO_CREATE_LIMIT", 10)
         self.OIDC_WORKSPACE_DETECTION_PLUGIN = config_manager.get("OIDC_WORKSPACE_DETECTION_PLUGIN")
         self.OIDC_WORKSPACE_DEFAULT_PERMISSION = config_manager.get("OIDC_WORKSPACE_DEFAULT_PERMISSION", "NO_PERMISSIONS")
         self.OIDC_WORKSPACE_REQUIRE_CREATION_CONTEXT = config_manager.get_bool("OIDC_WORKSPACE_REQUIRE_CREATION_CONTEXT", default=False)
