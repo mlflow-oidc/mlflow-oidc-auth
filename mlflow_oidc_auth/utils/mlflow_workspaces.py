@@ -1,11 +1,11 @@
 """Create an MLflow workspace on the plugin's own initiative, with the checks MLflow's create handler runs.
 
-The plugin creates workspaces nobody asked MLflow for: from a login's workspace claim, and from a
-workspace group rule when ``WORKSPACE_RULES_AUTO_CREATE`` is on. Those go to MLflow's workspace store,
-not through ``POST /api/3.0/mlflow/workspaces``, so this module runs what that handler checks before it
-writes — the reserved ``default`` name, ``WorkspaceNameValidator`` and an available artifact root — and
-one check of its own: a name made only of lowercase letters, digits and hyphens. MLflow's validator
-ends in ``$`` and so accepts a trailing newline, which would let ``default\\n`` list like ``default``.
+The plugin creates workspaces nobody asked MLflow for — from what a login says the user belongs to,
+for example. Those go to MLflow's workspace store, not through ``POST /api/3.0/mlflow/workspaces``, so
+this module runs what that handler checks before it writes — the reserved ``default`` name,
+``WorkspaceNameValidator`` and an available artifact root — and one check of its own: a name made only
+of lowercase letters, digits and hyphens. MLflow's validator ends in ``$`` and so accepts a trailing
+newline, which would let ``default\\n`` list like ``default``.
 
 The handler's private helpers it calls are part of MLflow's unstable workspace surface. If one goes
 away in an MLflow release, creation fails (``AttributeError``) and the callers grant nothing: the
