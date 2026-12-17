@@ -528,6 +528,14 @@ the group `workspace-newco` arriving over SCIM creates the workspace `newco` and
 The workspace claim (`OIDC_WORKSPACE_CLAIM_NAME`) can also create a workspace at login; this setting
 does not govern it.
 
+> **Workspace claim and group grants.** Until
+> [#543](https://github.com/mlflow-oidc/mlflow-oidc-auth/issues/543) is fixed, a login whose
+> workspace claim (or detection plugin) also names a workspace gives the member
+> `OIDC_WORKSPACE_DEFAULT_PERMISSION` there as a user-level grant, and a user-level grant takes
+> precedence over the group's. With the default (`NO_PERMISSIONS`) the member then has no access to
+> the workspace the rule just created. Leave rule-created workspaces out of the claim, or set the
+> default no lower than the rule's permission.
+
 ### Report mode
 
 A new rule defaults to `mode: report`: it writes nothing, and its create, update and preview
