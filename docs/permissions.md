@@ -346,8 +346,8 @@ family: a route under `/ajax-api/3.0/mlflow/assistant` needs only a signed-in us
 that:
 
 - changing the assistant's settings (`PUT …/assistant/config`) and installing a skill
-  (`POST …/assistant/skills/install`) are admin-only, because both apply to the whole server.
-  Reading the settings stays open;
+  (`POST …/assistant/skills/install`) are admin-only, because both apply to the whole server, as
+  is any change other than sending a message or acting on a session. Reads stay open;
 - `POST …/assistant/message` needs READ on the experiment in `experiment_id`, if given: the
   assistant's file and shell tools work in the project directory configured for it.
 

@@ -86,8 +86,6 @@ _RAW_PROXY_RE = re.compile(r"^/gateway/proxy/([^/]+)/.*$")
 _JOBS_PREFIX = "/ajax-api/3.0/jobs"
 _JOBS_SEARCH_PATH = _JOBS_PREFIX + "/search"
 _ASSISTANT_PREFIX = "/ajax-api/3.0/mlflow/assistant"
-# Assistant settings and skills are shared by the whole server.
-_ASSISTANT_SERVER_WIDE = (f"{_ASSISTANT_PREFIX}/config", f"{_ASSISTANT_PREFIX}/skills")
 
 
 # This plugin's credentials: the session cookie and the Basic/Bearer ``Authorization`` header.
@@ -230,17 +228,18 @@ def _get_require_authentication_validator() -> Callable[[str, Request], Awaitabl
 def _get_assistant_validator(path: str) -> Callable[[str, Request], Awaitable[bool]]:
     """Return a validator for MLflow's assistant API (admins never reach it).
 
-    Changing the assistant's settings or installing a skill affects every user of the server, so
-    under ``config`` and ``skills`` only reads are open (#537). A message may name an experiment,
-    whose configured project directory the assistant's file and shell tools then work in: that
-    takes READ on the experiment. Everything else needs only a signed-in user.
+    Reads need only a signed-in user. The only changes open to one are to a conversation: sending
+    a message and acting on a session. Everything else changes the whole server, such as the
+    assistant's settings or its installed skills, and is refused (#537), as is any change a later
+    MLflow adds. A message may name an experiment, whose configured project directory the
+    assistant's file and shell tools then work in: that takes READ on the experiment.
     """
 
     async def validator(username: str, request: Request) -> bool:
-        if any(_under(path, prefix) for prefix in _ASSISTANT_SERVER_WIDE):
-            return request.method in ("GET", "HEAD", "OPTIONS")
-        if not _under(path, f"{_ASSISTANT_PREFIX}/message"):
+        if request.method in ("GET", "HEAD", "OPTIONS") or path.startswith(f"{_ASSISTANT_PREFIX}/sessions/"):
             return True
+        if path.rstrip("/") != f"{_ASSISTANT_PREFIX}/message":
+            return False
         try:
             payload = await request.json()
         except Exception:

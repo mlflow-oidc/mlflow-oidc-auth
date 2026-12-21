@@ -77,9 +77,9 @@ def test_an_admin_may_use_every_route(method, path):
     assert _call(_client(is_admin=True), method, path).status_code == 200
 
 
-@pytest.mark.parametrize("path", [CONFIG, f"{CONFIG}/x", f"{PREFIX}/skills", f"{PREFIX}/skills/x"])
+@pytest.mark.parametrize("path", [CONFIG, f"{CONFIG}/x", f"{PREFIX}/skills", f"{PREFIX}/skills/x", f"{PREFIX}/anything-new", f"{MESSAGE}/x"])
 @pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
-def test_a_write_mlflow_may_add_there_later_is_refused_too(method, path):
+def test_a_change_mlflow_may_add_later_is_refused_too(method, path):
     assert _client(is_admin=False).request(method, path, json={}).status_code == 403
 
 
