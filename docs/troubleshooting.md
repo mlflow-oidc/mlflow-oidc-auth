@@ -59,7 +59,8 @@ the original error.
 
 ## Microsoft Entra ID (Azure AD)
 
-A working minimal configuration:
+A working minimal configuration, with groups from the ID token's *groups* claim (see *Groups* below
+for names instead of IDs, which changes the last three lines):
 
 ```bash
 OIDC_DISCOVERY_URL=https://login.microsoftonline.com/<tenant-id>/v2.0/.well-known/openid-configuration
@@ -98,14 +99,19 @@ OIDC_ADMIN_GROUP_NAME=<object id of the admin group>
   ```
 
   > **Entra group names are not unique.** Anyone who can create a group in your tenant can create
-  > another one called "MLflow Admins", join it, and sign in as an MLflow administrator. With this
-  > plugin, restrict group creation in Entra to people you trust with that. If you cannot, use the
-  > *groups* claim with object IDs instead.
+  > another one called "MLflow Users" or "MLflow Admins", join it, and sign in, in the second case as
+  > an MLflow administrator. The same goes for any name `OIDC_GROUP_NAME_PATTERN` matches, and for
+  > any group with permissions in MLflow. With this plugin, restrict group creation in Entra to
+  > people you trust with that. If you cannot, use the *groups* claim with object IDs instead.
+
+  Switching an existing deployment from one source to the other changes the names of the local
+  groups. Permissions granted to the old ones no longer reach anyone, so grant them again to the new
+  ones.
 
   The plugin reads the signed-in user's groups from Microsoft Graph (`/me/memberOf`, all pages) with
-  the login's access token. A group whose name Graph does not return is skipped, so if a login is
-  refused although the user is in the group, check that both permissions are granted, consented to
-  and in `OIDC_SCOPE`.
+  the login's access token. If Graph refuses, usually because a permission is not granted, not
+  consented to or not in `OIDC_SCOPE`, the login fails with "Failed to update user/groups" and the
+  server logs `Group detection plugin error`. A group whose name Graph does not return is skipped.
 - **More than 200 groups.** Entra leaves the groups claim out of the ID token for users in too many
   groups and sends only a pointer to Graph. Those users fail the group check unless the Graph plugin
   above is configured.
