@@ -128,7 +128,8 @@ def validate_can_update_scorer_tags(username: str) -> bool:
 
     ``POST scorers/update-tags`` is a plain JSON route keyed by ``experiment_id`` + ``name``. Every
     pair the request can name, in any source, is checked; naming no scorer denies. A scorer grant
-    decides, else the experiment's permission, as for the other scorer routes.
+    decides, else the experiment's permission, as for registering and deleting a scorer. Only the
+    online configuration needs the experiment too: it makes the scorer run on its traces.
     """
     experiment_ids = all_source_values("experiment_id")
     names = all_source_values("name")

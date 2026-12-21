@@ -855,7 +855,8 @@ def _idp_session(client, metadata: dict):
     reads what ``load_server_metadata`` stored on the client.
     """
     factory = client._get_oauth_client
-    return factory(**metadata) if inspect.signature(factory).parameters else factory()
+    takes_metadata = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in inspect.signature(factory).parameters.values())
+    return factory(**metadata) if takes_metadata else factory()
 
 
 async def _revoke_at_revocation_endpoint(client, refresh_token: str) -> bool:

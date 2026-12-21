@@ -790,7 +790,10 @@ def _filter_list_scorers(resp: Response) -> None:
         return
 
     ctx = _request_grant_context(get_fastapi_username())
-    body = resp.json if isinstance(resp.json, dict) else {}
+    body = resp.json
+    if not isinstance(body, dict):
+        get_logger().warning("The scorer list is not a JSON object; returning an empty one")
+        body = {}
 
     def readable(row: Any) -> bool:
         if not isinstance(row, dict) or row.get("experiment_id") is None or not row.get("scorer_name"):

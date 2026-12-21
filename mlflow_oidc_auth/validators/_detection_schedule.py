@@ -180,7 +180,8 @@ def _fold(key: object) -> str:
 
     MySQL's default collation ignores case, accents, invisible characters and compatibility forms,
     and SQL Server ignores case and trailing spaces, so a write under such a spelling can land on
-    the stored tag.
+    the stored tag. Folding further than any one database does is deliberate: a key refused here
+    needlessly costs nothing, one let through could rewrite a schedule.
     """
     decomposed = unicodedata.normalize("NFKD", str(key))
     return "".join(c for c in decomposed if unicodedata.category(c) not in ("Mn", "Me", "Cf", "Cc")).casefold().strip()
