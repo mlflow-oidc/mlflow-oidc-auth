@@ -228,17 +228,20 @@ def _get_require_authentication_validator() -> Callable[[str, Request], Awaitabl
 def _get_assistant_validator(path: str) -> Callable[[str, Request], Awaitable[bool]]:
     """Return a validator for MLflow's assistant API (admins never reach it).
 
-    Reads need only a signed-in user. The only changes open to one are to a conversation: sending
-    a message and acting on a session. Everything else changes the whole server, such as the
-    assistant's settings or its installed skills, and is refused (#537), as is any change a later
-    MLflow adds. A message may name an experiment, whose configured project directory the
-    assistant's file and shell tools then work in: that takes READ on the experiment.
+    Reads need only a signed-in user, except one that names a ``base_url``, which is part of setting
+    a provider up. The only changes open to a user are to a conversation: sending a message and
+    acting on a session. Everything else changes the whole server, such as the assistant's settings
+    or its installed skills, and is refused (#537), as is any change a later MLflow adds. A message
+    may name an experiment, whose configured project directory the assistant's file and shell tools
+    then work in: that takes READ on the experiment.
     """
 
     async def validator(username: str, request: Request) -> bool:
-        if request.method in ("GET", "HEAD", "OPTIONS") or path.startswith(f"{_ASSISTANT_PREFIX}/sessions/"):
+        if path.startswith(f"{_ASSISTANT_PREFIX}/sessions/"):
             return True
-        if path.rstrip("/") != f"{_ASSISTANT_PREFIX}/message":
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return "base_url" not in request.query_params
+        if request.method != "POST" or path.rstrip("/") != f"{_ASSISTANT_PREFIX}/message":
             return False
         try:
             payload = await request.json()
@@ -426,14 +429,19 @@ async def _filtered_gateway_models_response(username: str, response: Response, a
     list and are returned unchanged; a body that cannot be filtered is an error, never the
     unfiltered list. Response headers are kept, repeated ones included.
     """
+    return await _narrowed_response(username, response, auth_context, _filter_gateway_models_response, "gateway model discovery")
+
+
+async def _narrowed_response(username: str, response: Response, auth_context: Any, narrow: Callable[[str, bytes], bytes], what: str) -> Response:
+    """``response`` with its body passed through ``narrow``, under the caller's ``AuthContext``."""
     if not 200 <= response.status_code < 300:
         return response
     body = b"".join([chunk async for chunk in response.body_iterator])
     token = set_auth_context(auth_context) if isinstance(auth_context, AuthContext) else None
     try:
-        filtered = _filter_gateway_models_response(username, body)
+        filtered = narrow(username, body)
     except Exception as e:
-        logger.error("Failed to filter gateway model discovery response: %s", type(e).__name__)
+        logger.error("Failed to filter %s response: %s", what, type(e).__name__)
         return JSONResponse(status_code=500, content=fail_closed_body("Failed to filter response"))
     finally:
         if token is not None:
@@ -441,6 +449,43 @@ async def _filtered_gateway_models_response(username: str, response: Response, a
     filtered_response = Response(content=filtered, status_code=response.status_code, media_type="application/json", background=response.background)
     filtered_response.raw_headers.extend((k, v) for k, v in response.raw_headers if k.lower() not in (b"content-length", b"content-type"))
     return filtered_response
+
+
+def _is_assistant_config(path: str, request: Request) -> bool:
+    """True for reading the assistant's settings, which name every experiment with a project."""
+    return request.method == "GET" and path.rstrip("/") == f"{_ASSISTANT_PREFIX}/config"
+
+
+def _filter_assistant_config_response(username: str, body: bytes) -> bytes:
+    """Keep only the projects of experiments ``username`` may read, without their server paths.
+
+    MLflow leaves the paths out for remote callers, but behind a reverse proxy on the same host
+    every caller looks local to it.
+
+    Raises:
+        ValueError: The body is not the settings object.
+    """
+    from mlflow_oidc_auth.validators._referenced import referenced_experiment_permission
+
+    data = json.loads(body)
+    projects = data.get("projects") if isinstance(data, dict) else None
+    if not isinstance(projects, dict):
+        raise ValueError("assistant settings carry no projects")
+    visible = {}
+    for experiment_id, project in projects.items():
+        try:
+            readable = referenced_experiment_permission(str(experiment_id), username).can_read
+        except Exception as e:
+            logger.warning("Leaving an assistant project out: its experiment could not be checked (%s)", type(e).__name__)
+            continue
+        if readable and isinstance(project, dict):
+            visible[experiment_id] = {k: v for k, v in project.items() if k != "location"}
+    return json.dumps({**data, "projects": visible}).encode("utf-8")
+
+
+async def _filtered_assistant_config_response(username: str, response: Response, auth_context: Any) -> Response:
+    """The assistant settings narrowed to the caller's projects; an error if they cannot be."""
+    return await _narrowed_response(username, response, auth_context, _filter_assistant_config_response, "assistant settings")
 
 
 def _is_mcp_server_path(path: str) -> bool:
@@ -1157,6 +1202,8 @@ def add_fastapi_permission_middleware(app: FastAPI) -> None:
             return await _filtered_job_search_response(username, response)
         if _is_gateway_models_list(path, request):
             return await _filtered_gateway_models_response(username, response, auth_context)
+        if _is_assistant_config(path, request):
+            return await _filtered_assistant_config_response(username, response, auth_context)
         if _is_mcp_server_path(path):
             return await finalize_mcp_response(path, username, request, response, auth_context)
         if is_skill_registry_path(path):

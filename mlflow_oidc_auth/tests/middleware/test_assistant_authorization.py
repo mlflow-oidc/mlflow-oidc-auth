@@ -31,7 +31,7 @@ def _client(is_admin: bool) -> TestClient:
     app = FastAPI()
 
     async def served():
-        return {"served": True}
+        return {"served": True, "projects": {}}
 
     for method, path in ROUTES:
         app.add_api_route(re.sub(r"\{(\w+)\}", "x", path), served, methods=[method])
@@ -127,3 +127,59 @@ def test_the_handler_still_receives_the_body_the_check_read():
 
     body = {"message": "hi", "experiment_id": READABLE}
     assert TestClient(app).post(MESSAGE, json=body).json() == body
+
+
+@pytest.mark.parametrize("method", ["PUT", "PATCH", "DELETE"])
+def test_only_posting_a_message_is_open(method):
+    assert _client(is_admin=False).request(method, MESSAGE, json={}).status_code == 403
+
+
+@pytest.mark.parametrize("query", ["base_url=https://elsewhere.example", "base_url=", "base_url=a&base_url=b", "x=1&base%5Furl=b"])
+def test_naming_a_provider_address_is_admin_only(query):
+    path = f"{PREFIX}/providers/openai/models"
+    assert _client(is_admin=False).get(f"{path}?{query}").status_code == 403
+    assert _client(is_admin=True).get(f"{path}?{query}").status_code == 200
+    assert _client(is_admin=False).get(path).status_code == 200
+
+
+def _config_client(is_admin: bool, content) -> TestClient:
+    app = FastAPI()
+
+    @app.get(CONFIG)
+    async def config():
+        return content
+
+    add_fastapi_permission_middleware(app)
+
+    @app.middleware("http")
+    async def inject_auth_context(request: Request, call_next):
+        request.state.username, request.state.is_admin = "user@example.com", is_admin
+        request.scope[AUTH_CONTEXT_KEY] = AuthContext(username="user@example.com", is_admin=is_admin, workspace=None)
+        return await call_next(request)
+
+    return TestClient(app)
+
+
+SETTINGS = {
+    "providers": {"p": {"selected": True}},
+    "projects": {READABLE: {"type": "local", "location": "/srv/a"}, "2": {"type": "local", "location": "/srv/b"}},
+}
+
+
+def test_the_settings_show_only_readable_projects_without_their_paths():
+    response = _config_client(False, SETTINGS).get(CONFIG)
+    assert response.json() == {"providers": SETTINGS["providers"], "projects": {READABLE: {"type": "local"}}}
+
+
+def test_an_admin_sees_the_settings_unchanged():
+    assert _config_client(True, SETTINGS).get(CONFIG).json() == SETTINGS
+
+
+def test_a_project_that_cannot_be_checked_is_left_out(experiment_permissions):
+    experiment_permissions.side_effect = RuntimeError("database is locked")
+    assert _config_client(False, SETTINGS).get(CONFIG).json()["projects"] == {}
+
+
+@pytest.mark.parametrize("content", [[], {"providers": {}}, {"projects": ["2"]}])
+def test_settings_in_an_unknown_shape_are_not_passed_on(content):
+    assert _config_client(False, content).get(CONFIG).status_code == 500
