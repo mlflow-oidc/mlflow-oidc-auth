@@ -120,4 +120,62 @@ describe("GrantPermissionModal", () => {
     fireEvent.click(screen.getByText("Save"));
     expect(handleSave).not.toHaveBeenCalled();
   });
+
+  describe("picking from the list", () => {
+    const options = [
+      { label: "Jane Smith (f8085)", value: "f8085" },
+      { label: "John Doe (f1234)", value: "f1234" },
+      { label: "svc", value: "svc" },
+    ];
+    const open = (onSave = vi.fn()) => {
+      render(
+        <GrantPermissionModal
+          isOpen={true}
+          onClose={() => {}}
+          onSave={onSave}
+          title="Grant Perms"
+          label="User"
+          options={options}
+          type="experiments"
+        />,
+      );
+      return screen.getByRole("combobox", { name: /User/i });
+    };
+    const shown = () =>
+      screen
+        .getAllByRole("option", { hidden: false })
+        .flatMap((o) => (o.closest('[role="listbox"]') ? [o.textContent] : []));
+
+    it.each([
+      ["jane", ["Jane Smith (f8085)"]],
+      ["SMITH", ["Jane Smith (f8085)"]],
+      ["Jane Smith", ["Jane Smith (f8085)"]],
+      ["F12", ["John Doe (f1234)"]],
+      ["j", ["Jane Smith (f8085)", "John Doe (f1234)"]],
+    ])("finds a person by typing %s", (typed, expected) => {
+      fireEvent.change(open(), { target: { value: typed } });
+      expect(shown()).toEqual(expected);
+    });
+
+    it("saves the username of the person picked", async () => {
+      const onSave = vi.fn();
+      const box = open(onSave);
+      fireEvent.change(box, { target: { value: "jane" } });
+      fireEvent.mouseDown(screen.getByText("Jane Smith (f8085)"));
+      expect(box).toHaveValue("Jane Smith (f8085)");
+      fireEvent.click(screen.getByText("Save"));
+      await waitFor(() => expect(onSave).toHaveBeenCalledWith("f8085", "READ"));
+    });
+
+    it("saves nothing until someone is picked, and not after the text changes", () => {
+      const box = open();
+      const save = screen.getByRole("button", { name: "Save" });
+      fireEvent.change(box, { target: { value: "jan" } });
+      expect(save).toBeDisabled();
+      fireEvent.change(box, { target: { value: "f8085" } });
+      expect(save).toBeEnabled();
+      fireEvent.change(box, { target: { value: "f80855" } });
+      expect(save).toBeDisabled();
+    });
+  });
 });

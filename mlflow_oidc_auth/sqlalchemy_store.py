@@ -639,6 +639,10 @@ class SqlAlchemyStore:
         """Return only usernames without loading permission relationships."""
         return self.user_repo.list_usernames(is_service_account)
 
+    def list_user_names(self, is_service_account: bool = False) -> List[dict]:
+        """Usernames with their display names, without loading permission relationships."""
+        return self.user_repo.list_user_names(is_service_account)
+
     def update_user(
         self,
         username: str,

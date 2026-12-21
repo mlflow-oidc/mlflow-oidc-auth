@@ -218,3 +218,38 @@ def test_an_unknown_caller_manages_nothing(store, workspaces, monkeypatch):
 
     assert visible_usernames("ghost@example.com") == {"ghost@example.com"}
     workspaces.assert_not_called()
+
+
+# --- GET /users/names: the same users, with display names (#542) ------------------------------
+def _names(is_admin: bool = False, **params) -> dict:
+    response = _get(users_router, "/api/2.0/mlflow/users/names", is_admin, **params)
+    assert response.status_code == 200
+    return {user["username"]: user["display_name"] for user in response.json()}
+
+
+@pytest.mark.parametrize("service", [False, True])
+@pytest.mark.parametrize("restricted", [False, True])
+@pytest.mark.parametrize("is_admin", [False, True])
+def test_names_are_listed_for_exactly_the_users_the_plain_list_shows(store, workspaces, monkeypatch, restricted, is_admin, service):
+    monkeypatch.setattr(config, "RESTRICT_USER_AND_GROUP_LISTING", restricted)
+    assert sorted(_names(is_admin, service=service)) == sorted(_users(is_admin, service=service))
+
+
+def test_a_restricted_caller_does_not_learn_names_outside_its_workspaces(store, workspaces, monkeypatch):
+    store.create_user("zed@example.com", "Zed Hidden")
+    monkeypatch.setattr(config, "RESTRICT_USER_AND_GROUP_LISTING", True)
+    assert "zed@example.com" not in _names()
+    assert _names(is_admin=True)["zed@example.com"] == "Zed Hidden"
+    response = _get(users_router, "/api/2.0/mlflow/users/names", False, search="Hidden")
+    assert response.json() == [] and response.headers["X-Total-Count"] == "0"
+
+
+def test_names_are_searched_by_display_name_and_username(store):
+    store.create_user("f8085", "Jane Smith")
+    assert _names(search="jane s") == {"f8085": "Jane Smith"}
+    assert _names(search="F80") == {"f8085": "Jane Smith"}
+
+
+def test_only_the_two_fields_are_returned(store):
+    response = _get(users_router, "/api/2.0/mlflow/users/names", False)
+    assert all(set(user) == {"username", "display_name"} for user in response.json())

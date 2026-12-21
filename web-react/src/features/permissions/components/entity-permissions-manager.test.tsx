@@ -57,7 +57,10 @@ describe("EntityPermissionsManager", () => {
       "usePermissionsManagement",
     ).mockReturnValue(defaultManagement);
     vi.spyOn(useAllUsersModule, "useAllUsers").mockReturnValue({
-      allUsers: ["user1", "user2"],
+      allUsers: [
+        { username: "user1", display_name: null },
+        { username: "user2", display_name: null },
+      ],
       isLoading: false,
       error: null,
       refresh: vi.fn(),
@@ -219,14 +222,16 @@ describe("EntityPermissionsManager", () => {
       screen.getByRole("button", { name: "+ Add Service Account" }),
     ).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: /^\+ Add$/ }));
-    expect(screen.getByRole("combobox", { name: /User/i }).tagName).toBe(
-      "SELECT",
-    );
+    // Without a pick from the list there is nothing to save: a typed name is not accepted here.
+    fireEvent.change(screen.getByRole("combobox", { name: /User/i }), {
+      target: { value: "stranger" },
+    });
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 
   it("lets a manager grant by typed name when the user and group lists are restricted", async () => {
     vi.spyOn(useAllUsersModule, "useAllUsers").mockReturnValue({
-      allUsers: ["user1"],
+      allUsers: [{ username: "user1", display_name: null }],
       isLoading: false,
       error: null,
       refresh: vi.fn(),

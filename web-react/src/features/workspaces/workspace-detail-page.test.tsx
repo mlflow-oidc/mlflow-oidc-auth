@@ -58,6 +58,7 @@ let mockParams: Record<string, string> = { workspaceName: "test-workspace" };
 let mockIsAdmin = true;
 let mockUserGroups: Array<{ group_name: string }> = [];
 let mockAllUsers = ["alice", "bob", "newuser"];
+let mockDisplayNames: Record<string, string> = {};
 let mockAllAccounts = ["svc-build", "svc-deploy"];
 let mockAllGroups = ["admins", "viewers", "newgroup"];
 
@@ -70,7 +71,13 @@ vi.mock("../../core/hooks/use-workspace-groups", () => ({
 }));
 
 vi.mock("../../core/hooks/use-all-users", () => ({
-  useAllUsers: () => ({ allUsers: mockAllUsers, isLoading: false }),
+  useAllUsers: () => ({
+    allUsers: mockAllUsers.map((username) => ({
+      username,
+      display_name: mockDisplayNames[username] ?? null,
+    })),
+    isLoading: false,
+  }),
 }));
 
 vi.mock("../../core/hooks/use-all-accounts", () => ({
@@ -197,7 +204,7 @@ vi.mock("../permissions/components/grant-permission-modal", () => ({
     isOpen: boolean;
     title: string;
     onSave: (name: string, permission: string) => Promise<void>;
-    options: string[];
+    options: { label: string; value: string }[];
     label: string;
     allowCustomValue?: boolean;
   }) =>
@@ -207,10 +214,12 @@ vi.mock("../permissions/components/grant-permission-modal", () => ({
         title={title}
         data-allow-custom-value={String(Boolean(allowCustomValue))}
       >
-        <span data-testid="grant-modal-options">{options.join(",")}</span>
+        <span data-testid="grant-modal-options">
+          {options.map((o) => o.label).join(",")}
+        </span>
         <button
           data-testid={`grant-save-${label}`}
-          onClick={() => void onSave(options[0], "READ")}
+          onClick={() => void onSave(options[0].value, "READ")}
         >
           Save
         </button>
@@ -225,6 +234,7 @@ describe("WorkspaceDetailPage", () => {
     mockIsAdmin = true;
     mockUserGroups = [];
     mockAllUsers = ["alice", "bob", "newuser"];
+    mockDisplayNames = {};
     mockAllAccounts = ["svc-build", "svc-deploy"];
     mockAllGroups = ["admins", "viewers", "newgroup"];
     mockUseRuntimeConfig.mockReturnValue({ workspaces_enabled: true });
@@ -395,6 +405,36 @@ describe("WorkspaceDetailPage", () => {
     // alice is already assigned, so only bob and newuser should be available
     const options = screen.getByTestId("grant-modal-options");
     expect(options.textContent).toBe("bob,newuser");
+  });
+
+  it("offers users by name, in alphabetical order whatever their case", () => {
+    mockAllUsers = ["f9", "f2", "f1", "bob", "Amy"];
+    mockDisplayNames = { f9: "adam Young", f2: "Zoe Hill", bob: "bob" };
+
+    render(<WorkspaceDetailPage />);
+    fireEvent.click(screen.getByText("+ Add User"));
+
+    expect(screen.getByTestId("grant-modal-options").textContent).toBe(
+      "adam Young (f9),Amy,bob,f1,Zoe Hill (f2)",
+    );
+  });
+
+  it("grants to the username, not the name shown", async () => {
+    mockAllUsers = ["f9"];
+    mockDisplayNames = { f9: "Adam Young" };
+
+    render(<WorkspaceDetailPage />);
+    fireEvent.click(screen.getByText("+ Add User"));
+    fireEvent.click(screen.getByTestId("grant-save-User"));
+
+    await waitFor(() => {
+      expect(mockRequest).toHaveBeenCalledWith(
+        "/api/3.0/mlflow/permissions/workspaces/test-workspace/users",
+        expect.objectContaining({
+          body: JSON.stringify({ username: "f9", permission: "READ" }),
+        }),
+      );
+    });
   });
 
   it("handles user grant permission via GrantPermissionModal", async () => {

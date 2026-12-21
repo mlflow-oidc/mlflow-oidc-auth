@@ -100,6 +100,13 @@ class RevokedCountResponse(ResponseModel):
     revoked: int
 
 
+class UserName(ResponseModel):
+    """A user as a picker shows it (``GET /users/names``)."""
+
+    username: str
+    display_name: Optional[str] = Field(..., description="The name shown beside the username; null when there is none")
+
+
 class UserDetail(ResponseModel):
     """A user with its lifecycle state (``GET /users/details``, ``PATCH /users/{username}/active``)."""
 

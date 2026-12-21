@@ -14,6 +14,7 @@ import type {
 import { useAllUsers } from "../../../core/hooks/use-all-users";
 import { useAllServiceAccounts } from "../../../core/hooks/use-all-accounts";
 import { useAllGroups } from "../../../core/hooks/use-all-groups";
+import { nameOptions, userOptions } from "../../../shared/utils/picker-options";
 import { Button } from "../../../shared/components/button";
 import { GrantPermissionModal } from "./grant-permission-modal";
 import { GrantWorkspaceNotice } from "./grant-workspace-notice";
@@ -71,14 +72,14 @@ export function EntityPermissionsManager({
 
   const existingNames = new Set(permissions.map((p) => p.name));
 
-  const availableUsers = (allUsers || []).filter(
-    (username) => !existingNames.has(username),
+  const availableUsers = userOptions(
+    (allUsers || []).filter((user) => !existingNames.has(user.username)),
   );
-  const availableAccounts = (allServiceAccounts || []).filter(
-    (username) => !existingNames.has(username),
+  const availableAccounts = nameOptions(
+    (allServiceAccounts || []).filter((name) => !existingNames.has(name)),
   );
-  const availableGroups = (allGroups || []).filter(
-    (groupname) => !existingNames.has(groupname),
+  const availableGroups = nameOptions(
+    (allGroups || []).filter((name) => !existingNames.has(name)),
   );
 
   const {

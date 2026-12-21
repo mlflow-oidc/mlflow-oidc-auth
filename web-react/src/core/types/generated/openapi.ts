@@ -2392,6 +2392,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/2.0/mlflow/users/names": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List users with their display names
+         * @description Lists the users GET /users lists, each with its display name.
+         */
+        get: operations["list_user_names_api_2_0_mlflow_users_names_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/2.0/mlflow/users/ownership": {
         parameters: {
             query?: never;
@@ -5933,6 +5953,19 @@ export interface components {
             provider_id: string;
             /** Subject */
             subject: string;
+        };
+        /**
+         * UserName
+         * @description A user as a picker shows it (``GET /users/names``).
+         */
+        UserName: {
+            /**
+             * Display Name
+             * @description The name shown beside the username; null when there is none
+             */
+            display_name: string | null;
+            /** Username */
+            username: string;
         };
         /**
          * UserOwnershipResponse
@@ -16330,6 +16363,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserDetail"][];
+                };
+            };
+            /** @description Forbidden - Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_user_names_api_2_0_mlflow_users_names_get: {
+        parameters: {
+            query?: {
+                service?: boolean;
+                /** @description Page size (1..500). Omit for the full list. */
+                limit?: number | null;
+                /** @description Items to skip before the page. Ignored without limit. */
+                offset?: number;
+                /** @description Case-insensitive substring match on the item's name. */
+                search?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserName"][];
                 };
             };
             /** @description Forbidden - Insufficient permissions */

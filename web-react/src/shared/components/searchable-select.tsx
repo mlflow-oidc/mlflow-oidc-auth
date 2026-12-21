@@ -1,4 +1,5 @@
 import React, { useId, useMemo, useRef, useState } from "react";
+import { toOption, type PickerOption } from "../utils/picker-options";
 
 /** How many matches are listed at once; a large directory is narrowed by typing. */
 const MAX_SHOWN = 100;
@@ -6,18 +7,22 @@ const MAX_SHOWN = 100;
 interface SearchableSelectProps {
   id: string;
   label: string;
-  options: string[];
+  /** A plain string is both what is shown and the value. */
+  options: (string | PickerOption)[];
+  /** The value of the picked option, or null while none is. */
   value: string | null;
   onChange: (value: string | null) => void;
   placeholder?: string;
   isLoading?: boolean;
   emptyText?: string;
+  required?: boolean;
 }
 
 /**
  * A text box that filters `options` as you type, with the matches in a list below it
  * (WAI-ARIA combobox). Arrow keys move through the matches, Enter picks one, Escape closes the
- * list without closing the dialog around it. Options are rendered as text.
+ * list without closing the dialog around it. Typing an option out in full picks it too. Both the
+ * label and the value are searched, ignoring case. Options are rendered as text.
  */
 export function SearchableSelect({
   id,
@@ -28,9 +33,13 @@ export function SearchableSelect({
   placeholder,
   isLoading = false,
   emptyText = "No matches",
+  required = false,
 }: SearchableSelectProps) {
   const listId = useId();
-  const [query, setQuery] = useState(value ?? "");
+  const items = useMemo(() => options.map(toOption), [options]);
+  const [query, setQuery] = useState(
+    () => items.find((o) => o.value === value)?.label ?? value ?? "",
+  );
   const [isOpen, setIsOpen] = useState(false);
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -38,18 +47,33 @@ export function SearchableSelect({
   const { matches, truncated } = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const found = needle
-      ? options.filter((o) => o.toLowerCase().includes(needle))
-      : options;
+      ? items.filter(
+          (o) =>
+            o.label.toLowerCase().includes(needle) ||
+            o.value.toLowerCase().includes(needle),
+        )
+      : items;
     return {
       matches: found.slice(0, MAX_SHOWN),
       truncated: found.length > MAX_SHOWN,
     };
-  }, [options, query]);
+  }, [items, query]);
 
-  const pick = (option: string) => {
-    onChange(option);
-    setQuery(option);
+  const pick = (option: PickerOption) => {
+    onChange(option.value);
+    setQuery(option.label);
     setIsOpen(false);
+  };
+
+  const handleType = (text: string) => {
+    setQuery(text);
+    setActive(0);
+    setIsOpen(true);
+    const typed = text.trim();
+    const exact =
+      items.find((o) => o.value === typed) ??
+      items.find((o) => o.label === typed);
+    if ((exact?.value ?? null) !== value) onChange(exact?.value ?? null);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -83,6 +107,7 @@ export function SearchableSelect({
         className="block text-sm font-medium text-text-primary dark:text-text-primary-dark mb-1"
       >
         {label}
+        {required && "*"}
       </label>
       <input
         ref={inputRef}
@@ -93,16 +118,12 @@ export function SearchableSelect({
         aria-controls={listId}
         aria-autocomplete="list"
         aria-activedescendant={activeId}
+        aria-required={required || undefined}
         autoComplete="off"
         value={query}
         placeholder={isLoading ? "Loading..." : placeholder}
         disabled={isLoading}
-        onChange={(e) => {
-          setQuery(e.target.value);
-          setActive(0);
-          setIsOpen(true);
-          if (value !== null && e.target.value !== value) onChange(null);
-        }}
+        onChange={(e) => handleType(e.target.value)}
         onFocus={() => setIsOpen(true)}
         onBlur={() => setIsOpen(false)}
         onKeyDown={handleKeyDown}
@@ -122,10 +143,10 @@ export function SearchableSelect({
           )}
           {matches.map((option, index) => (
             <li
-              key={option}
+              key={option.value}
               id={`${listId}-option-${index}`}
               role="option"
-              aria-selected={option === value}
+              aria-selected={option.value === value}
               // mousedown, not click: it lands before the input's blur closes the list.
               onMouseDown={(e) => {
                 e.preventDefault();
@@ -138,7 +159,7 @@ export function SearchableSelect({
                   : ""
               } text-ui-text dark:text-ui-text-dark`}
             >
-              {option}
+              {option.label}
             </li>
           ))}
           {truncated && (

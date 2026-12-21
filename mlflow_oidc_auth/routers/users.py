@@ -27,6 +27,7 @@ from mlflow_oidc_auth.models.user import (
     ServiceAccountSourceResponse,
     UserDetail,
     UserIdentity,
+    UserName,
     UserOwnershipResponse,
     UserSessionListResponse,
     UserTokenCreatedResponse,
@@ -63,6 +64,7 @@ USER_OWNERSHIP = "/ownership"
 CURRENT_USER = "/current"
 USERNAME = "/{username}"
 USERS_DETAILS = "/details"
+USERS_NAMES = "/names"
 USER_ACTIVE = "/{username}/active"
 USER_SESSIONS = "/{username}/sessions"
 USER_SESSION = "/{username}/sessions/{session_pk}"
@@ -409,6 +411,46 @@ async def list_users(request: Request, service: bool = False, username: str = De
     except Exception as e:
         logger.error(f"Error listing users: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to retrieve users")
+
+
+@users_router.get(
+    USERS_NAMES,
+    response_model=List[UserName],
+    summary="List users with their display names",
+    description="Lists the users GET /users lists, each with its display name.",
+)
+async def list_user_names(request: Request, service: bool = False, username: str = Depends(get_username), page: PageQuery = NO_PAGE) -> JSONResponse:
+    """The users of ``GET /users`` with their display names, for the pickers of the admin UI (#542).
+
+    A separate route because clients depend on ``GET /users`` answering a bare ``string[]``. The
+    same callers see the same users, ``RESTRICT_USER_AND_GROUP_LISTING`` included.
+
+    Parameters:
+        request: The incoming request.
+        service: True for service accounts, False (the default) for people.
+        username: The authenticated username (injected).
+        page: Opt-in ``limit`` / ``offset`` / ``search``, over the username and the display name.
+
+    Returns:
+        JSONResponse: ``[{"username", "display_name"}]``.
+
+    Raises:
+        HTTPException: 500 when the users cannot be read.
+    """
+    try:
+        from mlflow_oidc_auth.store import store
+
+        users = store.list_user_names(is_service_account=service)
+        if await listing_restricted(request):
+            visible = visible_usernames(username)
+            users = [user for user in users if user["username"] in visible]
+        users, headers = paginate_with_headers(
+            users, key=lambda u: f"{u['display_name']} ({u['username']})" if u["display_name"] else u["username"], params=page
+        )
+        return JSONResponse(content=users, headers=headers)
+    except Exception as e:
+        logger.error("Error listing user names: %s", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Failed to retrieve users")
 
 
 @users_router.post(

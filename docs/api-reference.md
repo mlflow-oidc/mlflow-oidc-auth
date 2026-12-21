@@ -71,6 +71,7 @@ counts only the resources that caller may see, never the ones hidden from them.
 | `GET /api/2.0/mlflow/permissions/groups` | the group name (`string[]`) |
 | `GET /api/2.0/mlflow/permissions/groups/details` | `group_name` |
 | `GET /api/2.0/mlflow/users` (also with `service=true`) | the username (`string[]`) |
+| `GET /api/2.0/mlflow/users/names` (also with `service=true`) | the display name and username |
 | `GET /api/2.0/mlflow/users/details` | `username` |
 | `GET /api/2.0/mlflow/users/current/tokens`, `GET /api/2.0/mlflow/users/{username}/tokens` | token `name` (tie-break: `id`) |
 | `GET /oidc/trash/experiments` | `name` (tie-break: `experiment_id`) |
@@ -137,6 +138,7 @@ Base path: `/api/2.0/mlflow/users`
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
 | GET | `/api/2.0/mlflow/users` | Authenticated | List users. Query param `service=true` to include service accounts |
+| GET | `/api/2.0/mlflow/users/names` | Authenticated | The same users as `GET /api/2.0/mlflow/users`, as `{"username", "display_name"}` objects. Query param `service=true` for service accounts |
 | POST | `/api/2.0/mlflow/users` | Admin | Create a new user. A service account (`"is_service_account": true`) is internal unless `"service_account_source"` names an OIDC provider; `"subject"` binds that provider's subject now |
 | DELETE | `/api/2.0/mlflow/users` | Admin | Delete a user |
 | GET | `/api/2.0/mlflow/users/current` | Authenticated | Get current user's profile |

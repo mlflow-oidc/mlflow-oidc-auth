@@ -3792,6 +3792,33 @@
         "title": "UserIdentity",
         "type": "object"
       },
+      "UserName": {
+        "description": "A user as a picker shows it (``GET /users/names``).",
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name shown beside the username; null when there is none",
+            "title": "Display Name"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "display_name"
+        ],
+        "title": "UserName",
+        "type": "object"
+      },
       "UserOwnershipResponse": {
         "description": "``PATCH /users/ownership``: what changed.",
         "properties": {
@@ -17912,6 +17939,112 @@
           }
         },
         "summary": "List users with lifecycle state",
+        "tags": [
+          "users"
+        ]
+      }
+    },
+    "/api/2.0/mlflow/users/names": {
+      "get": {
+        "description": "Lists the users GET /users lists, each with its display name.",
+        "operationId": "list_user_names_api_2_0_mlflow_users_names_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "service",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Service",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Page size (1..500). Omit for the full list.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 500,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Page size (1..500). Omit for the full list.",
+              "title": "Limit"
+            }
+          },
+          {
+            "description": "Items to skip before the page. Ignored without limit.",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Items to skip before the page. Ignored without limit.",
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Case-insensitive substring match on the item's name.",
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Case-insensitive substring match on the item's name.",
+              "title": "Search"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/UserName"
+                  },
+                  "title": "Response List User Names Api 2 0 Mlflow Users Names Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "Forbidden - Insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List users with their display names",
         "tags": [
           "users"
         ]
