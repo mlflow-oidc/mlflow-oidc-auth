@@ -1,0 +1,129 @@
+"""MLflow's assistant API: server-wide changes are admin-only, a message needs READ on its experiment (#537).
+
+Driven through the real middleware over MLflow's own assistant router, so a route MLflow adds or
+moves is judged at its real path. The handlers are replaced: only the decision is under test.
+"""
+
+import re
+from unittest.mock import patch
+
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+from mlflow.server.assistant.api import assistant_router
+
+from mlflow_oidc_auth.entities.auth_context import AUTH_CONTEXT_KEY, AuthContext
+from mlflow_oidc_auth.middleware.fastapi_permission_middleware import add_fastapi_permission_middleware
+from mlflow_oidc_auth.permissions import NO_PERMISSIONS, READ
+
+PREFIX = "/ajax-api/3.0/mlflow/assistant"
+CONFIG = f"{PREFIX}/config"
+SKILLS_INSTALL = f"{PREFIX}/skills/install"
+MESSAGE = f"{PREFIX}/message"
+READABLE = "1"
+
+ROUTES = sorted((method, route.path) for route in assistant_router.routes if isinstance(route, APIRoute) for method in route.methods)
+ADMIN_ONLY = {("PUT", CONFIG), ("POST", SKILLS_INSTALL)}
+
+
+def _client(is_admin: bool) -> TestClient:
+    app = FastAPI()
+
+    async def served():
+        return {"served": True}
+
+    for method, path in ROUTES:
+        app.add_api_route(re.sub(r"\{(\w+)\}", "x", path), served, methods=[method])
+    # Stands in for a route MLflow may add under these prefixes later.
+    app.add_api_route(f"{PREFIX}/{{rest:path}}", served, methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+    add_fastapi_permission_middleware(app)
+
+    @app.middleware("http")
+    async def inject_auth_context(request: Request, call_next):
+        request.state.username = "user@example.com"
+        request.state.is_admin = is_admin
+        request.scope[AUTH_CONTEXT_KEY] = AuthContext(username="user@example.com", is_admin=is_admin, workspace=None)
+        return await call_next(request)
+
+    return TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def experiment_permissions():
+    def permission(experiment_id, username):
+        return READ if experiment_id == READABLE else NO_PERMISSIONS
+
+    with patch("mlflow_oidc_auth.validators._referenced.referenced_experiment_permission", side_effect=permission) as mock:
+        yield mock
+
+
+def _call(client, method, path, body=None):
+    return client.request(method, re.sub(r"\{(\w+)\}", "x", path), json={} if body is None and method != "GET" else body)
+
+
+def test_the_admin_only_routes_exist_in_mlflow():
+    assert ADMIN_ONLY <= set(ROUTES)
+
+
+@pytest.mark.parametrize("method, path", ROUTES)
+def test_only_server_wide_changes_are_refused_to_a_non_admin(method, path):
+    expected = 403 if (method, path) in ADMIN_ONLY else 200
+    assert _call(_client(is_admin=False), method, path).status_code == expected
+
+
+@pytest.mark.parametrize("method, path", ROUTES)
+def test_an_admin_may_use_every_route(method, path):
+    assert _call(_client(is_admin=True), method, path).status_code == 200
+
+
+@pytest.mark.parametrize("path", [CONFIG, f"{CONFIG}/x", f"{PREFIX}/skills", f"{PREFIX}/skills/x"])
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
+def test_a_write_mlflow_may_add_there_later_is_refused_too(method, path):
+    assert _client(is_admin=False).request(method, path, json={}).status_code == 403
+
+
+@pytest.mark.parametrize(
+    "body, status",
+    [
+        ({"message": "hi"}, 200),
+        ({"message": "hi", "experiment_id": None}, 200),
+        ({"message": "hi", "experiment_id": ""}, 200),
+        ({"message": "hi", "experiment_id": READABLE}, 200),
+        ({"message": "hi", "experiment_id": "2"}, 403),
+        ({"message": "hi", "experiment_id": 2}, 403),
+        ([], 403),
+    ],
+)
+def test_a_message_needs_read_on_the_experiment_it_names(body, status):
+    assert _call(_client(is_admin=False), "POST", MESSAGE, body).status_code == status
+
+
+def test_a_message_body_that_cannot_be_read_is_refused():
+    response = _client(is_admin=False).post(MESSAGE, content=b"{", headers={"Content-Type": "application/json"})
+    assert response.status_code == 403
+
+
+def test_a_permission_lookup_that_fails_refuses_the_message(experiment_permissions):
+    experiment_permissions.side_effect = RuntimeError("database is locked")
+    assert _call(_client(is_admin=False), "POST", MESSAGE, {"message": "hi", "experiment_id": READABLE}).status_code == 403
+
+
+def test_the_handler_still_receives_the_body_the_check_read():
+    """The check reads the request body; MLflow's handler must read the same one after it."""
+    app = FastAPI()
+
+    @app.post(MESSAGE)
+    async def echo(request: Request):
+        return await request.json()
+
+    add_fastapi_permission_middleware(app)
+
+    @app.middleware("http")
+    async def inject_auth_context(request: Request, call_next):
+        request.state.username, request.state.is_admin = "user@example.com", False
+        request.scope[AUTH_CONTEXT_KEY] = AuthContext(username="user@example.com", is_admin=False, workspace=None)
+        return await call_next(request)
+
+    body = {"message": "hi", "experiment_id": READABLE}
+    assert TestClient(app).post(MESSAGE, json=body).json() == body

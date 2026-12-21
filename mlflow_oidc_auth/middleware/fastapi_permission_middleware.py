@@ -85,6 +85,9 @@ _RAW_PROXY_RE = re.compile(r"^/gateway/proxy/([^/]+)/.*$")
 # MLflow's FastAPI job API (mlflow.server.job_api.job_api_router)
 _JOBS_PREFIX = "/ajax-api/3.0/jobs"
 _JOBS_SEARCH_PATH = _JOBS_PREFIX + "/search"
+_ASSISTANT_PREFIX = "/ajax-api/3.0/mlflow/assistant"
+# Assistant settings and skills are shared by the whole server.
+_ASSISTANT_SERVER_WIDE = (f"{_ASSISTANT_PREFIX}/config", f"{_ASSISTANT_PREFIX}/skills")
 
 
 # This plugin's credentials: the session cookie and the Basic/Bearer ``Authorization`` header.
@@ -220,6 +223,36 @@ def _get_require_authentication_validator() -> Callable[[str, Request], Awaitabl
 
     async def validator(username: str, request: Request) -> bool:
         return True
+
+    return validator
+
+
+def _get_assistant_validator(path: str) -> Callable[[str, Request], Awaitable[bool]]:
+    """Return a validator for MLflow's assistant API (admins never reach it).
+
+    Changing the assistant's settings or installing a skill affects every user of the server, so
+    under ``config`` and ``skills`` only reads are open (#537). A message may name an experiment,
+    whose configured project directory the assistant's file and shell tools then work in: that
+    takes READ on the experiment. Everything else needs only a signed-in user.
+    """
+
+    async def validator(username: str, request: Request) -> bool:
+        if any(_under(path, prefix) for prefix in _ASSISTANT_SERVER_WIDE):
+            return request.method in ("GET", "HEAD", "OPTIONS")
+        if not _under(path, f"{_ASSISTANT_PREFIX}/message"):
+            return True
+        try:
+            payload = await request.json()
+        except Exception:
+            return False
+        if not isinstance(payload, dict):
+            return False
+        experiment_id = payload.get("experiment_id")
+        if experiment_id is None or experiment_id == "":
+            return True
+        from mlflow_oidc_auth.validators._referenced import referenced_experiment_permission
+
+        return referenced_experiment_permission(str(experiment_id), username).can_read
 
     return validator
 
@@ -448,8 +481,8 @@ def _find_fastapi_validator(
     if _under(path, _JOBS_PREFIX):
         return _get_job_validator(path)
 
-    if _under(path, "/ajax-api/3.0/mlflow/assistant"):
-        return _get_require_authentication_validator()
+    if _under(path, _ASSISTANT_PREFIX):
+        return _get_assistant_validator(path)
 
     if _is_mcp_server_path(path):
         return get_mcp_server_validator(path)

@@ -342,7 +342,15 @@ served by the plugin's own routes, by MLflow's Flask app (which authorizes them 
 API docs keep working, and every other non-admin request is refused. Only when the route serving a
 request cannot be determined at all does an unprotected path (login, callbacks, health probes and
 anything else under those prefixes) behave as it did before this check existed. Coverage is by path
-family: everything under `/ajax-api/3.0/mlflow/assistant` needs only a signed-in user here.
+family: a route under `/ajax-api/3.0/mlflow/assistant` needs only a signed-in user here, except
+that:
+
+- changing the assistant's settings (`PUT …/assistant/config`) and installing a skill
+  (`POST …/assistant/skills/install`) are admin-only, because both apply to the whole server.
+  Reading the settings stays open;
+- `POST …/assistant/message` needs READ on the experiment in `experiment_id`, if given: the
+  assistant's file and shell tools work in the project directory configured for it.
+
 MLflow itself refuses its assistant's routes to callers that are not on localhost unless
 `MLFLOW_ENABLE_REMOTE_ASSISTANT` is set and the selected provider allows remote use.
 
