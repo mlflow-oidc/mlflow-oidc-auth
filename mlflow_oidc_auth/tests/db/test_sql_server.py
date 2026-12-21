@@ -11,6 +11,7 @@ compiling them for its dialect.
 """
 
 import os
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -206,10 +207,34 @@ def test_a_second_writer_waits_for_the_admin_lock(store):
     waiter.join(10)
 
 
+def test_waiting_for_another_replicas_refresh_is_bounded(store):
+    """The lock has a deadline, and the connection does not keep it when it goes back to the pool."""
+    if store.engine.dialect.name != "mssql":
+        pytest.skip("SQLite has no row locks")
+    store.create_user("alice", "Alice")
+    session_id = store.auth_session_repo.create("alice", expires_at=_in_a_day())
+    with store.engine.connect() as other_replica:
+        other_replica.execute(text("UPDATE auth_sessions SET provider_id = provider_id"))
+        started = time.monotonic()
+        with pytest.raises(Exception, match="[Ll]ock request time out"):
+            with store.auth_session_repo.refresh_guard(session_id, timeout=1):
+                pass
+        assert time.monotonic() - started < 10
+        other_replica.rollback()
+    with store.auth_session_repo.refresh_guard(session_id, timeout=1) as guard:
+        assert guard is not None
+    connections = [store.engine.connect() for _ in range(3)]
+    try:
+        assert {c.execute(text("SELECT @@LOCK_TIMEOUT")).scalar() for c in connections} == {-1}
+    finally:
+        for c in connections:
+            c.close()
+
+
 def test_revision_follows_the_previous_head_and_is_the_only_head(tmp_path):
     script = ScriptDirectory.from_config(_get_alembic_config(_sqlite_uri(tmp_path)))
     assert script.get_revision(REVISION).down_revision == PREVIOUS_REVISION
-    assert len(script.get_heads()) == 1
+    assert script.get_heads() == [REVISION]
 
 
 def test_users_groups_and_tokens_without_the_optional_value(store):
@@ -237,7 +262,7 @@ def test_tokens_are_issued_replaced_and_checked(store):
     assert not store.authenticate_user("alice", first + "x")
 
 
-def test_the_migration_round_trips(engine):
+def test_downgrade_keeps_the_indexes_unique_and_upgrading_again_works(engine):
     _upgrade(engine, "head")
     _downgrade(engine, PREVIOUS_REVISION)
     names = {i["name"]: i for table in ("users", "groups", "user_tokens") for i in inspect(engine).get_indexes(table)}

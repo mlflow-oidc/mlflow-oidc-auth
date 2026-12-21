@@ -12,6 +12,9 @@ def lock_rows(query: Query, model: type) -> Query:
     ``SELECT ... FOR UPDATE``, or on SQL Server, which has none and for which SQLAlchemy silently
     leaves it out, the equivalent table hint (#544). SQLite has no row locks and ignores both.
 
+    Without an index to find the rows by, SQL Server takes the lock on each row it scans as well, so
+    there a caller may also wait for a transaction that is writing another row of the table.
+
     Parameters:
         query: A query over ``model``.
         model: The mapped class whose rows to lock.

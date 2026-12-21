@@ -1,8 +1,6 @@
 from datetime import datetime, timezone
 from typing import Callable, List, Optional
 
-from sqlalchemy import true
-
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import (
     INVALID_PARAMETER_VALUE,
@@ -11,6 +9,7 @@ from mlflow.protos.databricks_pb2 import (
     RESOURCE_DOES_NOT_EXIST,
 )
 from mlflow.utils.validation import _validate_username
+from sqlalchemy import true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import load_only, raiseload, selectinload
 from sqlalchemy.orm import Session
@@ -20,9 +19,9 @@ from mlflow_oidc_auth.entities import User
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.ownership import OwnershipDecision, evaluate_write
+from mlflow_oidc_auth.repository.row_locks import lock_rows
 from mlflow_oidc_auth.repository.utils import get_user
 from mlflow_oidc_auth.utils.service_accounts import INTERNAL_SOURCE
-from mlflow_oidc_auth.repository.row_locks import lock_rows
 
 logger = get_logger()
 

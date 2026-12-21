@@ -22,8 +22,8 @@ from mlflow_oidc_auth.db.models.workspace import SqlWorkspaceGroupPermission
 from mlflow_oidc_auth.db.models.workspace_rule import SqlWorkspaceGroupRule
 from mlflow_oidc_auth.entities.workspace_rule import RuleGrantChange, WorkspaceGroupRule
 from mlflow_oidc_auth.logger import get_logger
-from mlflow_oidc_auth.repository.utils import chunks as _chunks
 from mlflow_oidc_auth.repository.row_locks import lock_rows
+from mlflow_oidc_auth.repository.utils import chunks as _chunks
 
 logger = get_logger()
 

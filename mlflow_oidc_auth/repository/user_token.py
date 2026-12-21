@@ -36,9 +36,9 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from mlflow_oidc_auth.db.models import SqlUser, SqlUserToken
 from mlflow_oidc_auth.logger import get_logger
+from mlflow_oidc_auth.repository.row_locks import lock_rows
 from mlflow_oidc_auth.repository.user import normalize_username
 from mlflow_oidc_auth.repository.utils import get_user
-from mlflow_oidc_auth.repository.row_locks import lock_rows
 
 logger = get_logger()
 

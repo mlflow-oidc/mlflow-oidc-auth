@@ -32,8 +32,8 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from mlflow_oidc_auth.db.models import SqlAuthSession, SqlUser
-from mlflow_oidc_auth.repository.user import normalize_username
 from mlflow_oidc_auth.repository.row_locks import lock_rows
+from mlflow_oidc_auth.repository.user import normalize_username
 
 # 256 bits, per the issue. ``token_urlsafe`` returns ~43 characters for 32 bytes; the column is
 # sized to 255 so the encoding is not a constraint.
@@ -353,9 +353,12 @@ class AuthSessionRepository:
                 return
 
             with self._Session(read_only=False) as session:
-                if session.get_bind().dialect.name == "postgresql":
-                    # Bound the wait on another replica's lock the same way as the local one.
+                # Bound the wait on another replica's lock the same way as the local one.
+                dialect = session.get_bind().dialect.name
+                if dialect == "postgresql":
                     session.execute(text(f"SET LOCAL lock_timeout = '{int(timeout)}s'"))
+                elif dialect == "mssql":
+                    session.execute(text(f"SET LOCK_TIMEOUT {int(timeout * 1000)}"))
 
                 def _select():
                     live_row = session.query(SqlAuthSession).filter(
@@ -363,7 +366,12 @@ class AuthSessionRepository:
                     )
                     return lock_rows(live_row, SqlAuthSession).one_or_none()
 
-                row = _select()
+                try:
+                    row = _select()
+                finally:
+                    if dialect == "mssql":
+                        # There it is a setting of the connection, which goes back to the pool.
+                        session.execute(text("SET LOCK_TIMEOUT -1"))
 
                 def _reread() -> Optional[str]:
                     session.expire_all()
