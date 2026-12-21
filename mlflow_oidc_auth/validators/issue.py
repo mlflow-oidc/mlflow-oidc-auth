@@ -108,7 +108,7 @@ def validate_can_invoke_issue_detection(username: str) -> bool:
 
 
 def _detection_model_permitted(model: object, secret_ids: list, username: str) -> bool:
-    """Whether ``username`` may run issue detection on ``model`` with the secrets the request names.
+    """Whether ``username`` may run issue detection on ``model`` with the secrets MLflow will use.
 
     Read as MLflow reads it: whitespace around the URI, the provider and the name is dropped, and
     the provider is matched case-insensitively. A URI MLflow cannot parse denies.
@@ -140,8 +140,12 @@ def validate_can_detect_issues(username: str) -> bool:
     secret_ids = all_source_values("secret_id")
     if not all(can_use_secret_id(secret_id, username) for secret_id in secret_ids):
         return False
+    # MLflow reads this POST from its body alone, so only a secret named there spares the server's
+    # own credentials. The body is read under both spellings its proto parser accepts.
+    body = request_body_dict()
+    used_secret_ids = [body[key] for key in ("secret_id", "secretId") if isinstance(body.get(key), str) and body[key]]
     models = all_source_values("model")
-    return bool(models) and all(_detection_model_permitted(model, secret_ids, username) for model in models)
+    return bool(models) and all(_detection_model_permitted(model, used_secret_ids, username) for model in models)
 
 
 def validate_can_sync_issue_detection_schedule(username: str) -> bool:

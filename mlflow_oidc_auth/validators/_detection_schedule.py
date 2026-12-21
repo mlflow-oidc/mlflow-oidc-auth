@@ -360,8 +360,14 @@ def detection_schedules_permitted(raw_values: Iterable[object], username: str) -
     return True
 
 
+def is_detection_schedule_tag(key: object) -> bool:
+    """Whether ``key`` reaches the schedule tag: MySQL and SQL Server compare tag keys ignoring case
+    and trailing spaces, so a write under another spelling can replace the stored schedule."""
+    return str(key).strip().lower() == DETECTION_SCHEDULE_TAG.lower()
+
+
 def detection_schedule_values_in_tags(tags: object) -> list:
     """The values a CreateExperiment ``tags`` list would store under the detection schedule tag."""
     if not isinstance(tags, list):
         return []
-    return [tag.get("value") for tag in tags if isinstance(tag, dict) and tag.get("key") == DETECTION_SCHEDULE_TAG]
+    return [tag.get("value") for tag in tags if isinstance(tag, dict) and is_detection_schedule_tag(tag.get("key"))]

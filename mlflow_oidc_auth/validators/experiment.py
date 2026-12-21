@@ -18,6 +18,7 @@ from mlflow_oidc_auth.validators._detection_schedule import (
     detection_schedule_values_in_tags,
     detection_schedules_permitted,
     experiment_tag_keys,
+    is_detection_schedule_tag,
     names_server_written_tag,
 )
 from mlflow_oidc_auth.utils import (
@@ -575,7 +576,7 @@ def _create_experiment_schedules_permitted(username: str) -> bool:
             raw = request.get_data(cache=True, as_text=True)
         except Exception:
             return False
-        if DETECTION_SCHEDULE_TAG in raw:
+        if DETECTION_SCHEDULE_TAG.lower() in raw.lower():
             return False
     return detection_schedules_permitted(values, username)
 
@@ -590,7 +591,7 @@ def validate_can_set_experiment_tag(username: str) -> bool:
     """
     if not validate_can_update_experiment(username) or names_server_written_tag(all_source_values("key")):
         return False
-    if DETECTION_SCHEDULE_TAG not in {str(key) for key in all_source_values("key")}:
+    if not any(is_detection_schedule_tag(key) for key in all_source_values("key")):
         return True
     return detection_schedules_permitted(all_source_values("value"), username)
 

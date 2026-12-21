@@ -665,12 +665,16 @@ def test_starting_issue_detection_on_server_credentials_is_admin_only_when_confi
     from mlflow_oidc_auth.validators import validate_can_detect_issues
 
     monkeypatch.setattr(config, "ISSUE_DETECTION_SERVER_CREDENTIALS_ADMIN_ONLY", True)
-    for body, expected in (
-        (_detect(VICTIM), False),
-        (_detect(VICTIM, secret_id="sec-1"), True),
-        (_detect(VICTIM, "gateway:/shared-endpoint"), True),
+    for body, query, expected in (
+        (_detect(VICTIM), {}, False),
+        (_detect(VICTIM, secret_id="sec-1"), {}, True),
+        (_detect(VICTIM, secretId="sec-1"), {}, True),
+        (_detect(VICTIM, "gateway:/shared-endpoint"), {}, True),
+        # MLflow would not see these, and would run on the server's credentials.
+        (_detect(VICTIM), {"secret_id": "sec-1"}, False),
+        (_detect(VICTIM, secret_id=""), {"secret_id": "sec-1"}, False),
     ):
-        with app.test_request_context("/api/3.0/mlflow/issues/detect", method="POST", json=body):
+        with app.test_request_context("/api/3.0/mlflow/issues/detect", method="POST", json=body, query_string=query):
             assert validate_can_detect_issues(EDITOR) is expected
 
 
@@ -702,6 +706,14 @@ def test_the_schedule_owner_is_never_the_callers_to_write(prefix, key):
     assert denied(hook(f"{prefix}/2.0/mlflow/experiments/delete-experiment-tag", "POST", MANAGER, body={"experiment_id": VICTIM, "key": key}))
     assert denied(hook(f"{prefix}/2.0/mlflow/experiments/create", "POST", MANAGER, body={"name": "mine", "tags": [{"key": key, "value": owner}]}))
     assert allowed(hook(f"{prefix}/2.0/mlflow/experiments/set-experiment-tag", "POST", ADMIN, body=tag))
+
+
+@pytest.mark.parametrize("key", ["MLFLOW.issueDetection.schedule", "mlflow.issueDetection.schedule ", " mlflow.issuedetection.schedule"])
+def test_another_spelling_of_the_schedule_tag_is_checked_too(shared_gateway_denied, key):
+    """MySQL and SQL Server would store it over the schedule itself."""
+    value = _schedule({"endpointName": "shared-endpoint"})
+    assert denied(hook(SET_EXPERIMENT_TAG, "POST", OUTSIDER, body={"experiment_id": OWN, "key": key, "value": value}))
+    assert denied(hook(CREATE_EXPERIMENT, "POST", OUTSIDER, body={"name": "mine", "tags": [{"key": key, "value": value}]}))
 
 
 def test_other_experiment_tags_can_still_be_written_and_deleted():
