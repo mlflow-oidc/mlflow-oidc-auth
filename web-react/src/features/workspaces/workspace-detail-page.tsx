@@ -16,7 +16,11 @@ import {
   updateWorkspaceUser,
 } from "../../core/services/workspace-service";
 import { useToast } from "../../shared/components/toast/use-toast";
-import { nameOptions, userOptions } from "../../shared/utils/picker-options";
+import {
+  mergeOptions,
+  nameOptions,
+  userOptions,
+} from "../../shared/utils/picker-options";
 import { Button } from "../../shared/components/button";
 import PageContainer from "../../shared/components/page/page-container";
 import { GrantPermissionModal } from "../permissions/components/grant-permission-modal";
@@ -372,7 +376,7 @@ export default function WorkspaceDetailPage() {
         onSuccess={refreshUsers}
         title="Bulk Assign Users"
         nameLabel="Users"
-        options={[...availableUsers, ...availableAccounts]}
+        options={mergeOptions(availableUsers, availableAccounts)}
       />
       <BulkAssignModal
         isOpen={bulkAssignTarget === "groups"}

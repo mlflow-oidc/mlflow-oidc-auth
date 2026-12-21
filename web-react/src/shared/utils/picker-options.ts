@@ -13,6 +13,10 @@ const byLabel = (a: PickerOption, b: PickerOption) =>
   a.label.localeCompare(b.label, undefined, { sensitivity: "base" }) ||
   a.value.localeCompare(b.value);
 
+/** Several lists of options as one, in alphabetical order throughout. */
+export const mergeOptions = (...lists: PickerOption[][]): PickerOption[] =>
+  lists.flat().sort(byLabel);
+
 /** Names as picker options, in alphabetical order whatever their case. */
 export const nameOptions = (names: string[]): PickerOption[] =>
   names.map(toOption).sort(byLabel);

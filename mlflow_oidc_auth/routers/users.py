@@ -444,9 +444,12 @@ async def list_user_names(request: Request, service: bool = False, username: str
         if await listing_restricted(request):
             visible = visible_usernames(username)
             users = [user for user in users if user["username"] in visible]
-        users, headers = paginate_with_headers(
-            users, key=lambda u: f"{u['display_name']} ({u['username']})" if u["display_name"] else u["username"], params=page
-        )
+
+        def order(user: dict) -> str:
+            name = (user["display_name"] or "").strip()
+            return f"{name} {user['username']}" if name and name != user["username"] else user["username"]
+
+        users, headers = paginate_with_headers(users, key=order, params=page)
         return JSONResponse(content=users, headers=headers)
     except Exception as e:
         logger.error("Error listing user names: %s", type(e).__name__)

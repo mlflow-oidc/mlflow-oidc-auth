@@ -37,9 +37,15 @@ export function SearchableSelect({
 }: SearchableSelectProps) {
   const listId = useId();
   const items = useMemo(() => options.map(toOption), [options]);
-  const [query, setQuery] = useState(
-    () => items.find((o) => o.value === value)?.label ?? value ?? "",
-  );
+  const labelOf = (v: string | null) =>
+    items.find((o) => o.value === v)?.label ?? v ?? "";
+  const [query, setQuery] = useState(() => labelOf(value));
+  // The value the text stands for. When the parent sets another one, the text follows it.
+  const [shownValue, setShownValue] = useState(value);
+  if (value !== shownValue) {
+    setShownValue(value);
+    setQuery(labelOf(value));
+  }
   const [isOpen, setIsOpen] = useState(false);
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -59,8 +65,13 @@ export function SearchableSelect({
     };
   }, [items, query]);
 
+  const change = (next: string | null) => {
+    setShownValue(next);
+    onChange(next);
+  };
+
   const pick = (option: PickerOption) => {
-    onChange(option.value);
+    change(option.value);
     setQuery(option.label);
     setIsOpen(false);
   };
@@ -73,7 +84,7 @@ export function SearchableSelect({
     const exact =
       items.find((o) => o.value === typed) ??
       items.find((o) => o.label === typed);
-    if ((exact?.value ?? null) !== value) onChange(exact?.value ?? null);
+    if ((exact?.value ?? null) !== value) change(exact?.value ?? null);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {

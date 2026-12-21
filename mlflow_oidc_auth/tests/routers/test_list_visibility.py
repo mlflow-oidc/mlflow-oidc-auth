@@ -248,6 +248,7 @@ def test_names_are_searched_by_display_name_and_username(store):
     store.create_user("f8085", "Jane Smith")
     assert _names(search="jane s") == {"f8085": "Jane Smith"}
     assert _names(search="F80") == {"f8085": "Jane Smith"}
+    assert _names(search="(") == {}
 
 
 def test_only_the_two_fields_are_returned(store):
