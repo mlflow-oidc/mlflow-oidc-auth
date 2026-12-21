@@ -459,8 +459,8 @@ def _is_assistant_config(path: str, request: Request) -> bool:
 def _filter_assistant_config_response(username: str, body: bytes) -> bytes:
     """Keep only the projects of experiments ``username`` may read, without their server paths.
 
-    MLflow leaves the paths out for remote callers, but behind a reverse proxy on the same host
-    every caller looks local to it.
+    MLflow leaves the paths out for remote callers only, and goes by the caller's address; here only
+    an admin may set them, so only an admin sees them.
 
     Raises:
         ValueError: The body is not the settings object.
