@@ -237,6 +237,8 @@ def _get_assistant_validator(path: str) -> Callable[[str, Request], Awaitable[bo
     """
 
     async def validator(username: str, request: Request) -> bool:
+        if path != path.strip():
+            return False  # No assistant route is spelled so.
         if path.startswith(f"{_ASSISTANT_PREFIX}/sessions/"):
             return True
         if request.method in ("GET", "HEAD", "OPTIONS"):
@@ -481,6 +483,31 @@ def _filter_assistant_config_response(username: str, body: bytes) -> bytes:
         if readable and isinstance(project, dict):
             visible[experiment_id] = {k: v for k, v in project.items() if k != "location"}
     return json.dumps({**data, "projects": visible}).encode("utf-8")
+
+
+def _is_assistant_gateway_models(path: str, request: Request) -> bool:
+    """True for the assistant's list of the server's own gateway endpoints."""
+    return request.method == "GET" and path.rstrip("/") == f"{_ASSISTANT_PREFIX}/providers/mlflow_gateway/models"
+
+
+def _filter_assistant_gateway_models_response(username: str, body: bytes) -> bytes:
+    """Keep only the gateway endpoints ``username`` may USE, as in gateway model discovery.
+
+    Raises:
+        ValueError: The body is not a models list.
+    """
+    data = json.loads(body)
+    names = data.get("models") if isinstance(data, dict) else None
+    if not isinstance(names, list):
+        raise ValueError("assistant models response carries no models list")
+    visible = []
+    for name in names:
+        try:
+            if isinstance(name, str) and name and can_use_gateway_endpoint(name, username):
+                visible.append(name)
+        except Exception as e:
+            logger.error("Assistant gateway models: permission check failed: %s", type(e).__name__)
+    return json.dumps({**data, "models": visible}).encode("utf-8")
 
 
 async def _filtered_assistant_config_response(username: str, response: Response, auth_context: Any) -> Response:
@@ -1202,6 +1229,8 @@ def add_fastapi_permission_middleware(app: FastAPI) -> None:
             return await _filtered_job_search_response(username, response)
         if _is_gateway_models_list(path, request):
             return await _filtered_gateway_models_response(username, response, auth_context)
+        if _is_assistant_gateway_models(path, request):
+            return await _narrowed_response(username, response, auth_context, _filter_assistant_gateway_models_response, "assistant gateway models")
         if _is_assistant_config(path, request):
             return await _filtered_assistant_config_response(username, response, auth_context)
         if _is_mcp_server_path(path):

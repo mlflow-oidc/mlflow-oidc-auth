@@ -4,8 +4,10 @@ Driven through the real middleware over MLflow's own assistant router, so a rout
 moves is judged at its real path. The handlers are replaced: only the decision is under test.
 """
 
+import asyncio
 import re
 from unittest.mock import patch
+from urllib.parse import quote
 
 import pytest
 from fastapi import FastAPI, Request
@@ -31,7 +33,7 @@ def _client(is_admin: bool) -> TestClient:
     app = FastAPI()
 
     async def served():
-        return {"served": True, "projects": {}}
+        return {"served": True, "projects": {}, "models": []}
 
     for method, path in ROUTES:
         app.add_api_route(re.sub(r"\{(\w+)\}", "x", path), served, methods=[method])
@@ -142,10 +144,10 @@ def test_naming_a_provider_address_is_admin_only(query):
     assert _client(is_admin=False).get(path).status_code == 200
 
 
-def _config_client(is_admin: bool, content) -> TestClient:
+def _config_client(is_admin: bool, content, path: str = CONFIG) -> TestClient:
     app = FastAPI()
 
-    @app.get(CONFIG)
+    @app.get(path)
     async def config():
         return content
 
@@ -183,3 +185,48 @@ def test_a_project_that_cannot_be_checked_is_left_out(experiment_permissions):
 @pytest.mark.parametrize("content", [[], {"providers": {}}, {"projects": ["2"]}])
 def test_settings_in_an_unknown_shape_are_not_passed_on(content):
     assert _config_client(False, content).get(CONFIG).status_code == 500
+
+
+def _status_of(app, path: str) -> int:
+    """GET ``path`` (decoded) straight on the app: no route is spelled so, so there is no contract to check."""
+    sent = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http", "path": path}
+    scope |= {"raw_path": quote(path).encode(), "query_string": b"", "root_path": "", "client": ("127.0.0.1", 1), "server": ("testserver", 80)}
+    scope["headers"] = [(b"host", b"testserver"), (b"x-mlflow-experiment-id", b"42")]
+    asyncio.run(app(scope, receive, send))
+    return next(m["status"] for m in sent if m["type"] == "http.response.start")
+
+
+@pytest.mark.parametrize("suffix", ["\n", " ", "\r"])
+@pytest.mark.parametrize("path", [CONFIG, f"{PREFIX}/providers/mlflow_gateway/models"])
+def test_a_path_mlflow_does_not_have_is_not_served_unfiltered(path, suffix):
+    assert _status_of(_config_client(False, SETTINGS, path).app, path + suffix) == 403
+
+
+GATEWAY_MODELS = f"{PREFIX}/providers/mlflow_gateway/models"
+
+
+def test_the_assistant_lists_only_usable_gateway_endpoints():
+    def usable(name, username):
+        if name == "broken":
+            raise RuntimeError("database is locked")
+        return name == "mine"
+
+    with patch("mlflow_oidc_auth.middleware.fastapi_permission_middleware.can_use_gateway_endpoint", side_effect=usable):
+        content = {"models": ["mine", "theirs", "broken"]}
+        assert _config_client(False, content, GATEWAY_MODELS).get(GATEWAY_MODELS).json() == {"models": ["mine"]}
+        assert _config_client(True, content, GATEWAY_MODELS).get(GATEWAY_MODELS).json() == content
+        assert _config_client(False, {"models": "x"}, GATEWAY_MODELS).get(GATEWAY_MODELS).status_code == 500
+
+
+def test_the_gateway_provider_is_called_as_mlflow_calls_it():
+    from mlflow.assistant.providers.mlflow_gateway import MlflowGatewayProvider
+
+    assert MlflowGatewayProvider().name == "mlflow_gateway"

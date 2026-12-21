@@ -351,11 +351,15 @@ that:
 - reads stay open, except that naming a `base_url` when listing a provider's models is admin-only,
   as part of setting a provider up, and
   `GET …/assistant/config` shows a non-admin only the projects of experiments they can read,
-  without their paths on the server;
+  without their paths on the server. The assistant's list of gateway models holds only the
+  endpoints they may USE;
 - `POST …/assistant/message` needs READ on the experiment in `experiment_id`, if given: the
   assistant's file and shell tools work in the project directory configured for it. READ is enough
   even though those tools can change files there, so configure a project directory only for an
   experiment whose readers you trust with it.
+
+The permission is checked when a message names the experiment. A conversation started before READ
+was taken away keeps working in that project directory until its session expires.
 
 A conversation can only be continued by the user who started it on an MLflow that records its owner:
 3.19 does, 3.16 does not. There, whoever knows the random session id can use the session.
