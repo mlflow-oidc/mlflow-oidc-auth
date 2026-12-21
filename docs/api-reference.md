@@ -138,7 +138,7 @@ Base path: `/api/2.0/mlflow/users`
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
 | GET | `/api/2.0/mlflow/users` | Authenticated | List users. Query param `service=true` to include service accounts |
-| GET | `/api/2.0/mlflow/users/names` | Authenticated | The same users as `GET /api/2.0/mlflow/users`, as `{"username", "display_name"}` objects. Query param `service=true` for service accounts |
+| GET | `/api/2.0/mlflow/users/names` | Authenticated | The same users as `GET /api/2.0/mlflow/users`, as `{"username", "display_name"}` objects. As with that list, every signed-in user sees everyone unless `RESTRICT_USER_AND_GROUP_LISTING` is on. Query param `service=true` for service accounts |
 | POST | `/api/2.0/mlflow/users` | Admin | Create a new user. A service account (`"is_service_account": true`) is internal unless `"service_account_source"` names an OIDC provider; `"subject"` binds that provider's subject now |
 | DELETE | `/api/2.0/mlflow/users` | Admin | Delete a user |
 | GET | `/api/2.0/mlflow/users/current` | Authenticated | Get current user's profile |
