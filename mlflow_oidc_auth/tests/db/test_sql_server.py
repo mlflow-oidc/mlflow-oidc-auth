@@ -1,0 +1,172 @@
+"""The auth database on SQL Server (#544).
+
+The behaviour is tested on every backend: SQLite always, SQL Server when
+``MLFLOW_OIDC_TEST_MSSQL_URI`` names a test database (CI sets it), for example::
+
+    MLFLOW_OIDC_TEST_MSSQL_URI=mssql+pymssql://sa:<password>@127.0.0.1:1433/mlflow_oidc_test \\
+        pytest mlflow_oidc_auth/tests/db/test_sql_server.py
+
+Without a server the SQL Server cases skip; the statements sent to it are still checked, by
+compiling them for its dialect.
+"""
+
+import os
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from alembic.script import ScriptDirectory
+from sqlalchemy import MetaData, create_engine, inspect, text
+from sqlalchemy.dialects import mssql, mysql, postgresql, sqlite
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.schema import CreateIndex
+
+from mlflow_oidc_auth.db.models import SqlGroup, SqlUser
+from mlflow_oidc_auth.db.models.user_token import SqlUserToken
+from mlflow_oidc_auth.db.utils import _get_alembic_config
+from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
+from mlflow_oidc_auth.tests.db.test_phase0_migration import _downgrade, _sqlite_uri, _upgrade
+
+MSSQL_URI = os.environ.get("MLFLOW_OIDC_TEST_MSSQL_URI")
+REVISION = "b2c3d4e5f6a8"
+PREVIOUS_REVISION = "a1b2c3d4e5f7"
+INDEXES = {"ix_users_external_id": SqlUser, "ix_groups_external_id": SqlGroup, "ix_user_tokens_token_prefix": SqlUserToken}
+
+
+def _empty_sql_server(uri: str) -> None:
+    """Drop every table. Refuses a database whose name does not mark it as a test one."""
+    engine = create_engine(uri)
+    try:
+        if "test" not in (engine.url.database or "").lower():
+            pytest.fail(f"refusing to empty database {engine.url.database!r}: use a database named for tests")
+        metadata = MetaData()
+        metadata.reflect(engine)
+        metadata.drop_all(engine)
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture(params=["sqlite", "mssql"])
+def uri(request, tmp_path):
+    if request.param == "sqlite":
+        yield _sqlite_uri(tmp_path)
+        return
+    if not MSSQL_URI:
+        pytest.skip("MLFLOW_OIDC_TEST_MSSQL_URI is not set")
+    _empty_sql_server(MSSQL_URI)
+    yield MSSQL_URI
+    _empty_sql_server(MSSQL_URI)
+
+
+@pytest.fixture
+def engine(uri):
+    eng = create_engine(uri)
+    yield eng
+    eng.dispose()
+
+
+@pytest.fixture
+def store(uri):
+    s = SqlAlchemyStore()
+    s.init_db(uri)
+    yield s
+    s.engine.dispose()
+
+
+def _in_a_day() -> datetime:
+    return datetime.now(timezone.utc) + timedelta(days=1)
+
+
+def _index(model, name: str):
+    return next(index for index in model.__table__.indexes if index.name == name)
+
+
+@pytest.mark.parametrize("name", INDEXES)
+def test_only_sql_server_filters_the_unique_index(name):
+    index = _index(INDEXES[name], name)
+    assert "IS NOT NULL" in str(CreateIndex(index).compile(dialect=mssql.dialect()))
+    for dialect in (sqlite, postgresql, mysql):
+        assert "WHERE" not in str(CreateIndex(index).compile(dialect=dialect.dialect()))
+
+
+def test_no_other_unique_index_covers_an_optional_column_unfiltered():
+    """A new one would let SQL Server hold a single row without a value, as these three did."""
+    from mlflow_oidc_auth.db.models._base import Base
+
+    for table in Base.metadata.tables.values():
+        for index in table.indexes:
+            if index.unique and any(column.nullable for column in index.columns):
+                assert "IS NOT NULL" in str(CreateIndex(index).compile(dialect=mssql.dialect())), index.name
+
+
+def test_the_token_lock_does_not_write_the_identity_column(tmp_path):
+    """SQL Server refuses any UPDATE of an identity column, even to its own value."""
+    from sqlalchemy import event
+
+    s = SqlAlchemyStore()
+    s.init_db(_sqlite_uri(tmp_path))
+    s.create_user("alice", "Alice")
+    updates = []
+    event.listen(
+        s.engine, "before_cursor_execute", lambda c, cur, statement, *rest: updates.append(statement) if statement.startswith("UPDATE users") else None
+    )
+    s.create_user_token("alice", "laptop", _in_a_day(), "alice")
+    assert updates, "the row is locked by a write"
+    assert all("SET id=" not in statement and ", id=" not in statement for statement in updates), updates
+    s.engine.dispose()
+
+
+def test_revision_follows_the_previous_head_and_is_the_only_head(tmp_path):
+    script = ScriptDirectory.from_config(_get_alembic_config(_sqlite_uri(tmp_path)))
+    assert script.get_revision(REVISION).down_revision == PREVIOUS_REVISION
+    assert len(script.get_heads()) == 1
+
+
+def test_users_groups_and_tokens_without_the_optional_value(store):
+    for name in ("alice", "bob", "carol"):
+        store.create_user(name, name.title())
+    store.populate_groups(["g1", "g2", "g3"])
+    assert sorted(store.list_usernames()) == ["alice", "bob", "carol"]
+
+
+def test_external_ids_stay_unique_when_present(store):
+    store.create_user("alice", "Alice")
+    store.create_user("bob", "Bob")
+    with store.engine.begin() as conn:
+        conn.execute(text("UPDATE users SET external_id = 'x' WHERE username = 'alice'"))
+    with pytest.raises(IntegrityError), store.engine.begin() as conn:
+        conn.execute(text("UPDATE users SET external_id = 'x' WHERE username = 'bob'"))
+
+
+def test_tokens_are_issued_replaced_and_checked(store):
+    store.create_user("alice", "Alice")
+    _, first = store.create_user_token("alice", "laptop", _in_a_day(), "alice")
+    _, second = store.create_user_token("alice", "ci", _in_a_day(), "alice")
+    assert first != second
+    assert store.authenticate_user("alice", first) and store.authenticate_user("alice", second)
+    assert not store.authenticate_user("alice", first + "x")
+
+
+def test_the_migration_round_trips(engine):
+    _upgrade(engine, "head")
+    _downgrade(engine, PREVIOUS_REVISION)
+    names = {i["name"]: i for table in ("users", "groups", "user_tokens") for i in inspect(engine).get_indexes(table)}
+    assert all(names[name]["unique"] for name in INDEXES)
+    _upgrade(engine, "head")
+
+
+def test_two_users_need_the_filtered_index_on_sql_server(engine):
+    """The bug, and that the migration is what fixes it."""
+    insert = text("INSERT INTO users (username, display_name, is_admin, is_service_account, active, managed_by) VALUES (:n, :n, :f, :f, :t, 'manual')")
+
+    def add(name):
+        with engine.begin() as conn:
+            conn.execute(insert, {"n": name, "f": False, "t": True})
+
+    _upgrade(engine, PREVIOUS_REVISION)
+    add("alice")
+    if engine.dialect.name == "mssql":
+        with pytest.raises(IntegrityError):
+            add("bob")
+    _upgrade(engine, "head")
+    add("bob")
+    add("carol")

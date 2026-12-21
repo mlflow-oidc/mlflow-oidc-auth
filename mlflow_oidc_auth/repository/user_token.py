@@ -628,12 +628,14 @@ class UserTokenRepository:
         at the first write, so a plain read would see ``active`` before a concurrent deactivation
         commits. A no-op write to the row takes SQLite's database write lock first, and the row is
         then re-read under it. On PostgreSQL the row is already locked and the write changes nothing.
+        SQL Server has no ``FOR UPDATE`` either, so there the write is the lock; it refuses any write
+        to an identity column, even of its own value, which is why the write names ``username`` (#544).
         """
         username = normalize_username(username)
         user = session.query(SqlUser).filter(SqlUser.username == username).with_for_update().one_or_none()
         if user is None:
             raise MlflowException(f"User with username={username} not found", RESOURCE_DOES_NOT_EXIST)
-        session.query(SqlUser).filter(SqlUser.id == user.id).update({SqlUser.id: SqlUser.id}, synchronize_session=False)
+        session.query(SqlUser).filter(SqlUser.id == user.id).update({SqlUser.username: SqlUser.username}, synchronize_session=False)
         session.refresh(user)
         return user
 

@@ -190,6 +190,36 @@ jobs:
           tox -e migrations-mysql
 
   # Capabilities (AGENTS.md, "agentic CI"): holds untrusted input (fork PR code); holds no secrets
+  # and only the workflow's read-only token; changes no state beyond its own runner. The SQL Server
+  # password below is a throwaway value for a container local to this runner.
+  mssql:
+    name: Auth database (SQL Server)
+    runs-on: ubuntu-latest
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: Mlflow_oidc_test1
+        ports:
+          - 1433:1433
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: 3.14
+      - name: Run tests
+        env:
+          MLFLOW_OIDC_TEST_MSSQL_URI: mssql+pymssql://sa:Mlflow_oidc_test1@127.0.0.1:1433/mlflow_oidc_test
+        run: |
+          python -m pip install --upgrade pip
+          pip install tox
+          tox -e mssql
+
+  # Capabilities (AGENTS.md, "agentic CI"): holds untrusted input (fork PR code); holds no secrets
   # and only the workflow's read-only token; changes no state beyond its own runner.
   #
   # Builds the wheel and checks it ships every data file the plugin reads at runtime: a file the

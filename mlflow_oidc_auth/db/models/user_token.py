@@ -14,7 +14,7 @@ introduced this table; such a secret has no prefix, and a user holds at most one
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from mlflow_oidc_auth.db.models._base import Base
@@ -35,5 +35,6 @@ class SqlUserToken(Base):
     last_used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(), nullable=True)
     __table_args__ = (
         UniqueConstraint("user_id", "name", name="uq_user_tokens_user_id_name"),
-        Index("ix_user_tokens_token_prefix", "token_prefix", unique=True),
+        # Filtered on SQL Server, where a unique index holds NULLs equal (#544); see SqlUser.
+        Index("ix_user_tokens_token_prefix", "token_prefix", unique=True, mssql_where=text("token_prefix IS NOT NULL")),
     )
