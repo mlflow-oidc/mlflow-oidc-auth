@@ -200,8 +200,8 @@ def _get_otel_validator(path: str) -> Callable[[str, Request], Awaitable[bool]] 
 
     Requires UPDATE permission on the experiment identified by the
     ``X-Mlflow-Experiment-Id`` header, and on the experiment of every run named in
-    ``X-Mlflow-Run-Id``, which MLflow links the ingested traces to: the permission linking
-    traces to a run needs on its own route. A run that cannot be resolved is refused.
+    ``X-Mlflow-Run-Id``, which MLflow links the ingested traces to. Linking traces to a run
+    through its own route takes the same permission. A run that cannot be resolved is refused.
     """
 
     async def validator(username: str, request: Request) -> bool:
@@ -216,7 +216,7 @@ def _get_otel_validator(path: str) -> Callable[[str, Request], Awaitable[bool]] 
         if not effective_experiment_permission(experiment_id, username).permission.can_update:
             return False
         # An empty header names no run: MLflow links nothing then.
-        run_ids = [run_id for run_id in request.headers.getlist("x-mlflow-run-id") if run_id]
+        run_ids = {run_id for run_id in request.headers.getlist("x-mlflow-run-id") if run_id}
         try:
             return all(referenced_run_permission(run_id, username).can_update for run_id in run_ids)
         except Exception as e:
@@ -1060,7 +1060,8 @@ def add_fastapi_permission_middleware(app: FastAPI) -> None:
         path = routed_path(request.scope)
         username = getattr(request.state, "username", None)
 
-        # No FastAPI route has a control character in its path, so nobody is served one.
+        # No FastAPI route has a control character in its path, this plugin's own included, so
+        # nobody is served one. MLflow's Flask app decides about its paths itself.
         if _CONTROL_CHARACTER.search(path) and not _dispatches_to_flask_mount(request):
             return _permission_denied() if username else _authentication_required()
 

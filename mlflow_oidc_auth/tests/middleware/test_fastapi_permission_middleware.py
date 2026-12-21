@@ -332,6 +332,7 @@ class TestOtelValidator:
             ([("x-mlflow-experiment-id", "own")], True),
             ([("x-mlflow-experiment-id", "own"), ("x-mlflow-run-id", "run-own")], True),
             ([("x-mlflow-experiment-id", "own"), ("x-mlflow-run-id", "")], True),
+            ([("x-mlflow-experiment-id", "own")] + [("x-mlflow-run-id", "run-own")] * 3, True),
             ([("x-mlflow-experiment-id", "own"), ("x-mlflow-run-id", "run-other")], False),
             ([("x-mlflow-experiment-id", "own"), ("x-mlflow-run-id", "run-gone")], False),
             ([("x-mlflow-experiment-id", "own"), ("x-mlflow-run-id", "run-error")], False),
@@ -361,10 +362,12 @@ class TestOtelValidator:
         with (
             patch("mlflow_oidc_auth.utils.effective_experiment_permission", side_effect=permission),
             patch("mlflow_oidc_auth.validators._referenced.effective_experiment_permission", side_effect=permission),
-            patch("mlflow_oidc_auth.validators._referenced.get_run_experiment_id", side_effect=experiment_of),
+            patch("mlflow_oidc_auth.validators._referenced.get_run_experiment_id", side_effect=experiment_of) as lookups,
             patch("mlflow_oidc_auth.validators._referenced._get_tracking_store"),
         ):
             assert await self._get_otel_validator("/v1/traces")("user@example.com", request) is allowed
+        named = {value for name, value in headers if name == "x-mlflow-run-id" and value}
+        assert lookups.call_count <= len(named), "a repeated run is looked up once"
 
 
 # ---------------------------------------------------------------------------
