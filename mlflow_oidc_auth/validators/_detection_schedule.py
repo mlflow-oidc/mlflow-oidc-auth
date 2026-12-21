@@ -168,6 +168,39 @@ def can_use_endpoint_name(name: str, username: str) -> bool:
 #: The experiment tag MLflow 3.18's issue-detection scheduler reads its schedule, model included, from.
 DETECTION_SCHEDULE_TAG = "mlflow.issueDetection.schedule"
 
+#: The user a scheduled run calls its AI Gateway endpoint as (MLflow 3.19).
+_SCHEDULE_OWNER_TAG = "mlflow.issueDetection.scheduleOwner"
+#: When the schedule next runs.
+_SCHEDULE_STATE_TAG = "mlflow.issueDetection.scheduleState"
+
+
+def _server_written_tags() -> frozenset[str]:
+    """The schedule tags only MLflow itself may write, lower-cased.
+
+    The owner is refused on every MLflow, so a value stored before an upgrade to 3.19 cannot name
+    someone else afterwards. The state is refused from 3.19, where MLflow's own auth plugin does.
+    """
+    from mlflow.utils import mlflow_tags
+
+    tags = {_SCHEDULE_OWNER_TAG}
+    if hasattr(mlflow_tags, "MLFLOW_ISSUE_DETECTION_SCHEDULE_OWNER"):
+        tags.add(_SCHEDULE_STATE_TAG)
+    return frozenset(tag.lower() for tag in tags)
+
+
+def names_server_written_tag(keys: Iterable[object]) -> bool:
+    """Whether any of ``keys`` is a schedule tag only the server may write.
+
+    Compared ignoring case and surrounding whitespace, as MySQL and SQL Server compare tag keys.
+    """
+    protected = _server_written_tags()
+    return any(str(key).strip().lower() in protected for key in keys)
+
+
+def experiment_tag_keys(tags: object) -> list:
+    """The keys of a CreateExperiment ``tags`` list."""
+    return [tag.get("key") for tag in tags if isinstance(tag, dict)] if isinstance(tags, list) else []
+
 
 def _model_uri_permitted(model_uri: str, username: str) -> bool:
     """A gateway model URI needs USE on the endpoint MLflow calls; another provider's is unchecked,

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 from mlflow.exceptions import MlflowException
+from mlflow.server import handlers as _mlflow_handlers
 from mlflow.protos.databricks_pb2 import RESOURCE_DOES_NOT_EXIST
 
 from mlflow_oidc_auth.tests.hooks.authz_harness import (
@@ -58,7 +59,7 @@ class _FakeTrackingStore(BaseFakeTrackingStore):
         if secret_id not in self.SECRETS:
             _missing("Secret", secret_id)
         name, _value, auth_config = self.SECRETS[secret_id]
-        return SimpleNamespace(secret_name=name, auth_config=auth_config)
+        return SimpleNamespace(secret_name=name, auth_config=auth_config, provider=None)
 
     def _get_decrypted_secret(self, secret_id):
         if secret_id not in self.SECRETS:
@@ -149,6 +150,9 @@ def test_search_issues_across_all_experiments_is_admin_only(prefix):
 ISSUE_INVOKE = "/ajax-api/3.0/mlflow/issues/invoke"
 EVALUATE_INVOKE = "/ajax-api/3.0/mlflow/genai/evaluate/invoke"
 
+# MLflow 3.19 removed issues/invoke; ``issues/detect`` took its place (tested further down).
+needs_issue_invoke = pytest.mark.skipif(not hasattr(_mlflow_handlers, "_invoke_issue_detection_handler"), reason="MLflow 3.19 removed issues/invoke")
+
 
 def _detection(experiment_id, traces, **extra):
     return {"experiment_id": experiment_id, "trace_ids": traces, "categories": ["c"], "provider": "openai", "model": "m", **extra}
@@ -158,14 +162,14 @@ def _evaluation(experiment_id, traces):
     return {"experiment_id": experiment_id, "trace_ids": traces, "serialized_scorers": ["{}"]}
 
 
-@pytest.mark.parametrize("path, make", [(ISSUE_INVOKE, _detection), (EVALUATE_INVOKE, _evaluation)])
+@pytest.mark.parametrize("path, make", [pytest.param(ISSUE_INVOKE, _detection, marks=needs_issue_invoke), (EVALUATE_INVOKE, _evaluation)])
 def test_invoke_requires_update_on_the_experiment(path, make):
     assert denied(hook(path, "POST", READER, body=make(VICTIM, ["tr-victim"])))
     assert denied(hook(path, "POST", OUTSIDER, body=make(VICTIM, ["tr-own"])))
     assert allowed(hook(path, "POST", EDITOR, body=make(VICTIM, ["tr-victim"])))
 
 
-@pytest.mark.parametrize("path, make", [(ISSUE_INVOKE, _detection), (EVALUATE_INVOKE, _evaluation)])
+@pytest.mark.parametrize("path, make", [pytest.param(ISSUE_INVOKE, _detection, marks=needs_issue_invoke), (EVALUATE_INVOKE, _evaluation)])
 def test_invoke_requires_read_on_every_trace(path, make):
     """Writing into one's own experiment must not pull another tenant's traces into it."""
     assert allowed(hook(path, "POST", OUTSIDER, body=make(OWN, ["tr-own"])))
@@ -173,7 +177,7 @@ def test_invoke_requires_read_on_every_trace(path, make):
     assert denied(hook(path, "POST", OUTSIDER, body=make(OWN, ["tr-unknown"])))
 
 
-@pytest.mark.parametrize("path, make", [(ISSUE_INVOKE, _detection), (EVALUATE_INVOKE, _evaluation)])
+@pytest.mark.parametrize("path, make", [pytest.param(ISSUE_INVOKE, _detection, marks=needs_issue_invoke), (EVALUATE_INVOKE, _evaluation)])
 def test_invoke_without_an_experiment_is_admin_only(path, make):
     body = make(VICTIM, ["tr-victim"])
     del body["experiment_id"]
@@ -181,11 +185,12 @@ def test_invoke_without_an_experiment_is_admin_only(path, make):
     assert allowed(hook(path, "POST", ADMIN, body=body))
 
 
-@pytest.mark.parametrize("path, make", [(ISSUE_INVOKE, _detection), (EVALUATE_INVOKE, _evaluation)])
+@pytest.mark.parametrize("path, make", [pytest.param(ISSUE_INVOKE, _detection, marks=needs_issue_invoke), (EVALUATE_INVOKE, _evaluation)])
 def test_invoke_authorizes_an_experiment_in_the_query_string_too(path, make):
     assert denied(hook(path, "POST", OUTSIDER, body=make(OWN, ["tr-own"]), query={"experiment_id": VICTIM}))
 
 
+@needs_issue_invoke
 def test_issue_detection_needs_use_on_a_named_gateway_secret(permission_store):
     from mlflow_oidc_auth.utils.permissions import flush_permission_cache
 
@@ -196,6 +201,7 @@ def test_issue_detection_needs_use_on_a_named_gateway_secret(permission_store):
     assert allowed(hook(ISSUE_INVOKE, "POST", EDITOR, body=_detection(VICTIM, ["tr-victim"], secret_id="sec-1")))
 
 
+@needs_issue_invoke
 def test_issue_detection_needs_use_on_a_named_gateway_endpoint(permission_store):
     from mlflow_oidc_auth.utils.permissions import flush_permission_cache
 
@@ -206,6 +212,7 @@ def test_issue_detection_needs_use_on_a_named_gateway_endpoint(permission_store)
 
 
 @pytest.mark.parametrize("endpoint_name", ["/shared-endpoint", "//shared-endpoint"])
+@needs_issue_invoke
 def test_issue_detection_checks_the_endpoint_mlflow_calls(permission_store, endpoint_name):
     """MLflow calls ``gateway:/<endpoint_name>`` with leading slashes stripped from the name."""
     from mlflow_oidc_auth.utils.permissions import flush_permission_cache
@@ -406,6 +413,7 @@ def test_a_create_body_naming_the_schedule_tag_that_cannot_be_read_denies(shared
 # --- a named secret must carry the provider's credentials itself ------------------------------
 
 
+@needs_issue_invoke
 def test_issue_detection_refuses_a_secret_without_the_providers_key():
     """A named secret must carry the provider's API key itself."""
     assert denied(hook(ISSUE_INVOKE, "POST", EDITOR, body=_detection(VICTIM, ["tr-victim"], secret_id="sec-base-only")))
@@ -413,17 +421,20 @@ def test_issue_detection_refuses_a_secret_without_the_providers_key():
 
 
 @pytest.mark.parametrize("provider, expected", [("openai", True), ("OpenAI", True), ("anthropic", True), ("bedrock", False), ("no-such-provider", False)])
+@needs_issue_invoke
 def test_issue_detection_reads_the_secret_as_the_provider_mlflow_loads_it_for(provider, expected):
     body = {**_detection(VICTIM, ["tr-victim"], secret_id="sec-1"), "provider": provider}
     assert allowed(hook(ISSUE_INVOKE, "POST", EDITOR, body=body)) is expected
 
 
+@needs_issue_invoke
 def test_issue_detection_does_not_read_a_secret_an_endpoint_makes_unused():
     """MLflow runs on the named endpoint, so only USE on the secret and endpoint is checked."""
     body = _detection(VICTIM, ["tr-victim"], secret_id="sec-base-only", endpoint_name="shared-endpoint")
     assert allowed(hook(ISSUE_INVOKE, "POST", EDITOR, body=body))
 
 
+@needs_issue_invoke
 def test_a_blank_endpoint_name_does_not_skip_the_secrets_credentials():
     body = _detection(VICTIM, ["tr-victim"], secret_id="sec-base-only", endpoint_name="  ")
     assert denied(hook(ISSUE_INVOKE, "POST", EDITOR, body=body))
@@ -448,12 +459,14 @@ def test_a_schedule_write_decrypts_each_secret_once(monkeypatch):
     assert reads == ["sec-1"]
 
 
+@needs_issue_invoke
 def test_the_provider_is_read_as_mlflow_reads_it():
     """MLflow lower-cases the provider and nothing else, so a padded one is an unknown provider."""
     body = {**_detection(VICTIM, ["tr-victim"], secret_id="sec-1"), "provider": "openai "}
     assert denied(hook(ISSUE_INVOKE, "POST", EDITOR, body=body))
 
 
+@needs_issue_invoke
 def test_issue_detection_refuses_a_secret_mlflow_cannot_read(monkeypatch):
     def unreadable(self, secret_id):
         raise RuntimeError("cannot decrypt")
@@ -522,6 +535,7 @@ def server_credentials_admin_only(monkeypatch):
     monkeypatch.setattr(config, "ISSUE_DETECTION_SERVER_CREDENTIALS_ADMIN_ONLY", True)
 
 
+@needs_issue_invoke
 def test_invoke_on_server_credentials_is_admin_only_when_configured(server_credentials_admin_only):
     assert denied(hook(ISSUE_INVOKE, "POST", EDITOR, body=_detection(VICTIM, ["tr-victim"])))
     assert denied(hook(ISSUE_INVOKE, "POST", EDITOR, body=_detection(VICTIM, ["tr-victim"], secret_id="", endpoint_name="")))
@@ -530,6 +544,7 @@ def test_invoke_on_server_credentials_is_admin_only_when_configured(server_crede
     assert allowed(hook(ISSUE_INVOKE, "POST", ADMIN, body=_detection(VICTIM, ["tr-victim"])))
 
 
+@needs_issue_invoke
 def test_invoke_on_server_credentials_reads_the_body_mlflow_reads(server_credentials_admin_only):
     """MLflow decides from the JSON body alone: a secret or endpoint in the query string does not count."""
     body = _detection(VICTIM, ["tr-victim"])
@@ -537,6 +552,7 @@ def test_invoke_on_server_credentials_reads_the_body_mlflow_reads(server_credent
     assert denied(hook(ISSUE_INVOKE, "POST", EDITOR, body=body, query={"endpoint_name": "shared-endpoint"}))
 
 
+@needs_issue_invoke
 def test_invoke_on_server_credentials_is_open_by_default():
     assert allowed(hook(ISSUE_INVOKE, "POST", EDITOR, body=_detection(VICTIM, ["tr-victim"])))
 
@@ -572,6 +588,7 @@ def test_a_schedule_the_parser_reads_as_server_credentials_is_refused(server_cre
     assert denied(hook(SET_EXPERIMENT_TAG, "POST", EDITOR, body=body))
 
 
+@needs_issue_invoke
 def test_mlflows_invoke_handler_reads_only_the_snake_case_credential_keys():
     """The credential check reads ``secret_id`` / ``endpoint_name`` / ``provider`` from the JSON
     body because that is all MLflow reads; another spelling or source must fail here first."""
@@ -584,3 +601,131 @@ def test_mlflows_invoke_handler_reads_only_the_snake_case_credential_keys():
     assert set(re.findall(r'request_json\.get\("([A-Za-z_]+)"\)', source)) >= {"secret_id", "endpoint_name", "provider"}
     for spelling in ("secretId", "endpointName", "request.args", "request.form", "request.values"):
         assert spelling not in source, spelling
+
+
+# --- issue detection runs (MLflow 3.19) -------------------------------------------------------
+def _route_exists(suffix: str) -> bool:
+    from mlflow_oidc_auth.hooks.before_request import BEFORE_REQUEST_VALIDATORS
+
+    return any(str(getattr(path, "pattern", path)).rstrip("$").endswith(suffix) for path, _ in BEFORE_REQUEST_VALIDATORS)
+
+
+def _detect(experiment_id, model="openai:/m", **extra):
+    return {"experiment_id": experiment_id, "model": model, **extra}
+
+
+_DETECT_CASES = [
+    # The run is created in the experiment: UPDATE on it.
+    (EDITOR, _detect(VICTIM), None, True),
+    (READER, _detect(VICTIM), None, False),
+    (OUTSIDER, _detect(VICTIM), None, False),
+    (OUTSIDER, _detect(OWN), None, True),
+    (OUTSIDER, _detect(OWN, filter_string="status = 'ERROR'"), None, True),
+    (OUTSIDER, _detect(OWN), {"experiment_id": VICTIM}, False),
+    (MANAGER, {"model": "openai:/m"}, None, False),
+    # READ on every trace it analyzes.
+    (OUTSIDER, _detect(OWN, trace_ids=["tr-own"]), None, True),
+    (OUTSIDER, _detect(OWN, trace_ids=["tr-own", "tr-victim"]), None, False),
+    (OUTSIDER, _detect(OWN, trace_ids=["tr-unknown"]), None, False),
+    (OUTSIDER, _detect(OWN, traceIds=["tr-victim"]), None, False),
+    # USE on the endpoint, however MLflow lets it be spelled.
+    (OUTSIDER, _detect(OWN, "gateway:/shared-endpoint"), None, False),
+    (OUTSIDER, _detect(OWN, " GATEWAY:/shared-endpoint "), None, False),
+    (OUTSIDER, _detect(OWN, "gateway:/ shared-endpoint"), None, False),
+    (OUTSIDER, _detect(OWN, "gateway://shared-endpoint"), None, False),
+    (OUTSIDER, _detect(OWN), {"model": "gateway:/shared-endpoint"}, False),
+    (EDITOR, _detect(VICTIM, "gateway:/shared-endpoint"), None, True),
+    # USE on the secret, which must carry the provider's key itself.
+    (OUTSIDER, _detect(OWN, secret_id="sec-1"), None, False),
+    (OUTSIDER, _detect(OWN, secretId="sec-1"), None, False),
+    (OUTSIDER, _detect(OWN, secret_id="sec-unknown"), None, False),
+    (EDITOR, _detect(VICTIM, secret_id="sec-1"), None, True),
+    (EDITOR, _detect(VICTIM, secret_id="sec-base-only"), None, False),
+    # No model, or one MLflow cannot parse.
+    (EDITOR, {"experiment_id": VICTIM}, None, False),
+    (EDITOR, _detect(VICTIM, "no-provider"), None, False),
+]
+
+
+@pytest.mark.parametrize("user, body, query, expected", _DETECT_CASES)
+def test_starting_issue_detection(shared_gateway_denied, user, body, query, expected):
+    """The validator itself, so it is exercised where MLflow predates the route too."""
+    from mlflow.server import app
+
+    from mlflow_oidc_auth.validators import validate_can_detect_issues
+
+    with app.test_request_context("/api/3.0/mlflow/issues/detect", method="POST", json=body, query_string=query or {}):
+        assert validate_can_detect_issues(user) is expected
+
+
+def test_starting_issue_detection_on_server_credentials_is_admin_only_when_configured(shared_gateway_denied, monkeypatch):
+    from mlflow.server import app
+
+    from mlflow_oidc_auth.config import config
+    from mlflow_oidc_auth.validators import validate_can_detect_issues
+
+    monkeypatch.setattr(config, "ISSUE_DETECTION_SERVER_CREDENTIALS_ADMIN_ONLY", True)
+    for body, expected in (
+        (_detect(VICTIM), False),
+        (_detect(VICTIM, secret_id="sec-1"), True),
+        (_detect(VICTIM, "gateway:/shared-endpoint"), True),
+    ):
+        with app.test_request_context("/api/3.0/mlflow/issues/detect", method="POST", json=body):
+            assert validate_can_detect_issues(EDITOR) is expected
+
+
+@pytest.mark.parametrize("prefix", PREFIXES)
+def test_issue_detection_run_routes(shared_gateway_denied, prefix):
+    if not _route_exists("/mlflow/issues/detect"):
+        pytest.skip("MLflow's issue detection runs arrived in 3.19")
+    detect, run = f"{prefix}/3.0/mlflow/issues/detect", f"{prefix}/3.0/mlflow/issues/detection-runs/run-victim"
+    assert allowed(hook(detect, "POST", EDITOR, body=_detect(VICTIM)))
+    assert denied(hook(detect, "POST", READER, body=_detect(VICTIM)))
+    assert denied(hook(detect, "POST", OUTSIDER, body=_detect(OWN, "gateway:/shared-endpoint")))
+    # Reading a detection run needs READ on it; cancelling it, UPDATE.
+    assert allowed(hook(run, "GET", READER))
+    assert denied(hook(run, "GET", OUTSIDER))
+    assert denied(hook(f"{run}/cancel", "POST", READER, body={}))
+    assert denied(hook(f"{run}/cancel", "POST", OUTSIDER, body={}))
+    assert allowed(hook(f"{run}/cancel", "POST", EDITOR, body={}))
+    assert not allowed(hook(f"{prefix}/3.0/mlflow/issues/detection-runs/run-own/cancel", "POST", OUTSIDER, body={"run_id": "run-victim"}))
+
+
+# --- the tags MLflow records about a schedule --------------------------------------------------
+@pytest.mark.parametrize("prefix", PREFIXES)
+@pytest.mark.parametrize("key", ["mlflow.issueDetection.scheduleOwner", "mlflow.issuedetection.scheduleowner", " mlflow.issueDetection.scheduleOwner "])
+def test_the_schedule_owner_is_never_the_callers_to_write(prefix, key):
+    """A scheduled run calls its gateway endpoint as the user this tag names."""
+    owner = '{"version": 1, "username": "admin@example.com", "endpointName": "shared-endpoint"}'
+    tag = {"experiment_id": VICTIM, "key": key, "value": owner}
+    assert denied(hook(f"{prefix}/2.0/mlflow/experiments/set-experiment-tag", "POST", MANAGER, body=tag))
+    assert denied(hook(f"{prefix}/2.0/mlflow/experiments/delete-experiment-tag", "POST", MANAGER, body={"experiment_id": VICTIM, "key": key}))
+    assert denied(hook(f"{prefix}/2.0/mlflow/experiments/create", "POST", MANAGER, body={"name": "mine", "tags": [{"key": key, "value": owner}]}))
+    assert allowed(hook(f"{prefix}/2.0/mlflow/experiments/set-experiment-tag", "POST", ADMIN, body=tag))
+
+
+def test_other_experiment_tags_can_still_be_written_and_deleted():
+    path = "/api/2.0/mlflow/experiments"
+    assert allowed(hook(f"{path}/set-experiment-tag", "POST", EDITOR, body={"experiment_id": VICTIM, "key": "team", "value": "a"}))
+    assert allowed(hook(f"{path}/delete-experiment-tag", "POST", EDITOR, body={"experiment_id": VICTIM, "key": "team"}))
+    assert denied(hook(f"{path}/delete-experiment-tag", "POST", READER, body={"experiment_id": VICTIM, "key": "team"}))
+    assert allowed(hook(f"{path}/create", "POST", EDITOR, body={"name": "mine", "tags": [{"key": "team", "value": "a"}]}))
+
+
+def test_the_schedule_state_is_refused_where_mlflow_refuses_it():
+    from mlflow.utils import mlflow_tags
+
+    body = {"experiment_id": VICTIM, "key": "mlflow.issueDetection.scheduleState", "value": "{}"}
+    refused = hasattr(mlflow_tags, "MLFLOW_ISSUE_DETECTION_SCHEDULE_OWNER")
+    assert denied(hook(SET_EXPERIMENT_TAG, "POST", MANAGER, body=body)) is refused
+
+
+def test_the_tag_names_are_mlflows():
+    from mlflow.utils import mlflow_tags
+
+    from mlflow_oidc_auth.validators import _detection_schedule
+
+    if not hasattr(mlflow_tags, "MLFLOW_ISSUE_DETECTION_SCHEDULE_OWNER"):
+        pytest.skip("MLflow's schedule owner arrived in 3.19")
+    assert _detection_schedule._SCHEDULE_OWNER_TAG == mlflow_tags.MLFLOW_ISSUE_DETECTION_SCHEDULE_OWNER
+    assert _detection_schedule._SCHEDULE_STATE_TAG == mlflow_tags.MLFLOW_ISSUE_DETECTION_SCHEDULE_STATE

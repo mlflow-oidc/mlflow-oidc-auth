@@ -153,6 +153,19 @@ def test_issue_detection_on_server_credentials_is_admin_only_when_configured(mon
     assert not can_submit_job(_issues(model="gateway:/hidden-endpoint"), OUTSIDER)
 
 
+def test_issue_detection_over_a_filter_names_no_trace():
+    """MLflow 3.19: a filter over the experiment's own traces, instead of trace ids."""
+    assert can_submit_job(_issues(trace_ids=None, filter_string="status = 'ERROR'"), OUTSIDER)
+    assert not can_submit_job(_issues(trace_ids=None, filter_string="status = 'ERROR'", experiment_id=VICTIM), OUTSIDER)
+    assert not can_submit_job(_issues(trace_ids=["t-victim"], filter_string="status = 'ERROR'"), OUTSIDER)
+    assert not can_submit_job(_issues(trace_ids=None), OUTSIDER)
+
+
+def test_issue_detection_username_must_be_the_caller():
+    assert can_submit_job(_issues(username=OUTSIDER), OUTSIDER)
+    assert not can_submit_job(_issues(username=EDITOR), OUTSIDER)
+
+
 # --- genai evaluate ----------------------------------------------------------------------
 
 
@@ -248,8 +261,10 @@ _ADDED_AFTER_FLOOR = {
     # MLflow 3.16.1
     "invoke_scorer": {"scorer_version"},
     "invoke_genai_evaluate": {"experiment_id", "scorer_versions"},
-    # MLflow 3.18.0
-    "invoke_issue_detection": {"instructions"},
+    # instructions: MLflow 3.18.0; username and filter_string: MLflow 3.19.0
+    "invoke_issue_detection": {"instructions", "username", "filter_string"},
+    # MLflow 3.19.0
+    "scheduled_issue_detection": {"username"},
 }
 
 #: Job functions an MLflow release after the floor added. On an MLflow that predates one there is

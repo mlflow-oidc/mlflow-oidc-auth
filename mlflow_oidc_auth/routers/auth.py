@@ -6,6 +6,7 @@ This router handles OIDC authentication flows including login, logout, and callb
 
 import asyncio
 import enum
+import inspect
 import time
 from collections.abc import Awaitable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
@@ -847,6 +848,16 @@ async def _provider_metadata(client) -> dict:
     return metadata if isinstance(metadata, dict) else {}
 
 
+def _idp_session(client, metadata: dict):
+    """The HTTP session authlib's own token exchange uses for ``client``.
+
+    Up to Authlib 1.9 the factory takes the provider's metadata; from 1.10 it takes nothing and
+    reads what ``load_server_metadata`` stored on the client.
+    """
+    factory = client._get_oauth_client
+    return factory(**metadata) if inspect.signature(factory).parameters else factory()
+
+
 async def _revoke_at_revocation_endpoint(client, refresh_token: str) -> bool:
     """Send ``refresh_token`` to the provider's RFC 7009 endpoint. False when it advertises none."""
     metadata = await _provider_metadata(client)
@@ -855,7 +866,7 @@ async def _revoke_at_revocation_endpoint(client, refresh_token: str) -> bool:
         return False
     # The same authlib session factory the client's own token exchange uses, so the request
     # carries this provider's client credentials, auth method and TLS settings — and only its.
-    async with client._get_oauth_client(**metadata) as session:
+    async with _idp_session(client, metadata) as session:
         response = await session.revoke_token(endpoint, token=refresh_token, token_type_hint="refresh_token")
     status_code = getattr(response, "status_code", 200)
     if not isinstance(status_code, int) or not 200 <= status_code < 300:

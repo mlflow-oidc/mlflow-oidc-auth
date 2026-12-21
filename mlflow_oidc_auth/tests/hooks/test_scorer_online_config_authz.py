@@ -137,3 +137,42 @@ def test_reading_configs_honours_scorer_level_grants(prefix):
 @pytest.mark.parametrize("prefix", PREFIXES)
 def test_reading_a_config_whose_scorer_cannot_be_found_is_refused(prefix):
     assert denied(hook(_get(prefix), "GET", MANAGER, query={"scorer_ids": "sc-own-orphan"}))
+
+
+# --- tags of a registered scorer (MLflow 3.19) ------------------------------------------------
+@pytest.mark.parametrize(
+    "user, body, query, expected",
+    [
+        (EDITOR, {"experiment_id": VICTIM, "name": "judge"}, None, True),
+        (READER, {"experiment_id": VICTIM, "name": "judge"}, None, False),
+        (OUTSIDER, {"experiment_id": VICTIM, "name": "judge"}, None, False),
+        (OUTSIDER, {"experiment_id": OWN, "name": "judge"}, None, True),
+        # A grant on the scorer itself decides, even in the caller's own experiment.
+        (OUTSIDER, {"experiment_id": OWN, "name": "guarded"}, None, False),
+        (OUTSIDER, {"experiment_id": OWN, "name": "judge"}, {"name": "guarded"}, False),
+        (OUTSIDER, {"experiment_id": OWN, "name": "judge"}, {"experiment_id": VICTIM}, False),
+        (MANAGER, {"experiment_id": VICTIM}, None, False),
+        (MANAGER, {"name": "judge"}, None, False),
+        (MANAGER, {}, None, False),
+    ],
+)
+def test_writing_scorer_tags_needs_update_on_the_scorer(user, body, query, expected):
+    """The validator itself, so it is exercised where MLflow predates the route too."""
+    from mlflow.server import app
+
+    from mlflow_oidc_auth.validators import validate_can_update_scorer_tags
+
+    with app.test_request_context("/api/3.0/mlflow/scorers/update-tags", method="POST", json={**body, "tags": {"k": "v"}}, query_string=query or {}):
+        assert validate_can_update_scorer_tags(user) is expected
+
+
+@pytest.mark.parametrize("prefix", PREFIXES)
+def test_the_scorer_tags_route_is_authorized(prefix):
+    from mlflow_oidc_auth.hooks.before_request import BEFORE_REQUEST_VALIDATORS
+
+    path = f"{prefix}/3.0/mlflow/scorers/update-tags"
+    if (path, "POST") not in BEFORE_REQUEST_VALIDATORS:
+        pytest.skip("MLflow's scorer tags arrived in 3.19")
+    assert allowed(hook(path, "POST", EDITOR, body={"experiment_id": VICTIM, "name": "judge", "tags": {}}))
+    assert denied(hook(path, "POST", READER, body={"experiment_id": VICTIM, "name": "judge", "tags": {}}))
+    assert allowed(hook(path, "POST", ADMIN, body={"experiment_id": VICTIM, "name": "judge", "tags": {}}))

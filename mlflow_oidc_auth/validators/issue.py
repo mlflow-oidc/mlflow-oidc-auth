@@ -16,6 +16,7 @@ from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.permissions import NO_PERMISSIONS, Permission
 from mlflow_oidc_auth.utils import all_source_values, get_request_param_values, request_body_dict
 from mlflow_oidc_auth.validators._detection_schedule import can_use_endpoint_name, can_use_secret_id, secret_supplies_provider_credentials
+from mlflow_oidc_auth.validators._model_uri import is_gateway_provider, split_model_uri
 from mlflow_oidc_auth.validators._experiment_scope import names_only_caller, permission_on_all_experiments, trace_ids_permission, values_mlflow_also_reads
 from mlflow_oidc_auth.validators.run import _permission_for_run
 
@@ -104,6 +105,43 @@ def validate_can_invoke_issue_detection(username: str) -> bool:
     ):
         return False
     return all(can_use_endpoint_name(name, username) for name in all_source_values("endpoint_name"))
+
+
+def _detection_model_permitted(model: object, secret_ids: list, username: str) -> bool:
+    """Whether ``username`` may run issue detection on ``model`` with the secrets the request names.
+
+    Read as MLflow reads it: whitespace around the URI, the provider and the name is dropped, and
+    the provider is matched case-insensitively. A URI MLflow cannot parse denies.
+    """
+    parsed = split_model_uri(model.strip()) if isinstance(model, str) else None
+    if parsed is None:
+        return False
+    provider, name = parsed[0].strip().lower(), parsed[1].strip()
+    if is_gateway_provider(provider):
+        # MLflow refuses a secret alongside a gateway endpoint, which carries its own credential.
+        return can_use_endpoint_name(name, username)
+    if not secret_ids:
+        return not config.ISSUE_DETECTION_SERVER_CREDENTIALS_ADMIN_ONLY
+    return all(secret_supplies_provider_credentials(provider, secret_id) for secret_id in secret_ids)
+
+
+def validate_can_detect_issues(username: str) -> bool:
+    """UPDATE on the experiment, READ on every trace, USE on the gateway endpoint or secret (MLflow 3.19).
+
+    ``POST issues/detect`` creates a run in the experiment and starts the detection job, like
+    ``issues/invoke``, but names its model as one ``<provider>:/<model>`` URI. Every model and
+    secret the request carries, in any source, is checked. ``filter_string`` only selects among
+    the experiment's own traces. A named secret must carry the provider's credentials itself, and
+    ``ISSUE_DETECTION_SERVER_CREDENTIALS_ADMIN_ONLY`` refuses a model that would run on the
+    server's, both as on ``issues/invoke``.
+    """
+    if not _job_request_permission(username).can_update:
+        return False
+    secret_ids = all_source_values("secret_id")
+    if not all(can_use_secret_id(secret_id, username) for secret_id in secret_ids):
+        return False
+    models = all_source_values("model")
+    return bool(models) and all(_detection_model_permitted(model, secret_ids, username) for model in models)
 
 
 def validate_can_sync_issue_detection_schedule(username: str) -> bool:
