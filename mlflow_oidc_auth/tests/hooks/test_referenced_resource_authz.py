@@ -118,6 +118,32 @@ def permission_store(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# CreateLoggedModel: UPDATE on the source run, whose output the model becomes
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("prefix", PREFIXES)
+@pytest.mark.parametrize("key", ["source_run_id", "sourceRunId"])
+def test_create_logged_model_needs_update_on_the_source_run(prefix, key):
+    path = f"{prefix}/2.0/mlflow/logged-models"
+    body = {"experiment_id": OWN, "name": "m"}
+    assert allowed(hook(path, "POST", OUTSIDER, body=body))
+    assert allowed(hook(path, "POST", OUTSIDER, body={**body, key: ""}))
+    assert allowed(hook(path, "POST", OUTSIDER, body={**body, key: "r-own"}))
+    assert denied(hook(path, "POST", OUTSIDER, body={**body, key: "r-victim"}))
+    assert denied(hook(path, "POST", OUTSIDER, body={**body, key: "r-gone"}))
+    assert denied(hook(path, "POST", OUTSIDER, body={**body, "source_run_id": "r-own"}, query={"source_run_id": "r-victim"}))
+    assert allowed(hook(path, "POST", ADMIN, body={**body, key: "r-victim"}))
+
+
+def test_create_logged_model_read_on_the_source_run_is_not_enough():
+    path = "/api/2.0/mlflow/logged-models"
+    assert denied(hook(path, "POST", READER, body={"experiment_id": OWN, "name": "m", "source_run_id": "r-victim"}))
+    assert allowed(hook(path, "POST", EDITOR, body={"experiment_id": VICTIM, "name": "m", "source_run_id": "r-victim"}))
+    assert denied(hook(path, "POST", READER, body={"experiment_id": VICTIM, "name": "m"}))
+
+
+# ---------------------------------------------------------------------------
 # CreateModelVersion: READ on the source run / logged model / registered model
 # ---------------------------------------------------------------------------
 

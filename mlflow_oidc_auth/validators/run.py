@@ -9,6 +9,7 @@ from mlflow_oidc_auth.utils import (
     get_run_experiment_id,
     query_string_values,
 )
+from mlflow_oidc_auth.validators.experiment import validate_can_update_experiment
 from mlflow_oidc_auth.validators._referenced import nested_body_values, referenced_logged_model_permission, referenced_run_permission
 
 
@@ -74,6 +75,18 @@ def validate_can_update_run_or_logged_model(username: str) -> bool:
     if not all(referenced_run_permission(run_id, username).can_update for run_id in run_ids):
         return False
     return all(referenced_logged_model_permission(model_id, username).can_update for model_id in model_ids)
+
+
+def validate_can_create_logged_model(username: str) -> bool:
+    """UPDATE on the experiment, and on the experiment of the source run when one is named.
+
+    Naming a run records the logged model as that run's output, the same write ``LogOutputs``
+    needs UPDATE on the run for. An empty ``source_run_id`` names no run; one that does not exist
+    is refused.
+    """
+    if not validate_can_update_experiment(username):
+        return False
+    return all(referenced_run_permission(run_id, username).can_update for run_id in all_source_values("source_run_id"))
 
 
 def validate_can_delete_run(username: str) -> bool:

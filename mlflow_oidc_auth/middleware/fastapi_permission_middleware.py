@@ -199,18 +199,29 @@ def _get_otel_validator(path: str) -> Callable[[str, Request], Awaitable[bool]] 
     """Return an async validator for OTel trace ingestion routes.
 
     Requires UPDATE permission on the experiment identified by the
-    ``X-Mlflow-Experiment-Id`` header.
+    ``X-Mlflow-Experiment-Id`` header, and on the experiment of every run named in
+    ``X-Mlflow-Run-Id``, which MLflow links the ingested traces to: the permission linking
+    traces to a run needs on its own route. A run that cannot be resolved is refused.
     """
 
     async def validator(username: str, request: Request) -> bool:
         from mlflow_oidc_auth.utils import effective_experiment_permission
+        from mlflow_oidc_auth.validators._referenced import referenced_run_permission
 
         experiment_id = request.headers.get("x-mlflow-experiment-id")
         if not experiment_id:
             logger.warning("OTel validator: missing X-Mlflow-Experiment-Id header")
             return False
 
-        return effective_experiment_permission(experiment_id, username).permission.can_update
+        if not effective_experiment_permission(experiment_id, username).permission.can_update:
+            return False
+        # An empty header names no run: MLflow links nothing then.
+        run_ids = [run_id for run_id in request.headers.getlist("x-mlflow-run-id") if run_id]
+        try:
+            return all(referenced_run_permission(run_id, username).can_update for run_id in run_ids)
+        except Exception as e:
+            logger.warning("OTel validator: could not resolve the named run (%s); denying", type(e).__name__)
+            return False
 
     return validator
 
@@ -492,6 +503,7 @@ def _dispatches_to_flask_mount(request: Request) -> bool:
 # ---------------------------------------------------------------------------
 
 _PLUGIN_PACKAGE = "mlflow_oidc_auth"
+_CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
 _MATCH_ANYTHING = re.compile(r"^.*$", re.DOTALL)
 _STANDARD_MATCHES = (APIRoute.matches, Route.matches, Mount.matches)
 _TABLE_STATE_KEY = "mlflow_oidc_auth_route_table"
@@ -1047,6 +1059,10 @@ def add_fastapi_permission_middleware(app: FastAPI) -> None:
         # Match validators on the path the router dispatches, never the raw request path.
         path = routed_path(request.scope)
         username = getattr(request.state, "username", None)
+
+        # No FastAPI route has a control character in its path, so nobody is served one.
+        if _CONTROL_CHARACTER.search(path) and not _dispatches_to_flask_mount(request):
+            return _permission_denied() if username else _authentication_required()
 
         # Find validator for this route — returns None for Flask-handled routes
         validator = _find_fastapi_validator(path)

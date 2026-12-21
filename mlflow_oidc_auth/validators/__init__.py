@@ -28,6 +28,7 @@ from mlflow_oidc_auth.validators.registered_model import (
     validate_can_read_trace_artifact,
 )
 from mlflow_oidc_auth.validators.run import (
+    validate_can_create_logged_model,
     validate_can_delete_run,
     validate_can_log_metrics,
     validate_can_update_run_or_logged_model,
@@ -168,6 +169,7 @@ __all__ = [
     "validate_can_update_logged_model",
     "validate_can_read_run",
     "validate_can_update_run",
+    "validate_can_create_logged_model",
     "validate_can_delete_run",
     "validate_can_read_metric_history_bulk_interval",
     "validate_can_read_traces_from_experiment_ids",
