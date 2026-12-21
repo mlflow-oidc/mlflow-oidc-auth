@@ -97,6 +97,11 @@ OIDC_ADMIN_GROUP_NAME=<object id of the admin group>
   OIDC_ADMIN_GROUP_NAME="MLflow Admins"
   ```
 
+  > **Entra group names are not unique.** Anyone who can create a group in your tenant can create
+  > another one called "MLflow Admins", join it, and sign in as an MLflow administrator. With this
+  > plugin, restrict group creation in Entra to people you trust with that. If you cannot, use the
+  > *groups* claim with object IDs instead.
+
   The plugin reads the signed-in user's groups from Microsoft Graph (`/me/memberOf`, all pages) with
   the login's access token. A group whose name Graph does not return is skipped, so if a login is
   refused although the user is in the group, check that both permissions are granted, consented to
