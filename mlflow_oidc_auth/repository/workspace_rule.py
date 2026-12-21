@@ -14,7 +14,7 @@ from typing import Collection, Dict, Iterable, List, Optional, Set, Tuple
 
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import RESOURCE_ALREADY_EXISTS, RESOURCE_DOES_NOT_EXIST
-from sqlalchemy import or_
+from sqlalchemy import or_, true
 from sqlalchemy.exc import IntegrityError
 
 from mlflow_oidc_auth.db.models.user import SqlGroup
@@ -101,7 +101,7 @@ class WorkspaceGroupRuleRepository:
         with self.ManagedSessionMaker() as session:
             query = session.query(SqlWorkspaceGroupRule)
             if enabled_only:
-                query = query.filter(SqlWorkspaceGroupRule.enabled.is_(True))
+                query = query.filter(SqlWorkspaceGroupRule.enabled == true())
             return [r.to_mlflow_entity() for r in query.order_by(SqlWorkspaceGroupRule.id).all()]
 
     def update(self, rule_id: int, fields: Dict[str, object], *, clear_grants: bool = False) -> Tuple[WorkspaceGroupRule, List[RuleGrantChange]]:

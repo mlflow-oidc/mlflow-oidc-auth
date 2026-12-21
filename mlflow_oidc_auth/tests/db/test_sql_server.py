@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from alembic.script import ScriptDirectory
+from mlflow.exceptions import MlflowException
 from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.dialects import mssql, mysql, postgresql, sqlite
 from sqlalchemy.exc import IntegrityError
@@ -138,6 +139,43 @@ def test_no_query_locks_rows_without_the_shared_helper():
     root = Path(mlflow_oidc_auth.__file__).parent
     direct = [p.relative_to(root).as_posix() for p in root.rglob("*.py") if "tests" not in p.relative_to(root).parts and ".with_for_update(" in p.read_text()]
     assert direct == ["repository/row_locks.py"]
+
+
+def test_no_query_tests_a_boolean_with_is():
+    """``column.is_(True)`` compiles to ``IS 1``, which SQL Server rejects; ``== true()`` works everywhere."""
+    import re
+    from pathlib import Path
+
+    import mlflow_oidc_auth
+
+    root = Path(mlflow_oidc_auth.__file__).parent
+    pattern = re.compile(r"\.(is_|is_not|isnot)\((True|False)\)")
+    assert [p.name for p in root.rglob("*.py") if "tests" not in p.relative_to(root).parts and pattern.search(p.read_text())] == []
+
+
+def test_admins_are_demoted_and_deactivated_but_never_the_last_one(store):
+    for name in ("alice", "bob", "carol"):
+        store.create_user(name, name.title(), is_admin=True)
+    store.update_user("alice", is_admin=False)
+    store.update_user("bob", active=False)
+    with pytest.raises(MlflowException):
+        store.update_user("carol", is_admin=False)
+    with pytest.raises(MlflowException):
+        store.update_user("carol", active=False)
+
+
+def test_groups_grants_and_rules_are_read_and_written(store):
+    store.create_user("alice", "Alice")
+    store.create_user("svc", "Service", is_service_account=True)
+    store.populate_groups(["team"])
+    store.set_user_groups("alice", ["team"])
+    store.create_experiment_permission("1", "alice", "EDIT")
+    store.create_group_experiment_permission("team", "1", "READ")
+    assert store.get_groups_for_user("alice") == ["team"]
+    assert [d["username"] for d in store.get_group_detail("team")["members"]] == ["alice"]
+    assert store.list_workspace_group_rules(enabled_only=True) == []
+    store.delete_user("alice")
+    assert store.list_usernames() == []
 
 
 def test_a_second_writer_waits_for_the_admin_lock(store):

@@ -28,6 +28,8 @@ source writes a group under ``enforce``.
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from sqlalchemy import false
+
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE, RESOURCE_ALREADY_EXISTS, RESOURCE_DOES_NOT_EXIST, INVALID_STATE
 from sqlalchemy.exc import IntegrityError, MultipleResultsFound, NoResultFound
@@ -575,7 +577,7 @@ class GroupRepository:
             .filter(SqlUserGroup.group_id.in_(list(group_ids)))
         )
         if not include_service_accounts:
-            q = q.filter(SqlUser.is_service_account.is_(False))
+            q = q.filter(SqlUser.is_service_account == false())
         for group_id, username, display_name, managed_by in q.order_by(SqlUserGroup.id).all():
             members[group_id].append({"username": username, "display_name": display_name, "managed_by": managed_by or MANUAL})
         return members
@@ -738,7 +740,7 @@ class GroupRepository:
                         user.id: (row, user)
                         for row, user in session.query(SqlUserGroup, SqlUser)
                         .join(SqlUser, SqlUser.id == SqlUserGroup.user_id)
-                        .filter(SqlUserGroup.group_id == group.id, SqlUser.is_service_account.is_(False))
+                        .filter(SqlUserGroup.group_id == group.id, SqlUser.is_service_account == false())
                         .order_by(SqlUserGroup.id)
                         .all()
                     }

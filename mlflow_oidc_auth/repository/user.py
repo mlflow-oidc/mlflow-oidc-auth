@@ -1,6 +1,8 @@
 from datetime import datetime, timezone
 from typing import Callable, List, Optional
 
+from sqlalchemy import true
+
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import (
     INVALID_PARAMETER_VALUE,
@@ -114,7 +116,7 @@ def active_admin_ids_for_update(session):
 def active_admin_ids_query(session):
     """The locking query behind :func:`active_admin_ids_for_update`, exposed so its SQL can be
     inspected per dialect."""
-    return lock_rows(session.query(SqlUser.id).filter(SqlUser.is_admin.is_(True), SqlUser.active.is_(True)).order_by(SqlUser.id), SqlUser)
+    return lock_rows(session.query(SqlUser.id).filter(SqlUser.is_admin == true(), SqlUser.active == true()).order_by(SqlUser.id), SqlUser)
 
 
 class UserRepository:
