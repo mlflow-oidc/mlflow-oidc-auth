@@ -12,9 +12,8 @@ user, group or token without a value was refused (#544). This rebuilds the three
 
 Does nothing on any other backend.
 
-Downgrade restores the unfiltered indexes on SQL Server. It fails there if more than one row has no
-value, which is any database with two users: the previous release cannot hold those rows. The
-failure leaves the database as it was, since SQL Server rolls back the revision's DDL.
+Downgrade keeps the filtered indexes. The previous release works with them, and restoring the
+unfiltered ones would fail on any database with two users, which would block the rollback.
 """
 
 import sqlalchemy as sa
@@ -33,18 +32,13 @@ INDEXES = (
 )
 
 
-def _rebuild(filtered: bool) -> None:
+def upgrade() -> None:
     if op.get_bind().dialect.name != "mssql":
         return
     for name, table, column in INDEXES:
         op.drop_index(name, table_name=table)
-        options = {"mssql_where": sa.text(f"{column} IS NOT NULL")} if filtered else {}
-        op.create_index(name, table, [column], unique=True, **options)
-
-
-def upgrade() -> None:
-    _rebuild(filtered=True)
+        op.create_index(name, table, [column], unique=True, mssql_where=sa.text(f"{column} IS NOT NULL"))
 
 
 def downgrade() -> None:
-    _rebuild(filtered=False)
+    pass

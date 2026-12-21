@@ -115,6 +115,59 @@ def test_the_token_lock_does_not_write_the_identity_column(tmp_path):
     s.engine.dispose()
 
 
+def test_every_row_lock_reaches_sql_server(tmp_path):
+    """SQLAlchemy drops FOR UPDATE for SQL Server without a word, so the lock has to be a hint."""
+    from mlflow_oidc_auth.repository.user import active_admin_ids_query
+
+    s = SqlAlchemyStore()
+    s.init_db(_sqlite_uri(tmp_path))
+    with s.ManagedSessionMaker() as session:
+        statement = active_admin_ids_query(session).statement
+        assert "WITH (UPDLOCK, ROWLOCK)" in str(statement.compile(dialect=mssql.dialect()))
+        assert "FOR UPDATE" in str(statement.compile(dialect=postgresql.dialect()))
+        assert "UPDLOCK" not in str(statement.compile(dialect=postgresql.dialect()))
+        assert "UPDLOCK" not in str(statement.compile(dialect=sqlite.dialect()))
+    s.engine.dispose()
+
+
+def test_no_query_locks_rows_without_the_shared_helper():
+    from pathlib import Path
+
+    import mlflow_oidc_auth
+
+    root = Path(mlflow_oidc_auth.__file__).parent
+    direct = [p.relative_to(root).as_posix() for p in root.rglob("*.py") if "tests" not in p.relative_to(root).parts and ".with_for_update(" in p.read_text()]
+    assert direct == ["repository/row_locks.py"]
+
+
+def test_a_second_writer_waits_for_the_admin_lock(store):
+    """Two admins removing each other at once must not both succeed."""
+    import threading
+
+    from mlflow_oidc_auth.repository.user import active_admin_ids_for_update
+
+    if store.engine.dialect.name == "sqlite":
+        pytest.skip("SQLite has no row locks; its write lock serialises writers")
+    store.create_user("alice", "Alice", is_admin=True)
+    store.create_user("bob", "Bob", is_admin=True)
+    entered, second_read = threading.Event(), threading.Event()
+
+    def second():
+        with store.ManagedSessionMaker(read_only=False) as session:
+            entered.set()
+            active_admin_ids_for_update(session)
+            second_read.set()
+
+    waiter = threading.Thread(target=second)
+    with store.ManagedSessionMaker(read_only=False) as session:
+        active_admin_ids_for_update(session)
+        waiter.start()
+        assert entered.wait(10)
+        assert not second_read.wait(1.5), "the second transaction read the rows while the first held them"
+    assert second_read.wait(10)
+    waiter.join(10)
+
+
 def test_revision_follows_the_previous_head_and_is_the_only_head(tmp_path):
     script = ScriptDirectory.from_config(_get_alembic_config(_sqlite_uri(tmp_path)))
     assert script.get_revision(REVISION).down_revision == PREVIOUS_REVISION

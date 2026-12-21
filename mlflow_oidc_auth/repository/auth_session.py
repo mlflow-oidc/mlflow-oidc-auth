@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session
 
 from mlflow_oidc_auth.db.models import SqlAuthSession, SqlUser
 from mlflow_oidc_auth.repository.user import normalize_username
+from mlflow_oidc_auth.repository.row_locks import lock_rows
 
 # 256 bits, per the issue. ``token_urlsafe`` returns ~43 characters for 32 bytes; the column is
 # sized to 255 so the encoding is not a constraint.
@@ -357,12 +358,10 @@ class AuthSessionRepository:
                     session.execute(text(f"SET LOCAL lock_timeout = '{int(timeout)}s'"))
 
                 def _select():
-                    return (
-                        session.query(SqlAuthSession)
-                        .filter(SqlAuthSession.session_id == session_id, SqlAuthSession.revoked_at.is_(None), SqlAuthSession.expires_at > _now())
-                        .with_for_update()
-                        .one_or_none()
+                    live_row = session.query(SqlAuthSession).filter(
+                        SqlAuthSession.session_id == session_id, SqlAuthSession.revoked_at.is_(None), SqlAuthSession.expires_at > _now()
                     )
+                    return lock_rows(live_row, SqlAuthSession).one_or_none()
 
                 row = _select()
 

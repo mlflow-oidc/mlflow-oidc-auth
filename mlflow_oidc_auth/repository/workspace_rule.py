@@ -23,6 +23,7 @@ from mlflow_oidc_auth.db.models.workspace_rule import SqlWorkspaceGroupRule
 from mlflow_oidc_auth.entities.workspace_rule import RuleGrantChange, WorkspaceGroupRule
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.repository.utils import chunks as _chunks
+from mlflow_oidc_auth.repository.row_locks import lock_rows
 
 logger = get_logger()
 
@@ -239,7 +240,7 @@ class WorkspaceGroupRuleRepository:
 
         with self.ManagedSessionMaker(read_only=dry_run) as session:
             if not dry_run and expected is not None:
-                current = session.query(SqlWorkspaceGroupRule).filter(SqlWorkspaceGroupRule.id == rule_id).with_for_update().one_or_none()
+                current = lock_rows(session.query(SqlWorkspaceGroupRule).filter(SqlWorkspaceGroupRule.id == rule_id), SqlWorkspaceGroupRule).one_or_none()
                 if current is None or _semantics(current.to_mlflow_entity()) != _semantics(expected):
                     logger.info("Workspace group rule %s changed while its grants were being computed; not writing a stale plan", rule_id)
                     return []
