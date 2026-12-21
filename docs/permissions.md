@@ -372,7 +372,6 @@ and as the reviewer of an item.
 | Issues (`3.0/mlflow/issues…`) | `GET issues/<id>`, `issues/search` | READ on the experiment (search must name one) |
 | | `POST issues`, `PATCH issues/<id>` | EDIT on the experiment, plus READ on `source_run_id` if given; `created_by`, if given, must be the caller |
 | `issues/invoke`, `genai/evaluate/invoke` | start an issue-detection or evaluation job | EDIT on the experiment, READ on the experiment of every trace in `trace_ids`; for `issues/invoke`, USE on a named gateway secret (`secret_id`) or endpoint (`endpoint_name`) |
-| `scorer/invoke` | run a scorer on traces | READ on the experiment and on the experiment of every trace in `trace_ids`; EDIT on both with `log_assessments` |
 | `issues/schedule/state` (MLflow 3.18+) | recompute an experiment's issue-detection schedule state and write it back | EDIT on `experiment_id`; naming none is admin only |
 | `experiments/set-experiment-tag`, `experiments/create` with the `mlflow.issueDetection.schedule` tag (MLflow 3.18+) | save a recurring issue-detection schedule, which MLflow's scheduler runs on the model it names | as for any experiment tag or creation, plus USE on the gateway endpoint (`model.endpointName`, or `model.provider` `gateway`) or stored secret (`model.secretId`) the schedule names, as for `issues/invoke`; a value that is not a JSON object is refused |
 | Label schemas (`3.0/mlflow/label-schemas/…`) | `get`, `get-by-name`, `list` | READ on the experiment |
@@ -388,6 +387,7 @@ and as the reviewer of an item.
 | | `get-or-create-user` | EDIT on the experiment; `user` must be an existing, active, non-service account (it may be a teammate) |
 | | `items/set-status` | EDIT on the experiment and being an assigned user of the queue (MANAGE alone is not enough); `completed_by` must be the caller, and is required for `COMPLETE` / `DECLINED` |
 | UI jobs (`ajax-api/3.0/mlflow/jobs/<id>`, `jobs/cancel/<id>`) | read / cancel | READ / EDIT on the experiment recorded in the job, or else on the experiment of the run it records; admin only if neither resolves |
+| Run a scorer (`3.0/mlflow/scorer/invoke`) | `POST` | READ on the experiment and on the experiment of every trace in `trace_ids`; EDIT on both with `log_assessments` |
 | Scorer online scoring (`3.0/mlflow/scorers/online-config(s)`) | `PUT online-config` | EDIT on the experiment and on the scorer (`name`) |
 | | `GET online-configs` | READ on the experiment and on the scorer of every configuration returned for `scorer_ids` |
 | Scorer list (`3.0/mlflow/scorers/list`) | with `experiment_id` | READ on the experiment; the result then omits every scorer the caller holds `NO_PERMISSIONS` on |
