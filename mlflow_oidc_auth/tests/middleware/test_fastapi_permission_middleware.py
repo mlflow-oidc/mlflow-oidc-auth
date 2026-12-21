@@ -5,8 +5,10 @@ This module tests the OIDC-aware permission middleware for FastAPI-native routes
 (gateway invocations, OTel trace ingestion, assistant, job API) that bypass Flask.
 """
 
+import asyncio
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import quote
 
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
@@ -495,6 +497,23 @@ class TestMCPServerRegistryThroughTheMiddleware:
 # ---------------------------------------------------------------------------
 
 
+def _status_of(app, path: str) -> int:
+    """GET ``path`` (decoded) straight on the app: no route is spelled so, so there is no contract to check."""
+    sent = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http", "path": path}
+    scope |= {"raw_path": quote(path).encode(), "query_string": b"", "root_path": "", "client": ("127.0.0.1", 1), "server": ("testserver", 80)}
+    scope["headers"] = [(b"host", b"testserver"), (b"x-mlflow-experiment-id", b"42")]
+    asyncio.run(app(scope, receive, send))
+    return next(m["status"] for m in sent if m["type"] == "http.response.start")
+
+
 def _create_app_with_auth(username=None, is_admin=False, workspace=None):
     """Create a test FastAPI app with auth context and permission middleware.
 
@@ -720,20 +739,18 @@ class TestFastapiPermissionMiddlewareIntegration:
         assert response.json() == {"error_code": "PERMISSION_DENIED", "message": "Permission denied"}
 
     @pytest.mark.parametrize("is_admin", [False, True])
-    @pytest.mark.parametrize("suffix", ["%0A", "%0D", "%00", "%7F"])
+    @pytest.mark.parametrize("suffix", ["\n", "\r", "\x00", "\x7f"])
     @pytest.mark.parametrize("path", ["/v1/traces", "/ajax-api/3.0/jobs", "/ajax-api/3.0/mlflow/assistant/chat", "/gateway/my-ep/mlflow/invocations"])
     def test_a_control_character_in_a_fastapi_path_is_refused(self, path, suffix, is_admin):
         """No FastAPI route has one in its path."""
-        client = TestClient(_create_app_with_auth(username="user@example.com", is_admin=is_admin))
-        client = TestClient(client.app, raise_server_exceptions=False)
-        response = client.get(path + suffix, headers={"X-Mlflow-Experiment-Id": "42"})
+        status = _status_of(_create_app_with_auth(username="user@example.com", is_admin=is_admin), path + suffix)
         # A path that matches no FastAPI route goes to the Flask mount, which has none for it either.
-        assert not response.is_success
-        if suffix == "%0A":
-            assert response.status_code == 403
+        assert status in (403, 404)
+        if suffix == "\n":
+            assert status == 403
 
     def test_a_control_character_without_a_user_is_unauthenticated(self):
-        assert TestClient(_create_app_with_auth(username=None)).get("/v1/traces%0A").status_code == 401
+        assert _status_of(_create_app_with_auth(username=None), "/v1/traces\n") == 401
 
     def test_regular_user_otel_missing_experiment_header(self):
         """Test OTel without experiment header gets 403."""

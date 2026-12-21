@@ -278,7 +278,7 @@ exist, or an id that is present but empty, is refused with `403`.
 |---|---|---|
 | `model-versions/create` | EDIT on the registered model (`name`) | See [Creating a model version](#creating-a-model-version) |
 | `logged-models` (create) | EDIT on the experiment | EDIT on the experiment of the source run in `source_run_id`, if given (an empty value names none) |
-| `POST /v1/traces` | EDIT on the experiment in `X-Mlflow-Experiment-Id` | EDIT on the experiment of the run in `X-Mlflow-Run-Id`, if given |
+| `POST /v1/traces` | EDIT on the experiment in `X-Mlflow-Experiment-Id` | EDIT on the experiment of the run in `X-Mlflow-Run-Id`, if given, and of every trace in the export that already exists |
 | `runs/log-metric` | EDIT on the run's experiment | EDIT on the experiment of the logged model in `model_id` |
 | `runs/log-batch` | EDIT on the run's experiment | EDIT on the experiment of every logged model in `metrics[].model_id` |
 | `artifacts/presigned-upload-url` | — | EDIT on the experiment of the run (`run_id`) or logged model (`model_id`) |

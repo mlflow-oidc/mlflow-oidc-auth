@@ -15,6 +15,7 @@ It mirrors the upstream ``add_fastapi_permission_middleware`` from
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import importlib
 import json
@@ -195,6 +196,39 @@ def _get_gateway_validator(
     return validator
 
 
+def _otlp_trace_ids(body: bytes, media_type: str | None, encoding: str | None) -> list[str]:
+    """The ids of the traces an OTLP export writes spans into, read with MLflow's own decoders.
+
+    Raises:
+        Exception: Whatever the decoders raise for a body MLflow would refuse too.
+    """
+    from google.protobuf.json_format import Parse
+    from mlflow.server.otel_api import _convert_otlp_json_ids_to_base64
+    from mlflow.tracing.utils import generate_mlflow_trace_id_from_otel_trace_id
+    from mlflow.tracing.utils.otlp import decompress_otlp_body
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+
+    if encoding:
+        body = decompress_otlp_body(body, encoding.lower())
+    export = ExportTraceServiceRequest()
+    if media_type == "application/json":
+        Parse(_convert_otlp_json_ids_to_base64(body), export, ignore_unknown_fields=True)
+    else:
+        export.ParseFromString(body)
+    raw_ids = {span.trace_id for resource in export.resource_spans for scope in resource.scope_spans for span in scope.spans if span.trace_id}
+    return [generate_mlflow_trace_id_from_otel_trace_id(int.from_bytes(raw, "big")) for raw in raw_ids]
+
+
+def _experiments_of_existing_traces(body: bytes, media_type: str | None, encoding: str | None) -> set[str]:
+    """The experiments of the traces in an OTLP export that already exist."""
+    from mlflow.server.handlers import _get_tracking_store
+
+    trace_ids = _otlp_trace_ids(body, media_type, encoding)
+    store = _get_tracking_store()
+    chunks = (trace_ids[i : i + _TRACE_LOOKUP_CHUNK] for i in range(0, len(trace_ids), _TRACE_LOOKUP_CHUNK))
+    return {str(info.experiment_id) for chunk in chunks for info in store.batch_get_trace_infos(chunk)}
+
+
 def _get_otel_validator(path: str) -> Callable[[str, Request], Awaitable[bool]] | None:
     """Return an async validator for OTel trace ingestion routes.
 
@@ -202,6 +236,8 @@ def _get_otel_validator(path: str) -> Callable[[str, Request], Awaitable[bool]] 
     ``X-Mlflow-Experiment-Id`` header, and on the experiment of every run named in
     ``X-Mlflow-Run-Id``, which MLflow links the ingested traces to. Linking traces to a run
     through its own route takes the same permission. A run that cannot be resolved is refused.
+    Spans of a trace that already exists need UPDATE on that trace's experiment, as
+    ``StartTraceV3`` does.
     """
 
     async def validator(username: str, request: Request) -> bool:
@@ -218,9 +254,16 @@ def _get_otel_validator(path: str) -> Callable[[str, Request], Awaitable[bool]] 
         # An empty header names no run: MLflow links nothing then.
         run_ids = {run_id for run_id in request.headers.getlist("x-mlflow-run-id") if run_id}
         try:
-            return all(referenced_run_permission(run_id, username).can_update for run_id in run_ids)
+            if not all(referenced_run_permission(run_id, username).can_update for run_id in run_ids):
+                return False
+            media_type = (request.headers.get("content-type") or "").split(";")[0].strip()
+            if media_type not in _OTLP_MEDIA_TYPES:
+                return True  # MLflow answers 400 and stores nothing.
+            # Decoding a large export would hold up every other request on the event loop.
+            existing = await asyncio.to_thread(_experiments_of_existing_traces, await request.body(), media_type, request.headers.get("content-encoding"))
+            return all(effective_experiment_permission(e, username).permission.can_update for e in existing - {experiment_id})
         except Exception as e:
-            logger.warning("OTel validator: could not resolve the named run (%s); denying", type(e).__name__)
+            logger.warning("OTel validator: could not resolve what the export writes to (%s); denying", type(e).__name__)
             return False
 
     return validator
@@ -503,6 +546,8 @@ def _dispatches_to_flask_mount(request: Request) -> bool:
 # ---------------------------------------------------------------------------
 
 _PLUGIN_PACKAGE = "mlflow_oidc_auth"
+_OTLP_MEDIA_TYPES = ("application/x-protobuf", "application/json")
+_TRACE_LOOKUP_CHUNK = 500
 _CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
 _MATCH_ANYTHING = re.compile(r"^.*$", re.DOTALL)
 _STANDARD_MATCHES = (APIRoute.matches, Route.matches, Mount.matches)
