@@ -200,8 +200,10 @@ def _otlp_trace_ids(body: bytes, media_type: str | None, encoding: str | None) -
     """The ids of the traces an OTLP export writes spans into, read with MLflow's own decoders.
 
     Raises:
+        ValueError: More spans than MLflow takes in one export.
         Exception: Whatever the decoders raise for a body MLflow would refuse too.
     """
+    from mlflow import environment_variables
     from google.protobuf.json_format import Parse
     from mlflow.server.otel_api import _convert_otlp_json_ids_to_base64
     from mlflow.tracing.utils import generate_mlflow_trace_id_from_otel_trace_id
@@ -215,6 +217,9 @@ def _otlp_trace_ids(body: bytes, media_type: str | None, encoding: str | None) -
         Parse(_convert_otlp_json_ids_to_base64(body), export, ignore_unknown_fields=True)
     else:
         export.ParseFromString(body)
+    limit = getattr(environment_variables, "MLFLOW_OTLP_MAX_SPANS_PER_REQUEST", None)  # MLflow 3.19
+    if limit is not None and sum(len(scope.spans) for resource in export.resource_spans for scope in resource.scope_spans) > limit.get():
+        raise ValueError("too many spans in one export")
     raw_ids = {span.trace_id for resource in export.resource_spans for scope in resource.scope_spans for span in scope.spans if span.trace_id}
     return [generate_mlflow_trace_id_from_otel_trace_id(int.from_bytes(raw, "big")) for raw in raw_ids]
 

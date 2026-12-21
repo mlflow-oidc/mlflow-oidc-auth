@@ -372,6 +372,7 @@ and as the reviewer of an item.
 | Issues (`3.0/mlflow/issues…`) | `GET issues/<id>`, `issues/search` | READ on the experiment (search must name one) |
 | | `POST issues`, `PATCH issues/<id>` | EDIT on the experiment, plus READ on `source_run_id` if given; `created_by`, if given, must be the caller |
 | `issues/invoke`, `genai/evaluate/invoke` | start an issue-detection or evaluation job | EDIT on the experiment, READ on the experiment of every trace in `trace_ids`; for `issues/invoke`, USE on a named gateway secret (`secret_id`) or endpoint (`endpoint_name`) |
+| `scorer/invoke` | run a scorer on traces | READ on the experiment and on the experiment of every trace in `trace_ids`; EDIT on both with `log_assessments` |
 | `issues/schedule/state` (MLflow 3.18+) | recompute an experiment's issue-detection schedule state and write it back | EDIT on `experiment_id`; naming none is admin only |
 | `experiments/set-experiment-tag`, `experiments/create` with the `mlflow.issueDetection.schedule` tag (MLflow 3.18+) | save a recurring issue-detection schedule, which MLflow's scheduler runs on the model it names | as for any experiment tag or creation, plus USE on the gateway endpoint (`model.endpointName`, or `model.provider` `gateway`) or stored secret (`model.secretId`) the schedule names, as for `issues/invoke`; a value that is not a JSON object is refused |
 | Label schemas (`3.0/mlflow/label-schemas/…`) | `get`, `get-by-name`, `list` | READ on the experiment |

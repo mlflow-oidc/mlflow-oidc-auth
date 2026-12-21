@@ -10,6 +10,7 @@ from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE
 from mlflow.server.handlers import _get_tracking_store
 
 from mlflow_oidc_auth.utils import all_source_values, effective_experiment_permission, get_request_param_values, get_run_experiment_id
+from mlflow_oidc_auth.validators._experiment_scope import trace_ids_permission
 
 
 def validate_can_read_metric_history_bulk(username: str, run_ids: Sequence[str] | None = None) -> bool:
@@ -258,6 +259,9 @@ def validate_can_invoke_scorer(username: str) -> bool:
     selects UPDATE versus READ. The flag is caller-controlled, which is fine — it
     controls MLflow's behaviour identically, so the two stay in step, which is the whole
     point of this PR.
+
+    The same permission is needed on the experiment of every trace in ``trace_ids``, as when the
+    job is submitted directly (``job_submission``).
     """
     body = request.get_json(silent=True)
     args = body if isinstance(body, dict) else {}
@@ -274,4 +278,11 @@ def validate_can_invoke_scorer(username: str) -> bool:
         permission = effective_experiment_permission(eid, username).permission
         if not (permission.can_update if needs_update else permission.can_read):
             return False
-    return True
+    trace_ids = args.get("trace_ids") or []
+    if not isinstance(trace_ids, list) or not all(isinstance(t, str) for t in trace_ids):
+        return False
+    trace_ids = [*trace_ids, *all_source_values("trace_ids")]
+    if not trace_ids:
+        return True  # MLflow answers 400.
+    permission = trace_ids_permission(trace_ids, username)
+    return permission.can_update if needs_update else permission.can_read

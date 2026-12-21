@@ -18,6 +18,7 @@ Existing public functions (effective_*, can_*) are thin wrappers around
 resolve_permission() and remain backward-compatible.
 """
 
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Sequence
@@ -418,13 +419,18 @@ def _is_respelled_experiment_id(experiment_id: str) -> bool:
     """Whether the id is a number written differently from how MLflow writes it, such as ``"012"``.
 
     MLflow's SQL store turns the id into a number, while grants are kept under the id as MLflow
-    writes it.
+    writes it. A JSON body can also hold ``12.0`` or ``true``, which become numbers too.
     """
     value = str(experiment_id)
+    if re.fullmatch(r"0|-?[1-9][0-9]*", value):
+        return False
+    if value in ("True", "False"):
+        return True
     try:
-        return str(int(value)) != value
+        float(value)
     except ValueError:
         return False
+    return True
 
 
 def effective_experiment_permission(experiment_id: str, user: str) -> PermissionResult:

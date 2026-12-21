@@ -562,6 +562,26 @@ class TestValidateCanInvokeScorer:
 
     BODY = {"experiment_id": "exp-1", "serialized_scorer": "{}", "trace_ids": ["t1"]}
 
+    @pytest.fixture(autouse=True)
+    def traces(self):
+        with patch("mlflow_oidc_auth.validators.stuff.trace_ids_permission", return_value=get_permission("EDIT")) as mock:
+            yield mock
+
+    @pytest.mark.parametrize(
+        "on_traces, log_assessments, allowed", [("NO_PERMISSIONS", False, False), ("READ", False, True), ("READ", True, False), ("EDIT", True, True)]
+    )
+    def test_the_traces_need_the_permission_too(self, flask_app: Flask, traces, on_traces, log_assessments, allowed) -> None:
+        traces.return_value = get_permission(on_traces)
+        body = dict(self.BODY, trace_ids=["t1", "t2"], log_assessments=log_assessments)
+        with flask_app.test_request_context("/?trace_ids=t3", method="POST", json=body), self._perm("EDIT"):
+            assert validate_can_invoke_scorer("bob") is allowed
+        assert set(traces.call_args.args[0]) == {"t1", "t2", "t3"}
+
+    @pytest.mark.parametrize("trace_ids", ["t1", {"t1": 1}, [["t1"]], [1], [None]])
+    def test_trace_ids_must_be_a_list_of_strings(self, flask_app: Flask, trace_ids) -> None:
+        with flask_app.test_request_context("/", method="POST", json=dict(self.BODY, trace_ids=trace_ids)), self._perm("EDIT"):
+            assert validate_can_invoke_scorer("bob") is False
+
     def _perm(self, name):
         return patch(
             "mlflow_oidc_auth.validators.stuff.effective_experiment_permission",

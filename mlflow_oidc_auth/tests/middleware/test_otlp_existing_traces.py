@@ -111,3 +111,14 @@ def test_an_export_that_cannot_be_read_is_not_passed_on(client, experiments):
 def test_a_failed_lookup_refuses_the_export(client, experiments, store):
     with patch.object(store, "batch_get_trace_infos", side_effect=RuntimeError("database is locked")):
         assert _send(client, experiments[0], _export(NEW)).status_code == 403
+
+
+def test_an_export_over_mlflows_span_limit_is_refused_before_any_lookup(client, experiments, store, monkeypatch):
+    from mlflow import environment_variables
+
+    if not hasattr(environment_variables, "MLFLOW_OTLP_MAX_SPANS_PER_REQUEST"):
+        pytest.skip("this MLflow has no span limit")
+    monkeypatch.setenv("MLFLOW_OTLP_MAX_SPANS_PER_REQUEST", "1")
+    with patch.object(store, "batch_get_trace_infos") as lookup:
+        assert _send(client, experiments[0], _export(NEW, EXISTING)).status_code == 403
+    lookup.assert_not_called()

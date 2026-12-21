@@ -16,7 +16,7 @@ def everything_else_is_allowed():
         yield
 
 
-@pytest.mark.parametrize("experiment_id", ["012", " 12", "12 ", "+12", "1_2", "\u0661\u0662", "00", "-0"])
+@pytest.mark.parametrize("experiment_id", ["012", " 12", "12 ", "+12", "1_2", "\u0661\u0662", "00", "-0", "12.0", 12.0, 1.0, True, "True", "1e1"])
 def test_another_spelling_gets_nothing(experiment_id):
     assert not permissions.effective_experiment_permission(experiment_id, "u").permission.can_read
     assert not permissions.effective_scorer_permission(experiment_id, "s", "u").permission.can_read
