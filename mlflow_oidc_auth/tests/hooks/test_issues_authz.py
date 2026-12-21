@@ -697,7 +697,16 @@ def test_issue_detection_run_routes(shared_gateway_denied, prefix):
 
 # --- the tags MLflow records about a schedule --------------------------------------------------
 @pytest.mark.parametrize("prefix", PREFIXES)
-@pytest.mark.parametrize("key", ["mlflow.issueDetection.scheduleOwner", "mlflow.issuedetection.scheduleowner", " mlflow.issueDetection.scheduleOwner "])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "mlflow.issueDetection.scheduleOwner",
+        "mlflow.issuedetection.scheduleowner",
+        " mlflow.issueDetection.scheduleOwner ",
+        "mlflow.issueDetection.scheduleOwn\u00e9r",
+        "mlflow.issueDetection.schedule\u200bOwner",
+    ],
+)
 def test_the_schedule_owner_is_never_the_callers_to_write(prefix, key):
     """A scheduled run calls its gateway endpoint as the user this tag names."""
     owner = '{"version": 1, "username": "admin@example.com", "endpointName": "shared-endpoint"}'
@@ -708,7 +717,16 @@ def test_the_schedule_owner_is_never_the_callers_to_write(prefix, key):
     assert allowed(hook(f"{prefix}/2.0/mlflow/experiments/set-experiment-tag", "POST", ADMIN, body=tag))
 
 
-@pytest.mark.parametrize("key", ["MLFLOW.issueDetection.schedule", "mlflow.issueDetection.schedule ", " mlflow.issuedetection.schedule"])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "MLFLOW.issueDetection.schedule",
+        "mlflow.issueDetection.schedule ",
+        " mlflow.issuedetection.schedule",
+        "mlflow.issueDetection.schedul\u00e9",
+        "\uff4dlflow.issueDetection.schedule",
+    ],
+)
 def test_another_spelling_of_the_schedule_tag_is_checked_too(shared_gateway_denied, key):
     """MySQL and SQL Server would store it over the schedule itself."""
     value = _schedule({"endpointName": "shared-endpoint"})

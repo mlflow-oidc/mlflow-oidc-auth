@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+import unicodedata
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -174,8 +175,19 @@ _SCHEDULE_OWNER_TAG = "mlflow.issueDetection.scheduleOwner"
 _SCHEDULE_STATE_TAG = "mlflow.issueDetection.scheduleState"
 
 
+def _fold(key: object) -> str:
+    """``key`` as the loosest supported database compares it.
+
+    MySQL's default collation ignores case, accents, invisible characters and compatibility forms,
+    and SQL Server ignores case and trailing spaces, so a write under such a spelling can land on
+    the stored tag.
+    """
+    decomposed = unicodedata.normalize("NFKD", str(key))
+    return "".join(c for c in decomposed if unicodedata.category(c) not in ("Mn", "Me", "Cf", "Cc")).casefold().strip()
+
+
 def _server_written_tags() -> frozenset[str]:
-    """The schedule tags only MLflow itself may write, lower-cased.
+    """The schedule tags only MLflow itself may write, folded.
 
     The owner is refused on every MLflow, so a value stored before an upgrade to 3.19 cannot name
     someone else afterwards. The state is refused from 3.19, where MLflow's own auth plugin does.
@@ -185,16 +197,13 @@ def _server_written_tags() -> frozenset[str]:
     tags = {_SCHEDULE_OWNER_TAG}
     if hasattr(mlflow_tags, "MLFLOW_ISSUE_DETECTION_SCHEDULE_OWNER"):
         tags.add(_SCHEDULE_STATE_TAG)
-    return frozenset(tag.lower() for tag in tags)
+    return frozenset(_fold(tag) for tag in tags)
 
 
 def names_server_written_tag(keys: Iterable[object]) -> bool:
-    """Whether any of ``keys`` is a schedule tag only the server may write.
-
-    Compared ignoring case and surrounding whitespace, as MySQL and SQL Server compare tag keys.
-    """
+    """Whether any of ``keys`` is, or is stored as, a schedule tag only the server may write."""
     protected = _server_written_tags()
-    return any(str(key).strip().lower() in protected for key in keys)
+    return any(_fold(key) in protected for key in keys)
 
 
 def experiment_tag_keys(tags: object) -> list:
@@ -361,9 +370,8 @@ def detection_schedules_permitted(raw_values: Iterable[object], username: str) -
 
 
 def is_detection_schedule_tag(key: object) -> bool:
-    """Whether ``key`` reaches the schedule tag: MySQL and SQL Server compare tag keys ignoring case
-    and trailing spaces, so a write under another spelling can replace the stored schedule."""
-    return str(key).strip().lower() == DETECTION_SCHEDULE_TAG.lower()
+    """Whether ``key`` is, or is stored as, the schedule tag (see :func:`_fold`)."""
+    return _fold(key) == _fold(DETECTION_SCHEDULE_TAG)
 
 
 def detection_schedule_values_in_tags(tags: object) -> list:

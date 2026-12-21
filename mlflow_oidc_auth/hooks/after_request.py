@@ -790,7 +790,7 @@ def _filter_list_scorers(resp: Response) -> None:
         return
 
     ctx = _request_grant_context(get_fastapi_username())
-    body = resp.json or {}
+    body = resp.json if isinstance(resp.json, dict) else {}
 
     def readable(row: Any) -> bool:
         if not isinstance(row, dict) or row.get("experiment_id") is None or not row.get("scorer_name"):
@@ -798,7 +798,8 @@ def _filter_list_scorers(resp: Response) -> None:
         return _can_read_listed_scorer(ctx, str(row["experiment_id"]), row["scorer_name"])
 
     kept = [row for row in body.get("scorers") or [] if readable(row)]
-    resp.data = json.dumps({"scorers": kept} if kept else {})
+    rest = {key: value for key, value in body.items() if key != "scorers"}
+    resp.data = json.dumps({"scorers": kept, **rest} if kept else rest)
 
 
 def _filter_list_gateway_endpoints(resp: Response) -> None:
