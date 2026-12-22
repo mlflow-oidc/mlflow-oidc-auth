@@ -225,6 +225,8 @@ from mlflow_oidc_auth.validators import (
     validate_can_read_trace,
     validate_can_update_trace_from_experiment_id,
     validate_can_update_trace_from_run_id,
+    validate_can_change_trace_tag,
+    validate_can_end_trace,
     validate_can_update_trace,
     validate_can_delete_traces_from_experiment_id,
     validate_can_start_trace_v3,
@@ -412,10 +414,10 @@ BEFORE_REQUEST_HANDLERS = {
     BatchGetTraces: validate_can_read_traces_from_trace_ids,
     BatchGetTraceInfos: validate_can_read_traces_from_trace_ids,
     # Writes on an existing trace require UPDATE on its experiment:
-    SetTraceTag: validate_can_update_trace,
-    SetTraceTagV3: validate_can_update_trace,
-    DeleteTraceTag: validate_can_update_trace,
-    DeleteTraceTagV3: validate_can_update_trace,
+    SetTraceTag: validate_can_change_trace_tag,
+    SetTraceTagV3: validate_can_change_trace_tag,
+    DeleteTraceTag: validate_can_change_trace_tag,
+    DeleteTraceTagV3: validate_can_change_trace_tag,
     CreateAssessment: validate_can_update_trace,
     UpdateAssessment: validate_can_update_trace,
     DeleteAssessment: validate_can_update_trace,
@@ -427,7 +429,7 @@ BEFORE_REQUEST_HANDLERS = {
     StartTrace: validate_can_update_trace_from_experiment_id,
     StartTraceV3: validate_can_start_trace_v3,
     # Ending a v2 trace (PATCH /traces/<request_id>) mutates that trace.
-    EndTrace: validate_can_update_trace,
+    EndTrace: validate_can_end_trace,
     # Deletes require DELETE on the trace's experiment:
     DeleteTraces: validate_can_delete_traces_from_experiment_id,
     DeleteTracesV3: validate_can_delete_traces_from_experiment_id,

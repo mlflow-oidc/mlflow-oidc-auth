@@ -37,7 +37,7 @@ class _FakeTrackingStore:
         return SimpleNamespace(info=SimpleNamespace(experiment_id=EXPERIMENT_ID, run_id=run_id))
 
     def get_trace_info(self, trace_id):
-        return SimpleNamespace(experiment_id=EXPERIMENT_ID, trace_id=trace_id)
+        return SimpleNamespace(experiment_id=EXPERIMENT_ID, trace_id=trace_id, tags={})
 
     def get_logged_model(self, model_id):
         return SimpleNamespace(experiment_id=EXPERIMENT_ID, model_id=model_id)
