@@ -38,6 +38,8 @@ from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.db.models import SqlGroup, SqlUser, SqlUserGroup
 from mlflow_oidc_auth.entities import User
 from mlflow_oidc_auth.logger import get_logger
+from mlflow_oidc_auth.permission_kinds import GrantKind
+from mlflow_oidc_auth.utils.grant_workspace import grant_workspace_condition
 from mlflow_oidc_auth.ownership import MANUAL, Enforcement, OwnershipDecision, evaluate_group_write, evaluate_write
 from mlflow_oidc_auth.repository.utils import get_group, get_user
 
@@ -507,6 +509,41 @@ class GroupRepository:
                 .all()
             )
             return [r[0] for r in rows]
+
+    def names_by_ids(self, group_ids: List[int]) -> Dict[int, str]:
+        """The names of the groups with the given ids; an id without a group is left out."""
+        with self._Session() as session:
+            rows = session.query(SqlGroup.id, SqlGroup.group_name).filter(SqlGroup.id.in_(group_ids)).all()
+            return {row[0]: row[1] for row in rows}
+
+    def list_user_groups_holding(self, kind: GrantKind, key: Tuple[str, ...], username: str, permission: str) -> List[str]:
+        """The user's groups whose direct grant on one resource is ``permission``.
+
+        For display only: no permission check reads it.
+
+        Parameters:
+            kind: The resource's grant kind.
+            key: The values of ``kind.key_columns`` naming the resource.
+            username: The user.
+            permission: The permission the grant must hold.
+
+        Returns:
+            The group names, sorted. Grants on workspace-scoped resources count only in the
+            request's grant workspace, as they do in the permission checks.
+        """
+        model = kind.group_model
+        with self._Session() as session:
+            query = (
+                session.query(SqlGroup.group_name)
+                .join(SqlUserGroup, SqlGroup.id == SqlUserGroup.group_id)
+                .join(SqlUser, SqlUser.id == SqlUserGroup.user_id)
+                .join(model, model.group_id == SqlGroup.id)
+                .filter(SqlUser.username == username, model.permission == permission)
+                .filter(*(getattr(model, column) == value for column, value in zip(kind.key_columns, key, strict=True)))
+            )
+            if kind.workspace_scoped:
+                query = query.filter(grant_workspace_condition(model.workspace))
+            return sorted({row[0] for row in query.all()})
 
     def list_group_ids_for_user(self, username: str) -> List[int]:
         """

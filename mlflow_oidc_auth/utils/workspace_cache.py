@@ -103,7 +103,7 @@ def _current_generation() -> Any:
     return _GUARD.current()
 
 
-def get_workspace_permission_cached(username: str, workspace: str) -> Permission | None:
+def get_workspace_permission_cached(username: str, workspace: str, *, warn_when_missing: bool = True) -> Permission | None:
     """Get effective workspace permission for a user, with caching.
 
     Returns None if the user has no workspace permission, or if the lookup failed (fail
@@ -114,6 +114,7 @@ def get_workspace_permission_cached(username: str, workspace: str) -> Permission
     Parameters:
         username: The username to look up.
         workspace: The workspace name.
+        warn_when_missing: Whether holding nothing is logged as a warning; False where the name is only asked about.
 
     Returns:
         Permission object or None if no permission found.
@@ -137,7 +138,7 @@ def get_workspace_permission_cached(username: str, workspace: str) -> Permission
     # - moved after the write: delete what we wrote. An invalidation that bumps only after
     #   this last check also deletes only after it, so it removes our entry itself.
     generation = _current_generation()
-    perm, errored = _resolve_workspace_permission(username, workspace)
+    perm, errored = _resolve_workspace_permission(username, workspace, **({} if warn_when_missing else {"warn_when_missing": False}))
     if errored:
         return None
     target = grants if perm is not None else denials
@@ -256,7 +257,7 @@ def _lookup_workspace_permission(username: str, workspace: str) -> Permission | 
     return _resolve_workspace_permission(username, workspace)[0]
 
 
-def _resolve_workspace_permission(username: str, workspace: str) -> tuple[Permission | None, bool]:
+def _resolve_workspace_permission(username: str, workspace: str, *, warn_when_missing: bool = True) -> tuple[Permission | None, bool]:
     """Resolve a workspace permission, reporting whether any source failed.
 
     The source walk is ``grant_context.resolve_workspace_permission`` (issue #460). A source that
@@ -267,9 +268,10 @@ def _resolve_workspace_permission(username: str, workspace: str) -> tuple[Permis
     Parameters:
         username: The username to look up.
         workspace: The workspace name.
+        warn_when_missing: Whether holding nothing is logged as a warning.
 
     Returns:
         ``(permission, errored)``. ``errored`` True means the result must not be cached;
         the permission is then always None.
     """
-    return resolve_workspace_permission(username, workspace, config.PERMISSION_SOURCE_ORDER)
+    return resolve_workspace_permission(username, workspace, config.PERMISSION_SOURCE_ORDER, warn_when_missing=warn_when_missing)

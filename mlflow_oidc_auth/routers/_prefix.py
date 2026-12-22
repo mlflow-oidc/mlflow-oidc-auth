@@ -43,6 +43,7 @@ def to_ajax_path(path: str) -> Optional[str]:
 
 
 EXPERIMENT_PERMISSIONS_ROUTER_PREFIX = _get_rest_path("/mlflow/permissions/experiments")
+EFFECTIVE_PERMISSION_ROUTER_PREFIX = _get_rest_path("/mlflow/permissions/effective")
 GROUP_PERMISSIONS_ROUTER_PREFIX = _get_rest_path("/mlflow/permissions/groups")
 PROMPT_PERMISSIONS_ROUTER_PREFIX = _get_rest_path("/mlflow/permissions/prompts")
 REGISTERED_MODEL_PERMISSIONS_ROUTER_PREFIX = _get_rest_path("/mlflow/permissions/registered-models")

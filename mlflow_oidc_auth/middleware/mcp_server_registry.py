@@ -219,7 +219,7 @@ def can_search_mcp_servers(username: str) -> bool:
     return grants_read(permission)
 
 
-def _may_read(name: str, username: str) -> bool:
+def may_read_mcp_server(name: str, username: str) -> bool:
     """Whether ``username`` may read MCP server ``name``.
 
     With workspaces disabled the registry is readable by every authenticated user, as it was before
@@ -284,7 +284,7 @@ def get_mcp_server_validator(path: str) -> Callable[[str, Request], Awaitable[bo
             request.state.mcp_server_can_update_existing_recheck = _recheck(name, username, auth_context)
             return can_create_mcp_server(username)
         if route.action in (READ, READ_SERVER):
-            return _may_read(name, username)
+            return may_read_mcp_server(name, username)
         if route.action == UPDATE:
             return can_update_mcp_server(name, username)
         if route.action in (DELETE, DELETE_SERVER):
@@ -337,7 +337,7 @@ def _filter_search_body(username: str, body: bytes, list_key: str, name_key: str
             continue
         if name not in cache:
             try:
-                cache[name] = effective_mcp_server_permission(name, username).permission if _may_read(name, username) else None
+                cache[name] = effective_mcp_server_permission(name, username).permission if may_read_mcp_server(name, username) else None
             except Exception as e:
                 logger.error("MCP server registry: permission check failed: %s", type(e).__name__)
                 cache[name] = None
