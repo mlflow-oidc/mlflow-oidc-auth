@@ -37,6 +37,7 @@ from mlflow_oidc_auth.entities.gateway_model_definition import (
 )
 from mlflow_oidc_auth.entities.gateway_secret import GatewaySecretGroupRegexPermission
 from mlflow_oidc_auth.entities.workspace_rule import RuleGrantChange, WorkspaceGroupRule
+from mlflow_oidc_auth.permission_kinds import GrantKind
 from mlflow_oidc_auth.repository import (
     ExperimentPermissionGroupRegexRepository,
     ExperimentPermissionGroupRepository,
@@ -837,6 +838,14 @@ class SqlAlchemyStore:
 
     def get_groups_for_user(self, username: str) -> List[str]:
         return self.group_repo.list_groups_for_user(username)
+
+    def get_group_names_by_ids(self, group_ids: List[int]) -> Dict[int, str]:
+        """The names of the groups with the given ids; an id without a group is left out."""
+        return self.group_repo.names_by_ids(group_ids)
+
+    def list_user_groups_holding(self, kind: GrantKind, key: Tuple[str, ...], username: str, permission: str) -> List[str]:
+        """The user's groups whose direct grant on one resource is ``permission``; see ``GroupRepository``."""
+        return self.group_repo.list_user_groups_holding(kind, key, username, permission)
 
     def get_groups_ids_for_user(self, username: str) -> List[int]:
         return self.group_repo.list_group_ids_for_user(username)

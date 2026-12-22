@@ -4,6 +4,29 @@
  */
 
 export interface paths {
+    "/api/2.0/mlflow/permissions/effective": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a user's effective permission on a resource
+         * @description The permission requests are judged by, and the grant, workspace or default that decided it.
+         *
+         *     The answer is for a request with the same ``X-MLFLOW-WORKSPACE`` header. A caller who is not an
+         *     administrator gets the same answer for a resource they cannot read and one that does not exist.
+         */
+        get: operations["get_effective_permission_api_2_0_mlflow_permissions_effective_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/2.0/mlflow/permissions/experiments": {
         parameters: {
             query?: never;
@@ -4107,6 +4130,65 @@ export interface components {
             deleted_runs: components["schemas"]["DeletedRun"][];
         };
         /**
+         * EffectivePermission
+         * @description What a user may do on one resource, and what decided it.
+         */
+        EffectivePermission: {
+            /**
+             * Groups
+             * @description The user's groups holding the deciding grant, for a group source; the group whose pattern decided, for a group-regex source
+             */
+            groups?: string[];
+            /**
+             * Inherited From Experiment
+             * @description The scorer has no grant of its own and follows its experiment
+             * @default false
+             */
+            inherited_from_experiment?: boolean;
+            /**
+             * Pattern
+             * @description The deciding pattern, for a regex source; a group's pattern is shown to administrators only
+             */
+            pattern?: string | null;
+            /**
+             * Permission
+             * @description The effective permission; NO_PERMISSIONS when access is denied
+             */
+            permission: string;
+            /** Resource Id */
+            resource_id: string;
+            /**
+             * Resource Type
+             * @enum {string}
+             */
+            resource_type: "experiment" | "registered_model" | "prompt" | "scorer" | "gateway_endpoint" | "gateway_secret" | "gateway_model_definition" | "mcp_server" | "skill" | "workspace";
+            /**
+             * Scorer Name
+             * @description The scorer, when resource_type is scorer
+             */
+            scorer_name?: string | null;
+            /**
+             * Source
+             * @description What decided the permission. Null when a non-admin caller cannot read the resource, whether or not it exists, and when the deciding grant could not be determined.
+             */
+            source?: ("admin" | "user" | "group" | "regex" | "group-regex" | "workspace" | "default" | "deactivated") | null;
+            /**
+             * Username
+             * @description The user the answer is about
+             */
+            username: string;
+            /**
+             * Workspace
+             * @description The workspace whose permission decided, for a workspace source
+             */
+            workspace?: string | null;
+            /**
+             * Workspace Source
+             * @description What decided the permission on that workspace; groups and pattern then describe it. Null when that permission does not apply.
+             */
+            workspace_source?: ("admin" | "user" | "group" | "regex" | "group-regex" | "workspace" | "default" | "deactivated") | null;
+        };
+        /**
          * ExperimentPermission
          * @description Model for creating or updating an experiment permission.
          *
@@ -6683,6 +6765,65 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    get_effective_permission_api_2_0_mlflow_permissions_effective_get: {
+        parameters: {
+            query: {
+                /** @description The kind of resource */
+                resource_type: "experiment" | "registered_model" | "prompt" | "scorer" | "gateway_endpoint" | "gateway_secret" | "gateway_model_definition" | "mcp_server" | "skill" | "workspace";
+                /** @description The experiment ID for experiments and scorers, else the resource's name */
+                resource_id: string;
+                /** @description The scorer's name; required for scorers only */
+                scorer_name?: string | null;
+                /** @description The user to ask about; the caller when omitted. Administrators only. */
+                username?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EffectivePermission"];
+                };
+            };
+            /** @description scorer_name is missing or not applicable, or workspaces are disabled */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden - only administrators may ask about another user */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The user does not exist (administrators only) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_experiments_api_2_0_mlflow_permissions_experiments_get: {
         parameters: {
             query?: {
