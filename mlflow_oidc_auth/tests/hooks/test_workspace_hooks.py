@@ -1386,7 +1386,7 @@ class TestValidateCanUpdateWorkspaceManage:
         from mlflow_oidc_auth.permissions import MANAGE
 
         _app = self._make_flask_app()
-        with _app.test_request_context("/api/3.0/mlflow/workspaces/ws1", method="PUT"):
+        with _app.test_request_context("/api/3.0/mlflow/workspaces/ws1", method="PATCH", json={"description": "new"}):
             mock_ctx = AuthContext(username="manager", is_admin=False, workspace=None)
             with (
                 patch(

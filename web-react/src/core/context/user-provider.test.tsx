@@ -16,6 +16,7 @@ describe("UserProvider", () => {
         groups: [],
         id: 1,
         is_service_account: false,
+        can_create_workspaces: false,
       } as CurrentUser,
       isLoading: false,
       error: null,

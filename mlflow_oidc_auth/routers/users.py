@@ -32,6 +32,7 @@ from mlflow_oidc_auth.models.user import (
     UserSessionListResponse,
     UserTokenCreatedResponse,
     UserTokenListResponse,
+    WorkspaceCreatorRequest,
 )
 from mlflow_oidc_auth.orphans import delete_user_reporting_orphans, report_orphans
 from mlflow_oidc_auth.ownership import MANUAL, OWNER_PATTERN
@@ -66,6 +67,7 @@ USERNAME = "/{username}"
 USERS_DETAILS = "/details"
 USERS_NAMES = "/names"
 USER_ACTIVE = "/{username}/active"
+USER_CAN_CREATE_WORKSPACES = "/{username}/can-create-workspaces"
 USER_SESSIONS = "/{username}/sessions"
 USER_SESSION = "/{username}/sessions/{session_pk}"
 USER_IDENTITIES = "/{username}/identities"
@@ -80,7 +82,7 @@ USER_TOKEN_OF = "/{username}/tokens/{token_id}"
 DEFAULT_TOKEN_LIFETIME = timedelta(days=365)
 
 #: Fields of each object returned by ``GET /users/details`` and ``PATCH /users/{username}/active``.
-USER_DETAIL_FIELDS = ("username", "display_name", "is_admin", "is_service_account", "active", "managed_by", "service_account_source")
+USER_DETAIL_FIELDS = ("username", "display_name", "is_admin", "is_service_account", "active", "managed_by", "service_account_source", "can_create_workspaces")
 
 
 def _parse_expiration(value: Optional[str]) -> datetime:
@@ -797,6 +799,36 @@ async def set_user_active(
     return JSONResponse(content={key: updated[key] for key in USER_DETAIL_FIELDS})
 
 
+@users_router.put(
+    USER_CAN_CREATE_WORKSPACES,
+    response_model=UserDetail,
+    summary="Let a user create workspaces",
+    description="Lets a user who is not an administrator create workspaces, or stops letting them. They get MANAGE on the workspaces they "
+    "create and nothing on any other. Turning it off keeps their grants. Admins only.",
+)
+def set_can_create_workspaces(
+    username: str,
+    body: WorkspaceCreatorRequest = Body(...),
+    admin_username: str = Depends(check_admin_permission),
+) -> JSONResponse:
+    """Set whether a user may create workspaces (#539).
+
+    Raises:
+        HTTPException: 404 for an unknown user.
+    """
+    target = _require_user_detail(username)["username"]
+    if store.set_can_create_workspaces(target, body.can_create_workspaces):
+        emit_audit_event(
+            "user.can_create_workspaces",
+            actor=admin_username,
+            resource_type="user",
+            resource_id=target,
+            detail={"allowed": body.can_create_workspaces},
+        )
+    updated = _require_user_detail(target)
+    return JSONResponse(content={key: updated[key] for key in USER_DETAIL_FIELDS})
+
+
 def _require_user_detail(username: str) -> dict:
     detail = store.get_user_detail(username)
     if detail is None:
@@ -914,6 +946,7 @@ async def get_current_user_information(
             display_name=user.display_name,
             is_admin=bool(user.is_admin),
             is_service_account=bool(user.is_service_account),
+            can_create_workspaces=bool(user.can_create_workspaces),
             groups=[GroupRecord(**g.to_json()) for g in (user.groups or [])],
         )
     except Exception as e:
@@ -959,6 +992,7 @@ async def get_user_information(username: str, admin_username: str = Depends(chec
             display_name=user.display_name,
             is_admin=bool(user.is_admin),
             is_service_account=bool(user.is_service_account),
+            can_create_workspaces=bool(user.can_create_workspaces),
             groups=[GroupRecord(**g.to_json()) for g in (user.groups or [])],
         )
     except Exception as e:

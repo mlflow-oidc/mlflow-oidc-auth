@@ -78,3 +78,13 @@ export const setUserActive = async (
     path: { username },
     body: { active, admin_override: adminOverride },
   });
+
+/** Lets a user who is not an administrator create workspaces, or stops letting them. Admins only. */
+export const setCanCreateWorkspaces = async (
+  username: string,
+  allowed: boolean,
+): Promise<UserDetails> =>
+  apiRequest("put", "/api/2.0/mlflow/users/{username}/can-create-workspaces", {
+    path: { username },
+    body: { can_create_workspaces: allowed },
+  });

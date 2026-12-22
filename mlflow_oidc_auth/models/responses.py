@@ -174,6 +174,7 @@ class CurrentUserProfile(ResponseModel):
     is_admin: bool = Field(..., description="Whether the user is an administrator")
     is_service_account: bool = Field(..., description="Whether the user is a service account")
     username: str = Field(..., description="Username")
+    can_create_workspaces: bool = Field(False, description="Whether an administrator lets the user create workspaces; administrators always may")
 
 
 class RegisteredModelListItem(ResponseModel):

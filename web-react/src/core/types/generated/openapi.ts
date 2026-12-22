@@ -2515,6 +2515,26 @@ export interface paths {
         patch: operations["set_user_active_api_2_0_mlflow_users__username__active_patch"];
         trace?: never;
     };
+    "/api/2.0/mlflow/users/{username}/can-create-workspaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Let a user create workspaces
+         * @description Lets a user who is not an administrator create workspaces, or stops letting them. They get MANAGE on the workspaces they create and nothing on any other. Turning it off keeps their grants. Admins only.
+         */
+        put: operations["set_can_create_workspaces_api_2_0_mlflow_users__username__can_create_workspaces_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/2.0/mlflow/users/{username}/identities": {
         parameters: {
             query?: never;
@@ -4032,6 +4052,12 @@ export interface components {
          *     small and avoid heavy DB loads on common UI calls.
          */
         CurrentUserProfile: {
+            /**
+             * Can Create Workspaces
+             * @description Whether an administrator lets the user create workspaces; administrators always may
+             * @default false
+             */
+            can_create_workspaces: boolean;
             /**
              * Display Name
              * @description Display name
@@ -5964,6 +5990,11 @@ export interface components {
         UserDetail: {
             /** Active */
             active: boolean;
+            /**
+             * Can Create Workspaces
+             * @description Whether an administrator lets the user create workspaces; administrators always may
+             */
+            can_create_workspaces: boolean;
             /** Display Name */
             display_name: string;
             /** Is Admin */
@@ -6405,6 +6436,17 @@ export interface components {
              * @description New URL endpoint for the webhook
              */
             url?: string | null;
+        };
+        /**
+         * WorkspaceCreatorRequest
+         * @description ``PUT /users/{username}/can-create-workspaces``.
+         */
+        WorkspaceCreatorRequest: {
+            /**
+             * Can Create Workspaces
+             * @description Whether the user may create workspaces
+             */
+            can_create_workspaces: boolean;
         };
         /**
          * WorkspaceGroupPermissionRequest
@@ -16720,6 +16762,55 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["UserActiveRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserDetail"];
+                };
+            };
+            /** @description Forbidden - Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_can_create_workspaces_api_2_0_mlflow_users__username__can_create_workspaces_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                username: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceCreatorRequest"];
             };
         };
         responses: {

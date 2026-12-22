@@ -1032,6 +1032,7 @@ for the next page, or `null` when this page was the last:
 |--------|------|------|---------|
 | GET | `/api/2.0/mlflow/users/details` | Admin | Users with lifecycle state. Optional `service=true\|false` filter; omit it for both |
 | PATCH | `/api/2.0/mlflow/users/{username}/active` | Admin | Deactivate or reactivate a user |
+| PUT | `/api/2.0/mlflow/users/{username}/can-create-workspaces` | Admin | Let a user [create workspaces](workspaces#who-can-create-a-workspace), or stop letting them: `{"can_create_workspaces": true}` |
 | GET | `/api/2.0/mlflow/users/{username}/sessions` | Admin | The user's live sessions |
 | DELETE | `/api/2.0/mlflow/users/{username}/sessions/{pk}` | Admin | Revoke one of the user's sessions |
 | DELETE | `/api/2.0/mlflow/users/{username}/sessions` | Admin | Revoke all of the user's sessions |
@@ -1041,7 +1042,7 @@ for the next page, or `null` when this page was the last:
 return `string[]` — also when paged (see [Pagination and search](#pagination-and-search)).
 
 **`GET /api/2.0/mlflow/users/details` response** (ordered by creation). `PATCH .../active`
-returns one such object:
+and `PUT .../can-create-workspaces` return one such object:
 ```json
 [
   {
@@ -1050,7 +1051,9 @@ returns one such object:
     "is_admin": false,
     "is_service_account": false,
     "active": true,
-    "managed_by": "scim"
+    "managed_by": "scim",
+    "service_account_source": null,
+    "can_create_workspaces": false
   }
 ]
 ```

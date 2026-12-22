@@ -85,6 +85,7 @@ describe("Sidebar", () => {
             groups: [],
             id: 1,
             is_service_account: false,
+            can_create_workspaces: false,
           }}
           isOpen={true}
           toggleSidebar={() => {}}
@@ -108,6 +109,7 @@ describe("Sidebar", () => {
             groups: [],
             id: 2,
             is_service_account: false,
+            can_create_workspaces: false,
           }}
           isOpen={true}
           toggleSidebar={() => {}}

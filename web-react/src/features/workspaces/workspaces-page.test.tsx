@@ -1,5 +1,5 @@
 import React from "react";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import WorkspacesPage from "./workspaces-page";
@@ -49,7 +49,7 @@ const mockUseSearch: Mock<
 
 const mockUseUser: Mock<
   () => {
-    currentUser: { is_admin: boolean } | null;
+    currentUser: { is_admin: boolean; can_create_workspaces?: boolean } | null;
     isLoading: boolean;
     error: Error | null;
     refresh: () => void;
@@ -161,8 +161,18 @@ vi.mock("../../shared/components/icon-button", () => ({
 }));
 
 vi.mock("./components/create-workspace-modal", () => ({
-  CreateWorkspaceModal: ({ isOpen }: { isOpen: boolean }) =>
-    isOpen ? <div data-testid="create-workspace-modal" /> : null,
+  CreateWorkspaceModal: ({
+    isOpen,
+    canSetStorage,
+  }: {
+    isOpen: boolean;
+    canSetStorage: boolean;
+  }) =>
+    isOpen ? (
+      <div data-testid="create-workspace-modal">
+        {canSetStorage ? "with storage" : "without storage"}
+      </div>
+    ) : null,
 }));
 
 vi.mock("./components/edit-workspace-modal", () => ({
@@ -237,6 +247,31 @@ describe("WorkspacesPage", () => {
 
     renderPage();
     expect(screen.getByText("Loading...")).toBeInTheDocument();
+  });
+
+  it.each([
+    [{ is_admin: false, can_create_workspaces: false }, null],
+    [{ is_admin: false, can_create_workspaces: true }, "without storage"],
+    [{ is_admin: true, can_create_workspaces: false }, "with storage"],
+  ])("offers creating a workspace to %o: %s", (currentUser, modal) => {
+    mockUseUser.mockReturnValue({
+      currentUser,
+      isLoading: false,
+      error: null,
+      refresh: vi.fn(),
+    });
+
+    renderPage();
+
+    const button = screen.queryByRole("button", { name: /Create Workspace/ });
+    if (modal === null) {
+      expect(button).not.toBeInTheDocument();
+      return;
+    }
+    fireEvent.click(button!);
+    expect(screen.getByTestId("create-workspace-modal")).toHaveTextContent(
+      modal,
+    );
   });
 
   it("renders workspace list", () => {

@@ -703,6 +703,25 @@ def rule_covers(workspace: str, group_names: Iterable[str]) -> bool:
     return any(_match(rule, group) == workspace for group in store.list_rule_eligible_group_names(names) for rule in rules)
 
 
+def reserved_for_other_groups(workspace: str, username: str) -> bool:
+    """Whether an enabled rule maps a group ``username`` is not in to ``workspace``.
+
+    Whoever creates a workspace manages it, so a user allowed to create workspaces must not take the
+    one a rule will share with another team: they would see everything that team puts there (#539).
+    Report-mode rules count, since switching one to ``enforce`` applies it, and so do rules above the
+    permission ceiling, which raising the ceiling applies. Groups that do not exist
+    yet cannot be seen. Case is ignored, as some databases do when they look a workspace up.
+
+    Raises:
+        Exception: the rules or groups cannot be read; the caller must not take that for "no".
+    """
+    rules = store.list_workspace_group_rules(enabled_only=True)
+    if not rules:
+        return False
+    others = set(store.list_rule_eligible_group_names()) - set(store.get_groups_for_user(username))
+    return any((_match(rule, group) or "").casefold() == workspace.casefold() for group in others for rule in rules)
+
+
 def _apply_enforcing(
     rules: List[WorkspaceGroupRule],
     groups_for: Callable[[WorkspaceGroupRule], List[str]],

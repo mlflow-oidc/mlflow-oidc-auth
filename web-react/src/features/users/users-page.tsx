@@ -2,6 +2,8 @@ import { useCallback, useMemo, useState } from "react";
 import {
   faCheck,
   faDesktop,
+  faFolderMinus,
+  faFolderPlus,
   faIdCard,
   faUserCheck,
   faUserSlash,
@@ -20,10 +22,12 @@ import { EntityNameLink } from "../../shared/components/entity-name-link";
 import { Switch } from "../../shared/components/switch";
 import { LifecycleBadge } from "../../shared/components/lifecycle-badge";
 import { buildEntityRoute } from "../../shared/utils/string-utils";
+import { useRuntimeConfig } from "../../shared/context/use-runtime-config";
 import { useToast } from "../../shared/components/toast/use-toast";
 import { extractErrorMessage } from "../../core/services/http";
 import {
   fetchUsersPage,
+  setCanCreateWorkspaces,
   setUserActive,
 } from "../../core/services/user-service";
 import { DeactivateUserModal } from "./components/deactivate-user-modal";
@@ -125,6 +129,7 @@ function AdminUsersView() {
   const { users, isLoading, error, refresh, updateLocalUser } =
     useAllUserDetails(false);
   const { showToast } = useToast();
+  const { workspaces_enabled } = useRuntimeConfig();
 
   const [showInactive, setShowInactive] = useState(true);
   const [deactivatingUser, setDeactivatingUser] = useState<UserDetails | null>(
@@ -207,6 +212,30 @@ function AdminUsersView() {
     [deactivatingUser, updateLocalUser, showToast],
   );
 
+  const handleToggleWorkspaceCreation = useCallback(
+    async (user: UserDetails) => {
+      const allowed = !user.can_create_workspaces;
+      try {
+        updateLocalUser(
+          user.username,
+          await setCanCreateWorkspaces(user.username, allowed),
+        );
+        showToast(
+          allowed
+            ? `${user.username} can now create workspaces`
+            : `${user.username} can no longer create workspaces`,
+          "success",
+        );
+      } catch (err) {
+        showToast(
+          extractErrorMessage(err, `Failed to update ${user.username}`),
+          "error",
+        );
+      }
+    },
+    [updateLocalUser, showToast],
+  );
+
   const mutedClass = (active: boolean) => (active ? "" : "opacity-50");
 
   const columns: ColumnConfig<UserRow>[] = useMemo(
@@ -259,10 +288,40 @@ function AdminUsersView() {
             </span>
           ) : null,
       },
+      ...(workspaces_enabled
+        ? [
+            {
+              header: "Creates workspaces",
+              // Administrators always may, whatever the option says.
+              render: (user: UserRow) =>
+                user.is_admin || user.can_create_workspaces ? (
+                  <span
+                    aria-label="Can create workspaces"
+                    title="Can create workspaces"
+                    className="text-btn-primary dark:text-btn-primary-dark"
+                  >
+                    <FontAwesomeIcon icon={faCheck} className="text-xs" />
+                  </span>
+                ) : null,
+            },
+          ]
+        : []),
       {
         header: "Actions",
         render: (user) => (
           <div className="flex space-x-2">
+            {workspaces_enabled && !user.is_admin && (
+              <IconButton
+                icon={user.can_create_workspaces ? faFolderMinus : faFolderPlus}
+                title={
+                  user.can_create_workspaces
+                    ? "Stop letting this user create workspaces"
+                    : "Let this user create workspaces"
+                }
+                onClick={() => void handleToggleWorkspaceCreation(user)}
+                muted
+              />
+            )}
             <IconButton
               icon={faDesktop}
               title="Sessions"
@@ -295,7 +354,7 @@ function AdminUsersView() {
         className: "flex-shrink-0",
       },
     ],
-    [],
+    [workspaces_enabled, handleToggleWorkspaceCreation],
   );
 
   return (

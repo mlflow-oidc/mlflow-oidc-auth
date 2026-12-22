@@ -140,6 +140,44 @@ When workspaces are enabled, there are **no implicit grants** for any workspace.
 
 Admin users bypass all workspace permission checks.
 
+### Who can create a workspace
+
+Administrators, and users an administrator lets do so. The option is off for everyone until then. Turn it on
+for a user on the **Users** page of the admin UI, or through the API, which also takes a service account:
+
+```bash
+curl -X PUT -u "admin@example.com:$ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"can_create_workspaces": true}' \
+  https://mlflow.example.com/api/2.0/mlflow/users/lead@example.com/can-create-workspaces
+```
+
+- The user gets `MANAGE` on each workspace they create, and nothing on any other.
+- They choose a name and a description. A request that sets anything else, such as `default_artifact_root`
+  or `trace_archival_config`, is refused with 403: only administrators decide where data is stored.
+- They cannot pass the option on. Only an administrator changes it, and each change is audited as
+  `user.can_create_workspaces`.
+- Turning it off stops new workspaces only. They keep `MANAGE` on the ones they created.
+- A name that an enabled [group rule](#group-rules), in report mode too, gives to a group they are not in is
+  refused: its creator would see everything that team puts there. So is a name that already has permissions
+  recorded, for example ones an administrator granted before creating the workspace.
+- A refusal is a 403, so these users can find out that a name is taken or reserved.
+- The option stays on a user who becomes an administrator, and applies again if they stop being one.
+
+> **Give the option to people you trust with workspace names.** A name is only protected once a group that
+> maps to it exists. A user can create `finance` before the finance team's group arrives, and still has
+> `MANAGE` when a rule gives that group access to it. Names that come from a
+> [workspace claim or detection plugin](#workspace-detection-during-login) at login cannot be known in
+> advance, so they are not protected at all: create those workspaces before giving anyone the option. Nor does
+> a [pattern grant](#workspace-regex-permissions) reserve the names it matches: whoever holds one on `team-b-.*`
+> gets their access to a `team-b-research` somebody else created, and its creator sees what they put there.
+> There is no limit on how many workspaces a user creates.
+
+### Where a workspace stores its data
+
+Only administrators set `default_artifact_root` and `trace_archival_config`, when creating a workspace and
+when updating it. `MANAGE` is enough to change the description and to delete the workspace. Before this
+release a user with `MANAGE` could change the storage settings too; such a request now gets 403.
+
 ## Workspace Permissions as Resource Fallback
 
 Workspace permissions serve a dual role:
@@ -732,10 +770,10 @@ Workspace lifecycle is handled by MLflow's native workspace API. The auth plugin
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| POST | `/api/3.0/mlflow/workspaces` | Admin | Create workspace |
+| POST | `/api/3.0/mlflow/workspaces` | Admin, or [a user allowed to](#who-can-create-a-workspace) | Create workspace |
 | GET | `/api/3.0/mlflow/workspaces` | Authenticated | List workspaces (filtered by permission) |
 | GET | `/api/3.0/mlflow/workspaces/{workspace_name}` | Workspace READ | Get workspace details |
-| PATCH | `/api/3.0/mlflow/workspaces/{workspace_name}` | Workspace MANAGE | Update workspace |
+| PATCH | `/api/3.0/mlflow/workspaces/{workspace_name}` | Workspace MANAGE; admin for [storage settings](#where-a-workspace-stores-its-data) | Update workspace |
 | DELETE | `/api/3.0/mlflow/workspaces/{workspace_name}` | Workspace MANAGE | Delete workspace |
 
 ### Workspace Permissions
@@ -794,7 +832,7 @@ than discover them.
 | Workspace hierarchy / nesting | MLflow's workspace model is flat. Nesting would make permission resolution exponentially more complex for a case MLflow itself does not represent. |
 | Moving a resource between workspaces | Not supported by MLflow — an experiment or model must be recreated in the target workspace. |
 | Per-workspace redefinition of RBAC levels | `READ` / `USE` / `EDIT` / `MANAGE` mean the same thing everywhere. Per-workspace semantics would make a permission audit unreadable. |
-| Per-workspace artifact store management in the UI | An MLflow core responsibility. `default_artifact_root` is set at creation time only. |
+| Per-workspace artifact store management in the UI | An MLflow core responsibility. An administrator sets `default_artifact_root` when creating or updating a workspace. |
 | Workspace templates | Set up each workspace explicitly, or script it against the API. |
 | Workspace usage analytics | Not an authorization concern — use MLflow's own UI. |
 | Cross-instance workspace federation | This plugin secures a single MLflow instance. |

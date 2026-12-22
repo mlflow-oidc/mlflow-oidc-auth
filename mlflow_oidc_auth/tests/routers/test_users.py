@@ -70,6 +70,7 @@ class TestCurrentUserProfileEndpoint:
         assert resp.status_code == 200
         payload = resp.json()
         assert set(payload.keys()) == {
+            "can_create_workspaces",
             "display_name",
             "groups",
             "id",

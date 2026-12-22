@@ -1,6 +1,6 @@
 from typing import List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from mlflow_oidc_auth.models._base import ResponseModel
 
@@ -39,6 +39,12 @@ class ServiceAccountSourceRequest(BaseModel):
 
     source: str
     subject: Optional[str] = None
+
+
+class WorkspaceCreatorRequest(BaseModel):
+    """``PUT /users/{username}/can-create-workspaces``."""
+
+    can_create_workspaces: StrictBool = Field(..., description="Whether the user may create workspaces")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -117,6 +123,7 @@ class UserDetail(ResponseModel):
     active: bool
     managed_by: str = Field(..., description="'manual', 'scim', 'oidc:<provider-id>' or 'saml:<provider-id>'")
     service_account_source: Optional[str] = Field(None, description="How a service account signs in; null for a person")
+    can_create_workspaces: bool = Field(..., description="Whether an administrator lets the user create workspaces; administrators always may")
 
 
 class MembershipHandover(ResponseModel):

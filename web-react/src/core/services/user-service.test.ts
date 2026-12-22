@@ -3,6 +3,7 @@ import {
   createUser,
   deleteUser,
   fetchAllUserDetails,
+  setCanCreateWorkspaces,
   setUserActive,
 } from "./user-service";
 import { http } from "./http";
@@ -94,6 +95,19 @@ describe("user-service", () => {
         expect.anything(),
       );
     });
+  });
+
+  it("setCanCreateWorkspaces sends a PUT request with the option", async () => {
+    await setCanCreateWorkspaces("alice@example.com", true);
+    expect(http).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "/api/2.0/mlflow/users/alice%40example.com/can-create-workspaces",
+      ),
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({ can_create_workspaces: true }),
+      }),
+    );
   });
 
   describe("setUserActive", () => {

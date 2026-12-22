@@ -36,6 +36,7 @@ export default function WorkspacesPage() {
   const { showToast } = useToast();
 
   const isAdmin = currentUser?.is_admin ?? false;
+  const canCreate = isAdmin || (currentUser?.can_create_workspaces ?? false);
 
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [editWorkspace, setEditWorkspace] = useState<{
@@ -159,7 +160,7 @@ export default function WorkspacesPage() {
               onClear={handleClearSearch}
               placeholder="Search workspaces..."
             />
-            {isAdmin && (
+            {canCreate && (
               <Button
                 variant="secondary"
                 onClick={() => setIsCreateOpen(true)}
@@ -182,6 +183,7 @@ export default function WorkspacesPage() {
             isOpen={isCreateOpen}
             onClose={() => setIsCreateOpen(false)}
             onSuccess={refresh}
+            canSetStorage={isAdmin}
           />
           <EditWorkspaceModal
             isOpen={!!editWorkspace}
