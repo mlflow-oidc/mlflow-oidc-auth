@@ -4,6 +4,14 @@ from flask import request
 from mlflow.server.handlers import _get_tracking_store
 
 from mlflow_oidc_auth.utils import all_source_values, effective_experiment_permission, get_run_experiment_id, request_body_dict
+from mlflow_oidc_auth.validators._trace_storage import (
+    is_one_segment,
+    mlflow_drops_storage_tags,
+    names_storage_tag,
+    new_trace_tags_permitted,
+    tags_leave_storage_alone,
+    trace_experiment_id,
+)
 
 # ---------------------------------------------------------------------------
 # Dual-spelling extraction (security-critical)
@@ -80,7 +88,7 @@ def _all_single_trace_ids() -> list:
 
 
 def _experiment_for_trace(trace_id: str) -> str:
-    return _get_tracking_store().get_trace_info(trace_id).experiment_id
+    return trace_experiment_id(_get_tracking_store(), trace_id)
 
 
 def _require_read_on_all(username: str, experiment_ids) -> bool:
@@ -138,7 +146,39 @@ def validate_can_update_trace(username: str) -> bool:
     return _require_on_all_traces(username, "can_update")
 
 
+def validate_can_change_trace_tag(username: str) -> bool:
+    """Set or delete one tag of a trace: UPDATE, and never a tag that says where the trace's files are."""
+    return validate_can_update_trace(username) and not any(names_storage_tag(key) for key in all_source_values("key"))
+
+
+def _body_tag_pairs(container) -> list:
+    """The (key, value) pairs of a ``tags`` field: a map (v3), or a list of key/value objects (v2)."""
+    pairs: list = []
+    for tags in _field_values(container, "tags", "tags"):
+        if isinstance(tags, dict):
+            pairs += tags.items()
+        elif isinstance(tags, list):
+            pairs += [(tag.get("key"), tag.get("value")) for tag in tags if isinstance(tag, dict)]
+    return pairs
+
+
+def validate_can_end_trace(username: str) -> bool:
+    """EndTrace (v2) merges the body's tags into the trace: UPDATE, and its storage tags only unchanged."""
+    if not validate_can_update_trace(username):
+        return False
+    pairs = [(k, v) for k, v in _body_tag_pairs(_json_body()) if names_storage_tag(k)]
+    if not pairs:
+        return True
+    store = _get_tracking_store()
+    return all(
+        tags_leave_storage_alone(pairs, store.get_trace_info(trace_id).tags, mlflow_drops=mlflow_drops_storage_tags()) for trace_id in _all_single_trace_ids()
+    )
+
+
 def validate_can_update_trace_from_experiment_id(username: str) -> bool:
+    """StartTrace (v2): UPDATE on the experiment, and no tag that says the new trace is archived."""
+    if not new_trace_tags_permitted(_body_tag_pairs(_json_body())):
+        return False
     experiment_ids = all_source_values("experiment_id")
     if not experiment_ids:
         return False
@@ -220,6 +260,8 @@ def validate_can_start_trace_v3(username: str) -> bool:
     from mlflow_oidc_auth.utils.request_helpers import _is_scalar
 
     infos = _start_trace_v3_trace_infos()
+    if not all(new_trace_tags_permitted(_body_tag_pairs(info)) for info in infos):
+        return False
     destinations: list = []
     for info in infos:
         for location in _field_values(info, "trace_location", "traceLocation"):
@@ -238,9 +280,9 @@ def validate_can_start_trace_v3(username: str) -> bool:
     for info in infos:
         # MLflow trusts the caller-chosen trace_id, and an absent one is stored as "" — so a
         # second id-less request collides with the first and takes the merge path. An absent
-        # id is therefore not "a new trace": every trace_info must name a non-empty string id.
+        # id is therefore not "a new trace": every trace_info must name a non-empty string id, of one path segment.
         own_values = _field_values(info, "trace_id", "traceId")
-        if not own_values or not all(isinstance(t, str) and t for t in own_values):
+        if not own_values or not all(isinstance(t, str) and is_one_segment(t) for t in own_values):
             return False
         own_ids = set(own_values)
         assessments = _assessments_of(info)

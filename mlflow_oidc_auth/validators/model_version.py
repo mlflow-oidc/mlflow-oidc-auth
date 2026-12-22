@@ -22,6 +22,7 @@ from mlflow.store.artifact.utils.models import _parse_model_uri, get_model_name_
 from mlflow.utils.file_utils import local_file_uri_to_path
 from mlflow.utils.uri import is_models_uri
 
+from mlflow_oidc_auth.artifact_locations import is_ambiguous
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.utils import all_source_values, request_body_dict
 from mlflow_oidc_auth.utils.prompt_kind import effective_registry_permission
@@ -165,7 +166,7 @@ def is_under_location(source: str, root: str) -> bool:
     Returns:
         Whether ``source`` is inside ``root``.
     """
-    if not source or not root:
+    if not source or not root or is_ambiguous(source) or is_ambiguous(root):
         return False
     s_scheme, s_netloc, s_path = _location_key(source)
     r_scheme, r_netloc, r_path = _location_key(root)
