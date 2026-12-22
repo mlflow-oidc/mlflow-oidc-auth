@@ -36,6 +36,9 @@ const SkillsPage = React.lazy(() => import("./features/skills/skills-page"));
 const SkillsPermissionPage = React.lazy(
   () => import("./features/skills/skills-permission-page"),
 );
+const CheckAccessPage = React.lazy(
+  () => import("./features/check-access/check-access-page"),
+);
 const ExperimentsPage = React.lazy(
   () => import("./features/experiments/experiments-page"),
 );
@@ -192,6 +195,14 @@ export default function App() {
           <RedirectIfAuth fallback={<LoadingSpinner />}>
             <AuthPage />
           </RedirectIfAuth>
+        }
+      />
+      <Route
+        path="/check-access"
+        element={
+          <ProtectedLayoutRoute>
+            <CheckAccessPage />
+          </ProtectedLayoutRoute>
         }
       />
       <Route

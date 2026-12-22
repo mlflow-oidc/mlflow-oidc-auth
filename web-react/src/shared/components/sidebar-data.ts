@@ -17,6 +17,7 @@ import {
   faServer,
   faWandMagicSparkles,
   faCalendarCheck,
+  faUserCheck,
 } from "@fortawesome/free-solid-svg-icons";
 
 export const getSidebarData = (
@@ -109,6 +110,16 @@ export const getSidebarData = (
       },
     ];
   }
+
+  sidebarContent = [
+    ...sidebarContent,
+    {
+      label: isAdmin ? "Check access" : "Check my access",
+      href: "/check-access",
+      isInternalLink: true,
+      icon: faUserCheck,
+    },
+  ];
 
   if (isAdmin) {
     const adminLinks: NavLinkData[] = [
