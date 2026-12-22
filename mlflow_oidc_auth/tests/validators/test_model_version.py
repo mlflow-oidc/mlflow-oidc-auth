@@ -6,8 +6,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 from flask import Flask
 
+from mlflow_oidc_auth.models.permission import PermissionResult
 from mlflow_oidc_auth.permissions import EDIT, NO_PERMISSIONS, READ
-from mlflow_oidc_auth.validators import model_version
+from mlflow_oidc_auth.validators import experiment, model_version
 
 app = Flask(__name__)
 
@@ -32,7 +33,8 @@ def _create_version(
         patch.object(model_version, "validate_can_update_registered_model", return_value=can_update),
         patch.object(model_version, "referenced_run_permission", return_value=run_perm) as run_check,
         patch.object(model_version, "referenced_logged_model_permission", return_value=model_perm) as model_check,
-        patch.object(model_version, "referenced_experiment_permission", return_value=experiment_perm) as experiment_check,
+        patch.object(experiment, "get_artifact_experiment"),
+        patch.object(experiment, "effective_experiment_permission", return_value=PermissionResult(experiment_perm, "user")) as experiment_check,
         patch.object(model_version, "referenced_run", return_value=SimpleNamespace(info=SimpleNamespace(artifact_uri=RUN_ROOT))),
         patch.object(model_version, "referenced_logged_model", return_value=SimpleNamespace(artifact_location=MODEL_ROOT)),
         patch.object(model_version, "_get_model_registry_store", return_value=registry),
@@ -118,8 +120,6 @@ def test_denies_unparseable_or_relative_source(source):
         ("mlflow-artifacts://host:5000/7/r1/artifacts", "7"),
         ("mlflow-artifacts:/workspaces/ws/7/r1/artifacts", "7"),
         ("http://h/api/2.0/mlflow-artifacts/artifacts/7/r1/artifacts", "7"),
-        ("mlflow-artifacts:/", None),
-        ("mlflow-artifacts:/models/x", None),
     ],
 )
 def test_proxied_source_checks_the_experiment_it_names(source, experiment_id):
@@ -128,6 +128,13 @@ def test_proxied_source_checks_the_experiment_it_names(source, experiment_id):
     experiment_check.assert_called_once_with(experiment_id, "alice")
     result, _, _, _ = _create_version({"name": "m", "source": source}, experiment_perm=READ)
     assert result is True
+
+
+@pytest.mark.parametrize("source", ["mlflow-artifacts:/", "mlflow-artifacts:/models/x"])
+def test_proxied_source_that_names_no_experiment_is_denied(source):
+    result, _, _, experiment_check = _create_version({"name": "m", "source": source}, experiment_perm=EDIT)
+    assert result is False
+    experiment_check.assert_not_called()
 
 
 def test_storage_source_without_ids_is_denied():

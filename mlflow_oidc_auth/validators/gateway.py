@@ -318,11 +318,13 @@ def _resolve_all(ids: list, resolve) -> list[str] | None:
 
 
 def _can_update_usage_experiments(username: str) -> bool:
-    """UPDATE on every ``experiment_id`` the request names, in any spelling or source.
+    """UPDATE on the traces of every ``experiment_id`` the request names, in any spelling or source.
+
+    MLflow writes a trace there for each call to the endpoint.
 
     No experiment means nothing to check; an experiment that does not exist is denied.
     """
-    return all(referenced_experiment_permission(str(e), username).can_update for e in all_source_values("experiment_id"))
+    return all(referenced_experiment_permission(str(e), username, traces=True).can_update for e in all_source_values("experiment_id"))
 
 
 def _can_use_secrets(secret_ids: list, username: str) -> bool:

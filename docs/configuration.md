@@ -721,6 +721,12 @@ for deployments behind a reverse proxy.
   (the Admin UI's prompt patterns, or `POST /api/2.0/mlflow/permissions/users/<user>/prompts-patterns`
   and the group equivalent). See [Permissions → Prompts](permissions#prompts).
 
+- **Working on another experiment's traces needs permission on them.** Starting an issue detection or
+  evaluation run needs EDIT, not READ, on the experiment of every trace it names, because the run
+  writes its findings to those traces. Linking traces to a run needs READ on their experiments. On
+  the [Job API](permissions#job-api), the user who started a job no longer sees its result once
+  they cannot read the experiment whose traces it worked on; they can still cancel it.
+
 - **`TRUSTED_PROXIES` unset now trusts no proxy.** Previously an unset `TRUSTED_PROXIES` honoured
   `X-Forwarded-*` headers from every client. Now they are ignored unless the connecting client is
   inside one of the listed ranges. A deployment behind a reverse proxy that relied on the old

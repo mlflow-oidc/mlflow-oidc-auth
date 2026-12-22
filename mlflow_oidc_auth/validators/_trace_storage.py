@@ -8,7 +8,7 @@ trace is served only from a folder of its own, ``.../traces/<trace id>/artifacts
 from __future__ import annotations
 
 import unicodedata
-from typing import Any, Iterable, Iterator, Optional
+from typing import Any, Iterable, Iterator, Optional, Sequence
 from urllib.parse import unquote, urlparse
 
 from mlflow.exceptions import MlflowException
@@ -52,13 +52,23 @@ def _readings(key: str) -> Iterator[str | tuple[int, int]]:
 
 
 def names_storage_tag(key: Any) -> bool:
-    """Whether a tag key reaches one of the storage tags, in any spelling a database may take for it.
+    """Whether a tag key reaches one of the storage tags, in any spelling a database may take for it."""
+    return key_reaches(key, _FOLDED)
+
+
+def key_reaches(key: Any, targets: Iterable[str], *, prefix: bool = False) -> bool:
+    """Whether a tag key is one of ``targets``, or with ``prefix`` starts with one, as a database may read it.
+
+    Parameters:
+        key: The key a request gives.
+        targets: Casefolded ASCII keys.
+        prefix: Whether a key that goes on after a target counts.
 
     MySQL and SQL Server compare keys without case, accents and invisible characters, equate letters
     that Unicode keeps apart ("ø" and "o"), and may turn one into the other when they store it.
     """
     # The lengths of each tag matched so far. They stay few, so a long key costs time in proportion.
-    reached = {(tag, 0) for tag in _FOLDED}
+    reached = {(tag, 0) for tag in targets}
     for reading in _readings(str(key).strip()):
         if isinstance(reading, str):
             reached = {(tag, at + 1) for tag, at in reached if tag[at : at + 1] == reading}
@@ -67,6 +77,8 @@ def names_storage_tag(key: Any) -> bool:
             reached = {(tag, at + step) for tag, at in reached for step in range(least, most + 1) if at + step <= len(tag)}
         if not reached:
             return False
+        if prefix and any(at == len(tag) for tag, at in reached):
+            return True
     return any(at == len(tag) for tag, at in reached)
 
 
@@ -125,6 +137,22 @@ def trace_experiment_id(store: Any, trace_id: str) -> str:
     if not stored_in_own_folder(info, trace_id):
         raise MlflowException("The trace's files are not in a folder of its own.", error_code=PERMISSION_DENIED)
     return info.experiment_id
+
+
+_LOOKUP_CHUNK = 500
+
+
+def experiments_of_existing_traces(store: Any, trace_ids: Sequence[str]) -> set[str]:
+    """The experiments of those of ``trace_ids`` that exist.
+
+    Raises:
+        MlflowException: One of the traces has files outside a folder of its own.
+    """
+    chunks = (trace_ids[i : i + _LOOKUP_CHUNK] for i in range(0, len(trace_ids), _LOOKUP_CHUNK))
+    infos = [info for chunk in chunks for info in store.batch_get_trace_infos(chunk)]
+    if not all(stored_in_own_folder(info, info.trace_id) for info in infos):
+        raise MlflowException("A trace's files are not in a folder of its own.", error_code=PERMISSION_DENIED)
+    return {str(info.experiment_id) for info in infos}
 
 
 def tags_leave_storage_alone(tags: Iterable[tuple], current: Optional[dict] = None, *, mlflow_drops: bool = False) -> bool:

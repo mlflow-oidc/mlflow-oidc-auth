@@ -643,7 +643,7 @@ class TestEndpointUsageExperiment:
             patch.object(gateway_validators, "referenced_experiment_permission", return_value=MagicMock(can_update=can_update)) as perm,
         ):
             assert gateway_validators.validate_can_create_gateway_endpoint("u") is expected
-            perm.assert_called_once_with("7", "u")
+            perm.assert_called_once_with("7", "u", traces=True)
 
     def test_update_checks_update_on_experiment(self):
         with (
@@ -653,7 +653,7 @@ class TestEndpointUsageExperiment:
             patch.object(gateway_validators, "referenced_experiment_permission", return_value=MagicMock(can_update=False)) as perm,
         ):
             assert gateway_validators.validate_can_update_gateway_endpoint_config("u") is False
-            perm.assert_called_once_with("7", "u")
+            perm.assert_called_once_with("7", "u", traces=True)
 
     def test_no_experiment_is_not_checked(self):
         with (

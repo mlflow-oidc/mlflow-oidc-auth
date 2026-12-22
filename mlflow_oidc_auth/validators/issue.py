@@ -17,7 +17,13 @@ from mlflow_oidc_auth.permissions import NO_PERMISSIONS, Permission
 from mlflow_oidc_auth.utils import all_source_values, get_request_param_values, request_body_dict
 from mlflow_oidc_auth.validators._detection_schedule import can_use_endpoint_name, can_use_secret_id, secret_supplies_provider_credentials
 from mlflow_oidc_auth.validators._model_uri import is_gateway_provider, split_model_uri
-from mlflow_oidc_auth.validators._experiment_scope import names_only_caller, permission_on_all_experiments, trace_ids_permission, values_mlflow_also_reads
+from mlflow_oidc_auth.validators._experiment_scope import (
+    names_only_caller,
+    permission_on_all_experiments,
+    trace_ids_permission,
+    trace_permission_on_all_experiments,
+    values_mlflow_also_reads,
+)
 from mlflow_oidc_auth.validators.run import _permission_for_run
 
 
@@ -54,14 +60,17 @@ def validate_can_search_issues(username: str) -> bool:
 
 
 def _job_request_permission(username: str) -> Permission:
-    """UPDATE-level check shared by both invoke routes: experiment plus every trace."""
-    experiment_permission = permission_on_all_experiments(all_source_values("experiment_id"), username)
-    if not experiment_permission.can_update:
+    """Shared by the routes that start a job on traces: UPDATE on the experiment's traces and every named one.
+
+    The jobs write what they find onto the traces, and without trace ids choose the traces themselves.
+    """
+    permission = trace_permission_on_all_experiments(all_source_values("experiment_id"), username)
+    if not permission.can_update:
         return NO_PERMISSIONS
     trace_ids = all_source_values("trace_ids")
-    if trace_ids and not trace_ids_permission(trace_ids, username).can_read:
+    if trace_ids and not trace_ids_permission(trace_ids, username).can_update:
         return NO_PERMISSIONS
-    return experiment_permission
+    return permission
 
 
 def _names_own_credentials() -> bool:
@@ -76,7 +85,7 @@ def _names_own_credentials() -> bool:
 
 
 def validate_can_invoke_issue_detection(username: str) -> bool:
-    """UPDATE on the experiment, READ on every trace, USE on any named secret or endpoint.
+    """UPDATE on the experiment's traces and every named one, USE on any named secret or endpoint.
 
     A named secret must also carry the provider's credentials itself (see
     ``secret_supplies_provider_credentials``), or the job would mix in the server's own.
@@ -126,7 +135,7 @@ def _detection_model_permitted(model: object, secret_ids: list, username: str) -
 
 
 def validate_can_detect_issues(username: str) -> bool:
-    """UPDATE on the experiment, READ on every trace, USE on the gateway endpoint or secret (MLflow 3.19).
+    """UPDATE on the experiment's traces and every named one, USE on the endpoint or secret (MLflow 3.19).
 
     ``POST issues/detect`` creates a run in the experiment and starts the detection job, like
     ``issues/invoke``, but names its model as one ``<provider>:/<model>`` URI. Every model and
@@ -149,15 +158,15 @@ def validate_can_detect_issues(username: str) -> bool:
 
 
 def validate_can_sync_issue_detection_schedule(username: str) -> bool:
-    """UPDATE on the experiment whose detection schedule state MLflow recomputes and writes.
+    """UPDATE on the traces of the experiment whose detection schedule state MLflow recomputes.
 
     ``POST issues/schedule/state`` (MLflow 3.18) reads the experiment's stored detection schedule
     and writes its dispatch state back as experiment tags, the same write the schedule dialog makes
     through the tag endpoint just before. No experiment named denies.
     """
-    return permission_on_all_experiments(all_source_values("experiment_id"), username).can_update
+    return trace_permission_on_all_experiments(all_source_values("experiment_id"), username).can_update
 
 
 def validate_can_invoke_genai_evaluate(username: str) -> bool:
-    """UPDATE on the experiment and READ on the experiment of every trace evaluated."""
+    """UPDATE on the experiment's traces and on every trace evaluated."""
     return _job_request_permission(username).can_update

@@ -14,7 +14,7 @@ tracking store, never its database) when:
 * no writer was recorded for it (it predates this check, or was written some other way);
 * the model it names is not the one its recorded writer stored;
 * the writer's account no longer exists, or is deactivated;
-* the writer may no longer update the experiment;
+* the writer may no longer update the experiment's traces;
 * the writer may no longer use the gateway endpoint or secret it names;
 * it runs on the server's own provider credentials, its writer is not an administrator, and
   ``ISSUE_DETECTION_SERVER_CREDENTIALS_ADMIN_ONLY`` is on.
@@ -287,7 +287,7 @@ def violation(experiment_id: str, workspace: Optional[str], raw: str, record: An
         return None
     request_workspace = workspace if config.MLFLOW_ENABLE_WORKSPACES else None
     with _in_workspace(workspace), _as_user(record.author, False, request_workspace), raise_uncertain_errors():
-        if not effective_experiment_permission(experiment_id, record.author).permission.can_update:
+        if not effective_experiment_permission(experiment_id, record.author).trace_permission.can_update:
             return REASON_NO_EXPERIMENT_UPDATE
         if config.ISSUE_DETECTION_SERVER_CREDENTIALS_ADMIN_ONLY and schedule_uses_server_credentials(raw):
             return REASON_SERVER_CREDENTIALS

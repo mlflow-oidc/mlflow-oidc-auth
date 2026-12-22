@@ -45,7 +45,8 @@ def _get_permission_from_trace_request_id(username: str) -> Permission:
     """
     store = _get_tracking_store()
     return intersect_permissions(
-        effective_experiment_permission(trace_experiment_id(store, request_id), username).permission for request_id in get_request_param_values("request_id")
+        effective_experiment_permission(trace_experiment_id(store, request_id), username).trace_permission
+        for request_id in get_request_param_values("request_id")
     )
 
 

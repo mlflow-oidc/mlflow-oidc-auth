@@ -260,7 +260,9 @@ def validate_can_invoke_scorer(username: str) -> bool:
     controls MLflow's behaviour identically, so the two stay in step, which is the whole
     point of this PR.
 
-    The same permission is needed on the experiment of every trace in ``trace_ids``, as when the
+    The permission is the one on the experiment's traces, which a grant can limit (#553).
+
+    The same permission is needed on every trace in ``trace_ids``, as when the
     job is submitted directly (``job_submission``).
     """
     body = request.get_json(silent=True)
@@ -275,7 +277,7 @@ def validate_can_invoke_scorer(username: str) -> bool:
     experiment_ids = list(dict.fromkeys([str(experiment_id), *(str(e) for e in all_source_values("experiment_id"))]))
     needs_update = bool(args.get("log_assessments", False))
     for eid in experiment_ids:
-        permission = effective_experiment_permission(eid, username).permission
+        permission = effective_experiment_permission(eid, username).trace_permission
         if not (permission.can_update if needs_update else permission.can_read):
             return False
     trace_ids = args.get("trace_ids") or []

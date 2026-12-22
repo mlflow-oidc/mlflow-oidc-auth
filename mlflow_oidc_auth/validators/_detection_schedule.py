@@ -19,6 +19,7 @@ from typing import Any, Iterator, Optional
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.utils.permissions import can_use_gateway_endpoint, can_use_gateway_secret
+from mlflow_oidc_auth.validators._trace_storage import key_reaches
 from mlflow_oidc_auth.validators._model_uri import gateway_endpoint_for_name, is_gateway_provider, split_model_uri
 
 logger = get_logger()
@@ -205,6 +206,19 @@ def names_server_written_tag(keys: Iterable[object]) -> bool:
     """Whether any of ``keys`` is, or is stored as, a schedule tag only the server may write."""
     protected = _server_written_tags()
     return any(_fold(key) in protected for key in keys)
+
+
+_TRACE_TAG_PREFIXES = ("mlflow.trace.", "mlflow.issuedetection.", "mlflow.latestonlinescoring.")
+
+
+def acts_on_traces(keys: Iterable[object]) -> bool:
+    """Whether any of ``keys`` is an experiment tag MLflow acts on the experiment's traces for.
+
+    ``mlflow.trace.*`` archives them, ``mlflow.issueDetection.*`` analyzes them on a schedule, and
+    ``mlflow.latestOnlineScoring.*`` says which are scored next. Whole prefixes count, so a tag a later
+    MLflow adds is covered.
+    """
+    return any(key_reaches(key, _TRACE_TAG_PREFIXES, prefix=True) for key in keys)
 
 
 def experiment_tag_keys(tags: object) -> list:

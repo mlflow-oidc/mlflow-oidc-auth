@@ -1,4 +1,5 @@
 import posixpath
+import re
 import urllib.parse
 import urllib.request
 from typing import Optional
@@ -16,6 +17,7 @@ from mlflow_oidc_auth.permissions import NO_PERMISSIONS, Permission, get_permiss
 from mlflow_oidc_auth.utils.request_helpers import request_body_dict
 from mlflow_oidc_auth.validators._detection_schedule import (
     DETECTION_SCHEDULE_TAG,
+    acts_on_traces,
     detection_schedule_values_in_tags,
     detection_schedules_permitted,
     experiment_tag_keys,
@@ -187,11 +189,55 @@ def get_active_artifact_experiments(experiment_ids) -> dict:
     return found
 
 
-def _artifact_experiment_permission(experiment_id: Optional[str], username: str) -> Permission:
-    """The caller's permission on an artifact-path experiment; none if it does not exist."""
+def _segments_in_experiment(artifact_path: str) -> list:
+    """The segments of an artifact path below its experiment id."""
+    segments = _artifact_path_segments(artifact_path)
+    return segments[3 if segments[:1] == ["workspaces"] else 1 :]
+
+
+def _names_trace_files(artifact_path: str) -> bool:
+    """Whether an artifact path lies in a folder that holds the files of an experiment's traces.
+
+    MLflow stores them under ``<experiment location>/traces/<trace id>/artifacts``. The location starts
+    with an experiment id but may go deeper, so ``traces`` counts at any depth, except inside a run's
+    or model's own ``artifacts`` folder, where it is an ordinary name a user chose. Case and what Windows drops
+    from the end of a name are ignored, as a file system may.
+    """
+    folded = [s.casefold().rstrip(" .") for part in _segments_in_experiment(artifact_path) for s in part.split("\\")]
+    for i, segment in enumerate(folded):
+        if segment == "traces" and ("artifacts" not in folded[:i] or folded[i + 2 : i + 3] == ["artifacts"]):
+            return True
+    return False
+
+
+def _may_contain_trace_files(artifact_path: str) -> bool:
+    """Whether the tree below an artifact path can hold trace files.
+
+    Any folder can, the experiment's own above all, but those inside the ``artifacts`` folder of a run
+    (32 hexadecimal digits) or a logged model (``m-`` and the same).
+    """
+    segments = _segments_in_experiment(artifact_path)
+    inside = any(s == "artifacts" and re.fullmatch(r"(m-)?[0-9a-f]{32}", before) for before, s in zip(segments, segments[1:]))
+    return not inside or _names_trace_files(artifact_path)
+
+
+def artifact_path_permission(artifact_path: Optional[str], username: str, *, whole_tree: bool = False) -> Permission:
+    """The caller's permission on an artifact-proxy path: its experiment's, or that of its traces.
+
+    Parameters:
+        artifact_path: The path as the request gives it.
+        username: The authenticated user.
+        whole_tree: The request gives access to everything below the path, so trace files there count.
+
+    Returns:
+        The permission; ``NO_PERMISSIONS`` for a path that names no existing experiment.
+    """
+    experiment_id = _experiment_id_from_artifact_path(artifact_path) if artifact_path else None
     if experiment_id is None or get_artifact_experiment(experiment_id) is None:
         return NO_PERMISSIONS
-    return effective_experiment_permission(experiment_id, username).permission
+    result = effective_experiment_permission(experiment_id, username)
+    reaches_traces = _may_contain_trace_files if whole_tree else _names_trace_files
+    return result.trace_permission if reaches_traces(artifact_path) else result.permission
 
 
 def _strip_file_scheme(artifact_path: str) -> str:
@@ -281,7 +327,7 @@ def _artifact_root_workspace(artifact_path: str) -> tuple[bool, Optional[str]]:
     return False, None
 
 
-def _get_experiment_id_from_view_args():
+def _proxied_path() -> Optional[str]:
     # The artifact proxy routes encode experiment_id as the first path segment
     # of the artifact_path (e.g. "123/artifacts/model.pkl").  This cannot be
     # replaced with get_request_param("artifact_path") because we need to
@@ -289,7 +335,7 @@ def _get_experiment_id_from_view_args():
     # the parameter verbatim.
     view_args = request.view_args
     if view_args and (artifact_path := view_args.get("artifact_path")):
-        return _experiment_id_from_artifact_path(artifact_path)
+        return artifact_path
 
     # The LIST route (GET /mlflow-artifacts/artifacts) has no path converter, so it
     # carries no artifact_path view arg — MLflow's client passes the location in the
@@ -297,9 +343,12 @@ def _get_experiment_id_from_view_args():
     # the experiment could not be resolved and resolution fell back to
     # DEFAULT_MLFLOW_PERMISSION: fail-open on the shipped MANAGE default, and a 403 for
     # the rightful owner under a hardened default (issue #283).
-    if query_path := request.args.get("path"):
-        return _experiment_id_from_artifact_path(query_path)
-    return None
+    return request.args.get("path") or None
+
+
+def _get_experiment_id_from_view_args():
+    path = _proxied_path()
+    return _experiment_id_from_artifact_path(path) if path else None
 
 
 def _requested_artifact_path() -> Optional[str]:
@@ -416,10 +465,9 @@ def _get_permission_from_experiment_id_artifact_proxy(username: str) -> Permissi
     experiment this is" meant "allow": ``DELETE .../artifacts/.`` reached
     ``delete_artifacts(".")`` and recursively emptied every experiment's artifacts.
     """
-    experiment_id = _get_experiment_id_from_view_args()
-    permission = _artifact_experiment_permission(experiment_id, username)
+    permission = artifact_path_permission(_proxied_path(), username)
     if permission is NO_PERMISSIONS:
-        logger.warning(f"Denying artifact-proxy {request.method} {request.path}: the artifact path names no existing experiment")
+        logger.warning(f"Denying artifact-proxy {request.method} {request.path}: the artifact path names no experiment or traces the caller may access")
     return permission
 
 
@@ -493,8 +541,7 @@ def _can_list_artifacts(username: str) -> bool:
                 logger.warning(f"Denying artifact list for {username}: the requested path names no readable skill")
                 return False
             continue
-        experiment_id = _experiment_id_from_artifact_path(path)
-        if not _artifact_experiment_permission(experiment_id, username).can_read:
+        if not artifact_path_permission(path, username).can_read:
             logger.warning(f"Denying artifact list for {username}: the requested path names no readable experiment")
             return False
     return True
@@ -582,6 +629,16 @@ def _create_experiment_schedules_permitted(username: str) -> bool:
     return detection_schedules_permitted(values, username)
 
 
+def _can_write_experiment_tag(username: str) -> bool:
+    """UPDATE on the experiment, and on its traces for a tag that makes MLflow archive or analyze them."""
+    keys = all_source_values("key")
+    if not validate_can_update_experiment(username) or names_server_written_tag(keys):
+        return False
+    if not acts_on_traces(keys):
+        return True
+    return all(effective_experiment_permission(e, username).trace_permission.can_update for e in get_experiment_ids())
+
+
 def validate_can_set_experiment_tag(username: str) -> bool:
     """UPDATE on the experiment; for the issue-detection schedule tag, USE on the model it names.
 
@@ -590,7 +647,7 @@ def validate_can_set_experiment_tag(username: str) -> bool:
     The tags MLflow records about a schedule, such as the user its runs act as, are never the
     caller's to write.
     """
-    if not validate_can_update_experiment(username) or names_server_written_tag(all_source_values("key")):
+    if not _can_write_experiment_tag(username):
         return False
     if not any(is_detection_schedule_tag(key) for key in all_source_values("key")):
         return True
@@ -599,7 +656,7 @@ def validate_can_set_experiment_tag(username: str) -> bool:
 
 def validate_can_delete_experiment_tag(username: str) -> bool:
     """UPDATE on the experiment, and never a tag MLflow records about a detection schedule."""
-    return validate_can_update_experiment(username) and not names_server_written_tag(all_source_values("key"))
+    return _can_write_experiment_tag(username)
 
 
 def validate_can_create_experiment(username: str) -> bool:
