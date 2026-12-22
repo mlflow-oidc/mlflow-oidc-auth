@@ -30,7 +30,7 @@ from mlflow_oidc_auth.middleware import (
     add_fastapi_permission_middleware,
 )
 from mlflow_oidc_auth.middleware.request_gate import RequestGateMiddleware
-from mlflow_oidc_auth.middleware.route_path import static_prefix_conflicts
+from mlflow_oidc_auth.middleware.route_path import artifact_download_prefixes, static_prefix_conflicts
 from mlflow_oidc_auth.oauth import ensure_all_clients_registered
 from mlflow_oidc_auth.routers import ajax_alias_router, get_all_routers
 
@@ -329,6 +329,18 @@ def _include_mlflow_fastapi_routers(oidc_app: FastAPI) -> None:
     except ImportError:
         logger.debug("mlflow.server.skill_registry_api not available — skill registry endpoints disabled")
 
+    # Artifact proxy downloads (MLflow 3.19+), which hold no Flask thread there. Every other artifact
+    # route, uploads included, stays on Flask.
+    try:
+        from mlflow_oidc_auth.artifact_downloads import artifact_download_router
+
+        if artifact_download_router is not None:
+            for route_prefix in artifact_download_prefixes():
+                oidc_app.include_router(artifact_download_router, prefix=route_prefix)
+            logger.info("Included MLflow artifact download routes (/api/2.0/mlflow-artifacts/artifacts)")
+    except ImportError:
+        logger.debug("mlflow.server.artifact_router not available — artifact downloads are served through Flask")
+
 
 def add_middleware_stack(oidc_app: FastAPI) -> None:
     """Install the plugin's middleware on ``oidc_app`` in its required order.
@@ -456,6 +468,7 @@ def create_app() -> FastAPI:
     #   - gateway_router:   /gateway/* — AI Gateway invocations
     #   - assistant_router: /ajax-api/3.0/mlflow/assistant/* — AI assistant
     #   - job_api_router:   /ajax-api/3.0/jobs/* — Job API
+    #   - artifact_router:  GET /api/2.0/mlflow-artifacts/artifacts/* — artifact downloads
     #
     # They MUST be included BEFORE the Flask WSGI mount so FastAPI routes
     # take precedence over the catch-all Flask mount.

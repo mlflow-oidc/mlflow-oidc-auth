@@ -349,6 +349,21 @@ per-request budget above and by `test_query_counts.py`; nothing about it is spec
 **Concurrency is not serialized.** The bridge runs each request in its own
 `ThreadSensitiveContext`, so parallel downloads proceed in parallel.
 
+**Slow downloads no longer hold Flask threads (MLflow 3.19+, issue #551).** A download through the
+bridge keeps one of the worker's `WSGI_THREADS` (default 4) until its client has read the last
+byte. Four clients that stopped reading a 100 MiB artifact made an `experiments/get` call time out
+after 15 s. Served by MLflow's FastAPI router, the same call took 0.01 s. Measured on 2026-12-22
+with MLflow 3.19.0 and an S3 emulator on loopback, 100 MiB, median of 5, with the plugin:
+
+| scenario | through Flask | through the router |
+|---|---|---|
+| GET 100 MiB | 322 MiB/s | 318 MiB/s |
+| 4 parallel GETs | 278 MiB/s | 494 MiB/s |
+
+Two settings matter. Starlette's 64 KiB chunks made a single download a third slower, so files are
+sent in 1 MiB chunks, as MLflow's Flask handler does. And uploads stay on Flask: a 600 MiB upload
+took 1.3 to 2.8 s there and 6.7 to 12 s through the router, with no difference in server memory.
+
 ### Deployment notes
 
 - For very large models, consider `--no-serve-artifacts` together with bucket credentials or

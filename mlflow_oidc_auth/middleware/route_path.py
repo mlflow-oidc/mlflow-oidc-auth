@@ -9,9 +9,10 @@ endpoint a request reaches, so every check in this package goes through :func:`r
 """
 
 import os
-from typing import Any, Mapping
+from typing import Any, Mapping, Optional
 
 from mlflow.server.handlers import STATIC_PREFIX_ENV_VAR
+from mlflow.version import VERSION
 
 try:  # pragma: no cover - exercised implicitly on every supported Starlette version
     from starlette._utils import get_route_path as _starlette_get_route_path
@@ -150,3 +151,40 @@ def static_prefix_conflicts() -> tuple[str, ...]:
     under = prefix + "/"
     # Compared on path segments: "/healthcheck" covers nothing of "/health", "/oidc" covers "/oidc/ui".
     return tuple(route for route in UNPROTECTED_PREFIXES + UNPROTECTED_EXACT if route.startswith(under) or under.startswith(route.rstrip("/") + "/"))
+
+
+# The download route of MLflow's artifact proxy, up to the artifact path; uploads and deletes share it.
+# The listing route has no trailing slash and is not one of them.
+_ARTIFACT_TRANSFER_PREFIXES = ("/api/2.0/mlflow-artifacts/artifacts/", "/ajax-api/2.0/mlflow-artifacts/artifacts/")
+# Before 3.19 MLflow's FastAPI router ignores ``Range`` on remote stores and answers a client-retried 503
+# when artifact serving is off, where its Flask handlers do neither; those versions stay on Flask.
+_SERVES_DOWNLOADS = tuple(int(part) for part in VERSION.split(".")[:2]) >= (3, 19)
+
+
+def artifact_download_prefixes() -> tuple[str, ...]:
+    """The prefixes the FastAPI download routes are served under: none, and MLflow's ``--static-prefix``.
+
+    Returns:
+        The include prefixes, in the order MLflow includes them; empty when Flask serves the downloads.
+    """
+    if not _SERVES_DOWNLOADS:
+        return ()
+    prefix = _static_prefix()
+    return ("", prefix) if prefix else ("",)
+
+
+def artifact_transfer_path(path: str) -> Optional[str]:
+    """The artifact path a routed path names on the artifact proxy's transfer routes.
+
+    Parameters:
+        path: The routed path (see :func:`routed_path`).
+
+    Returns:
+        What MLflow's router receives as ``artifact_path`` (possibly ``""``), or None for any other
+        route and whenever Flask serves the downloads too.
+    """
+    for include_prefix in artifact_download_prefixes():
+        for route_prefix in _ARTIFACT_TRANSFER_PREFIXES:
+            if path.startswith(include_prefix + route_prefix):
+                return path[len(include_prefix) + len(route_prefix) :]
+    return None

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Compare proxied artifact downloads with and without the plugin (issue #152).
+"""Compare proxied artifact transfers with and without the plugin (issue #152).
 
 Starts two ``mlflow server`` processes against the same S3 endpoint — plain MLflow and MLflow
 with ``--app-name oidc-auth`` — both with ``--serve-artifacts``, so every byte goes through the
@@ -15,8 +15,11 @@ server. Logs one large artifact and a directory of small ones to each, then time
 ``concurrent``
     ``--concurrency`` parallel raw GETs of the large artifact. Catches a bridge that
     serializes requests.
+``upload``
+    Raw HTTP PUT of the large artifact. The highest memory use of the server's processes meanwhile
+    is reported with it: a server that buffers the body needs at least its size.
 
-The plugin side runs as a non-admin user holding ``READ`` on the experiment, so every request
+The plugin side runs as a non-admin user holding ``EDIT`` on the experiment, so every request
 takes the full permission check. The two columns should be close; issue #152 was a 10x gap
 (MLflow < 3.8 streamed binary files line by line — see
 ``mlflow_oidc_auth/tests/perf/test_artifact_streaming.py``).
@@ -150,8 +153,8 @@ print(json.dumps(out))
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
-def _grant_read(env: Dict[str, str], experiment_id: str) -> None:
-    code = f"from mlflow_oidc_auth.store import store; store.create_experiment_permission({experiment_id!r}, {USER!r}, 'READ')"
+def _grant_edit(env: Dict[str, str], experiment_id: str) -> None:
+    code = f"from mlflow_oidc_auth.store import store; store.create_experiment_permission({experiment_id!r}, {USER!r}, 'EDIT')"
     subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
 
 
@@ -186,6 +189,29 @@ def _raw_get(url: str, auth: Optional[Tuple[str, str]]) -> Tuple[float, int]:
     return time.perf_counter() - start, size
 
 
+def _group_rss_mb(pgid: int) -> float:
+    """Resident memory of a process group, in MiB."""
+    listing = subprocess.run(["ps", "-A", "-o", "pgid=,rss="], capture_output=True, text=True, check=True).stdout
+    return sum(int(rss) for group, rss in (line.split() for line in listing.splitlines()) if int(group) == pgid) / 1024
+
+
+def _raw_put(url: str, auth: Optional[Tuple[str, str]], size_mb: int, pgid: int) -> Tuple[float, float]:
+    """Upload ``size_mb`` MiB, streamed. Returns the seconds taken and the server's peak memory growth in MiB."""
+    import requests
+
+    chunk = os.urandom(1 << 20)
+    before = peak = _group_rss_mb(pgid)
+    with ThreadPoolExecutor(1) as pool:
+        start = time.perf_counter()
+        upload = pool.submit(requests.put, url, data=(chunk for _ in range(size_mb)), auth=auth, timeout=600)
+        while not upload.done():
+            peak = max(peak, _group_rss_mb(pgid))
+            time.sleep(0.02)
+        seconds = time.perf_counter() - start
+        upload.result().raise_for_status()
+    return seconds, peak - before
+
+
 def _client_download(port: int, auth: Optional[Tuple[str, str]], run_id: str, artifact_path: str, workdir: Path) -> float:
     dst = tempfile.mkdtemp(dir=workdir)
     code = f"""
@@ -205,9 +231,14 @@ print(time.perf_counter() - start)
         shutil.rmtree(dst, ignore_errors=True)
 
 
-def _measure(label: str, port: int, auth, experiment_id: str, run_id: str, args, workdir: Path) -> Dict[str, List[float]]:
+def _measure(label: str, port: int, pgid: int, auth, experiment_id: str, run_id: str, args, workdir: Path) -> Dict[str, List[float]]:
     url = f"http://127.0.0.1:{port}/api/2.0/mlflow-artifacts/artifacts/{experiment_id}/{run_id}/artifacts/model/payload.bin"
-    out: Dict[str, List[float]] = {"curl": [], "large": [], "small": [], "concurrent": []}
+    out: Dict[str, List[float]] = {"curl": [], "large": [], "small": [], "concurrent": [], "upload": [], "upload_memory": []}
+    # First, on a fresh server: memory a process has once used is seldom given back.
+    for _ in range(args.iterations):
+        seconds, memory = _raw_put(url.replace("payload.bin", "upload.bin"), auth, args.size_mb, pgid)
+        out["upload"].append(seconds)
+        out["upload_memory"].append(memory)
     for _ in range(args.iterations):
         seconds, size = _raw_get(url, auth)
         if size != args.size_mb << 20:
@@ -229,6 +260,7 @@ def _report(results: Dict[str, Dict[str, List[float]]], args) -> str:
         ("large", f"client, {args.size_mb} MiB"),
         ("small", f"client, {args.small_files} x {args.small_kb} KiB"),
         ("concurrent", f"{args.concurrency} parallel GETs"),
+        ("upload", f"PUT {args.size_mb} MiB"),
     ]
     lines = [
         "| scenario | plain MLflow | with plugin | ratio |",
@@ -237,13 +269,15 @@ def _report(results: Dict[str, Dict[str, List[float]]], args) -> str:
     for key, title in rows:
         plain = statistics.median(results["plain"][key])
         plugin = statistics.median(results["plugin"][key])
-        if key in ("curl", "large"):
+        if key in ("curl", "large", "upload"):
             cell = lambda s: f"{s:.2f} s ({args.size_mb / s:.0f} MiB/s)"  # noqa: E731
         elif key == "concurrent":
             cell = lambda s: f"{s:.2f} s ({args.size_mb * args.concurrency / s:.0f} MiB/s)"  # noqa: E731
         else:
             cell = lambda s: f"{s:.2f} s"  # noqa: E731
         lines.append(f"| {title} | {cell(plain)} | {cell(plugin)} | {plugin / plain:.2f}x |")
+    plain, plugin = (max(results[side]["upload_memory"]) for side in ("plain", "plugin"))
+    lines.append(f"| server memory added by PUTs | {plain:.0f} MiB | {plugin:.0f} MiB | |")
     return "\n".join(lines)
 
 
@@ -290,12 +324,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("logging artifacts...", file=sys.stderr, flush=True)
         plain_run = _log_artifacts(plain_port, None, payload, small_dir)
         plugin_run = _log_artifacts(plugin_port, (ADMIN, tokens[ADMIN]), payload, small_dir)
-        _grant_read(plugin_env, plugin_run[0])
+        _grant_edit(plugin_env, plugin_run[0])
         payload.unlink()  # the servers hold their own copies in S3; free the disk before downloading
 
         results = {
-            "plain": _measure("plain", plain_port, None, *plain_run, args, workdir),
-            "plugin": _measure("plugin", plugin_port, (USER, tokens[USER]), *plugin_run, args, workdir),
+            "plain": _measure("plain", plain_port, procs[0].pid, None, *plain_run, args, workdir),
+            "plugin": _measure("plugin", plugin_port, procs[1].pid, (USER, tokens[USER]), *plugin_run, args, workdir),
         }
         print(_report(results, args))
         if args.json:

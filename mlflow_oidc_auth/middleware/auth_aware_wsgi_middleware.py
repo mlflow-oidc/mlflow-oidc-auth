@@ -96,7 +96,7 @@ def _declared_length(value: str) -> int:
     return int(value) if value.isascii() and value.isdigit() else -1
 
 
-def _without_large_content_length(method: str, status: str, headers: list[tuple[str, str]]) -> list[tuple[str, str]]:
+def without_large_content_length(method: str, status: str, headers: list[tuple[str, str]]) -> list[tuple[str, str]]:
     """``headers`` with ``Content-Length`` removed when it declares a large ``200`` body.
 
     HEAD keeps its length: it reports the size of the GET body, which a client may rely on. Any other
@@ -147,7 +147,7 @@ class AuthInjectingWSGIApp:
             exc_info: tuple[type[BaseException], BaseException, TracebackType | None] | None = None,
         ) -> object:
             # Flask's response hooks have run, so this is the final length of the filtered body.
-            headers = _without_large_content_length(environ.get("REQUEST_METHOD", ""), status, headers)
+            headers = without_large_content_length(environ.get("REQUEST_METHOD", ""), status, headers)
             return start_response(status, headers, exc_info)
 
         return self.flask_app(environ, start_response_with_framing)
