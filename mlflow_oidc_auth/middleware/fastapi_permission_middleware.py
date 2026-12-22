@@ -382,7 +382,11 @@ def _job_creator(job_id: str) -> str | None:
         The creator's username; None if the job does not exist, has no recorded creator, or the
         lookup fails.
     """
-    creator = getattr(_job_entity(job_id), "creator", None)
+    return _creator_of(_job_entity(job_id))
+
+
+def _creator_of(job: Any) -> str | None:
+    creator = getattr(job, "creator", None)
     return creator if isinstance(creator, str) and creator else None
 
 
@@ -407,8 +411,8 @@ def _get_job_validator(path: str) -> Callable[[str, Request], Awaitable[bool]]:
 
     Jobs carry no experiment scope on this API, so the recorded creator is the boundary, as in
     MLflow's own auth plugin: fetching or cancelling a job by id requires being its creator
-    (admins never reach the validator), and for a job that works on traces still being allowed to
-    read them. A job that does not exist or has no recorded creator is
+    (admins never reach the validator), and to see the result of a job that works on traces,
+    still being allowed to read them. A job that does not exist or has no recorded creator is
     denied. Searching jobs needs only authentication; the results are narrowed to the caller's
     own jobs after the handler runs. Submitting a job (``POST`` on the prefix) is authorized
     against the resources its params name (see ``validators.job_submission``). Any other method
@@ -427,11 +431,13 @@ def _get_job_validator(path: str) -> Callable[[str, Request], Awaitable[bool]]:
             except Exception:
                 return False
             return can_submit_job(payload, username)
-        creator = _job_creator(job_id)
+        job = _job_entity(job_id)
+        creator = _creator_of(job)
         if creator is None or creator != username:
             return False
-        job = _job_entity(job_id)
-        return _may_see_job(getattr(job, "job_name", None), getattr(job, "params", None), username)
+        # Cancelling shows no result, and stopping a job stays open to whoever started it.
+        cancels = request.method == "PATCH" and path[len(_JOBS_PREFIX) :].startswith("/cancel/")
+        return cancels or _may_see_job(getattr(job, "job_name", None), getattr(job, "params", None), username)
 
     return validator
 

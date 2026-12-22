@@ -52,13 +52,23 @@ def _readings(key: str) -> Iterator[str | tuple[int, int]]:
 
 
 def names_storage_tag(key: Any) -> bool:
-    """Whether a tag key reaches one of the storage tags, in any spelling a database may take for it.
+    """Whether a tag key reaches one of the storage tags, in any spelling a database may take for it."""
+    return key_reaches(key, _FOLDED)
+
+
+def key_reaches(key: Any, targets: Iterable[str], *, prefix: bool = False) -> bool:
+    """Whether a tag key is one of ``targets``, or with ``prefix`` starts with one, as a database may read it.
+
+    Parameters:
+        key: The key a request gives.
+        targets: Casefolded ASCII keys.
+        prefix: Whether a key that goes on after a target counts.
 
     MySQL and SQL Server compare keys without case, accents and invisible characters, equate letters
     that Unicode keeps apart ("ø" and "o"), and may turn one into the other when they store it.
     """
     # The lengths of each tag matched so far. They stay few, so a long key costs time in proportion.
-    reached = {(tag, 0) for tag in _FOLDED}
+    reached = {(tag, 0) for tag in targets}
     for reading in _readings(str(key).strip()):
         if isinstance(reading, str):
             reached = {(tag, at + 1) for tag, at in reached if tag[at : at + 1] == reading}
@@ -67,6 +77,8 @@ def names_storage_tag(key: Any) -> bool:
             reached = {(tag, at + step) for tag, at in reached for step in range(least, most + 1) if at + step <= len(tag)}
         if not reached:
             return False
+        if prefix and any(at == len(tag) for tag, at in reached):
+            return True
     return any(at == len(tag) for tag, at in reached)
 
 

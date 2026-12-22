@@ -220,13 +220,13 @@ def _named_traces_readable(username: str) -> bool:
     """
     from mlflow.store.tracking import MAX_TRACE_LINKS_PER_REQUEST
 
-    trace_ids = list(dict.fromkeys(_all_trace_ids_from_batch()))
+    trace_ids = _all_trace_ids_from_batch()
     if not trace_ids:
         return True
-    if len(trace_ids) > MAX_TRACE_LINKS_PER_REQUEST or not all(isinstance(t, str) for t in trace_ids):
+    if not all(isinstance(t, str) for t in trace_ids) or len(set(trace_ids)) > MAX_TRACE_LINKS_PER_REQUEST:
         return False
     try:
-        experiment_ids = experiments_of_existing_traces(_get_tracking_store(), trace_ids)
+        experiment_ids = experiments_of_existing_traces(_get_tracking_store(), list(dict.fromkeys(trace_ids)))
     except Exception:
         return False
     return all(effective_experiment_permission(e, username).trace_permission.can_read for e in experiment_ids)

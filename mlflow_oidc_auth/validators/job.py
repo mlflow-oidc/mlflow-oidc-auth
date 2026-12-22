@@ -47,38 +47,34 @@ def _experiment_of_job(params: Any) -> str | None:
     return None
 
 
-#: MLflow's job functions whose result can quote the traces they work on.
-_TRACE_JOBS = frozenset(
-    {
-        "invoke_scorer",
-        "run_online_trace_scorer",
-        "run_online_session_scorer",
-        "invoke_issue_detection",
-        "scheduled_issue_detection",
-        "invoke_genai_evaluate",
-    }
-)
+def _quotes_traces(job_name: Any) -> bool:
+    """Whether a job's result can quote traces: any job's but prompt optimization's, which names a prompt."""
+    return job_name != "optimize_prompts"
 
 
 def can_read_traces_of_job(job_name: Any, params: Any, username: str) -> bool:
-    """Whether ``username`` may read the traces a job works on; True for a job that works on none.
+    """Whether ``username`` may read the traces a job works on.
+
+    True for a job whose result quotes none, and for one that names no experiment, run or trace. False
+    for a job that cannot be read.
 
     Parameters:
         job_name: The job function.
         params: Its parameters, as an object or as the JSON text MLflow stores.
         username: The authenticated user.
     """
-    if job_name not in _TRACE_JOBS:
+    if isinstance(params, str):
+        params = json.loads(params)
+    if not job_name or not isinstance(params, dict):
+        return False
+    if not _quotes_traces(job_name) or not params.keys() & {"experiment_id", "run_id", "trace_ids"}:
         return True
     experiment_id = _experiment_of_job(params)
     return experiment_id is not None and trace_permission_on_all_experiments([experiment_id], username).can_read
 
 
 def _job_permission(username: str, *, result: bool) -> Permission:
-    """The permission on every job named; with ``result``, on the traces its result can quote.
-
-    The result of a prompt optimization job only names a prompt.
-    """
+    """The permission on every job named; with ``result``, on the traces its result can quote."""
     # The path parameter MLflow dispatches on, plus any job_id in the query string or body.
     permissions = []
     for job_id in all_source_values("job_id"):
@@ -90,8 +86,8 @@ def _job_permission(username: str, *, result: bool) -> Permission:
         experiment_id = _experiment_of_job(job.params)
         if experiment_id is None:
             return NO_PERMISSIONS
-        quotes_traces = result and getattr(job, "job_name", None) != "optimize_prompts"
-        on_experiments = trace_permission_on_all_experiments if quotes_traces else permission_on_all_experiments
+        on_traces = result and _quotes_traces(getattr(job, "job_name", None))
+        on_experiments = trace_permission_on_all_experiments if on_traces else permission_on_all_experiments
         permissions.append(on_experiments([experiment_id], username))
     return intersect_permissions(permissions)
 

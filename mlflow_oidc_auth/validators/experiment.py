@@ -189,15 +189,21 @@ def get_active_artifact_experiments(experiment_ids) -> dict:
     return found
 
 
+def _segments_in_experiment(artifact_path: str) -> list:
+    """The segments of an artifact path below its experiment id."""
+    segments = _artifact_path_segments(artifact_path)
+    return segments[3 if segments[:1] == ["workspaces"] else 1 :]
+
+
 def _names_trace_files(artifact_path: str) -> bool:
     """Whether an artifact path lies in a folder that holds the files of an experiment's traces.
 
     MLflow stores them under ``<experiment location>/traces/<trace id>/artifacts``. The location starts
     with an experiment id but may go deeper, so ``traces`` counts at any depth, except inside a run's
-    or model's own ``artifacts`` folder, where it is an ordinary name. Case and what Windows drops
+    or model's own ``artifacts`` folder, where it is an ordinary name a user chose. Case and what Windows drops
     from the end of a name are ignored, as a file system may.
     """
-    folded = [s.casefold().rstrip(" .") for part in _artifact_path_segments(artifact_path) for s in part.split("\\")]
+    folded = [s.casefold().rstrip(" .") for part in _segments_in_experiment(artifact_path) for s in part.split("\\")]
     for i, segment in enumerate(folded):
         if segment == "traces" and ("artifacts" not in folded[:i] or folded[i + 2 : i + 3] == ["artifacts"]):
             return True
@@ -210,7 +216,7 @@ def _may_contain_trace_files(artifact_path: str) -> bool:
     Any folder can, the experiment's own above all, but those inside the ``artifacts`` folder of a run
     (32 hexadecimal digits) or a logged model (``m-`` and the same).
     """
-    segments = _artifact_path_segments(artifact_path)
+    segments = _segments_in_experiment(artifact_path)
     inside = any(s == "artifacts" and re.fullmatch(r"(m-)?[0-9a-f]{32}", before) for before, s in zip(segments, segments[1:]))
     return not inside or _names_trace_files(artifact_path)
 

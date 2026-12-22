@@ -51,6 +51,7 @@ READS = [
     ("GET", f"{PROXY}artifacts?path={FOLDER}", None),
     ("GET", f"{PROXY}artifacts?path={EXPERIMENT}/traces", None),
     ("GET", f"{PROXY}artifacts/workspaces/w/{FOLDER}/traces.json", None),
+    ("GET", f"{PROXY}artifacts?path=workspaces/artifacts/{EXPERIMENT}/traces", None),
     ("GET", f"{PROXY}artifacts/{EXPERIMENT}/deeper/traces/{TRACE}/artifacts/traces.json", None),
     ("GET", f"{PROXY}artifacts/{EXPERIMENT}/x/artifacts/traces/{TRACE}/artifacts/traces.json", None),
     ("GET", f"{PROXY}artifacts/{EXPERIMENT}/TRACES/{TRACE}/artifacts/traces.json", None),
@@ -85,6 +86,7 @@ WRITES = [
     ("POST", f"{PROXY}mpu/complete/{FOLDER}", {"path": "traces.json"}),
     ("POST", f"{PROXY}mpu/abort/{FOLDER}", {"path": "traces.json"}),
     ("POST", f"{V2}experiments/set-experiment-tag", {"experiment_id": EXPERIMENT, "key": "mlflow.trace.archiveNow", "value": "1"}),
+    ("POST", f"{V2}experiments/set-experiment-tag", {"experiment_id": EXPERIMENT, "key": "mlfl\u00f8w.trace.archiveNow", "value": "1"}),
     ("POST", f"{V2}experiments/set-experiment-tag", {"experiment_id": EXPERIMENT, "key": "MLFLOW.trace.archivalRetention", "value": "1d"}),
 ]
 _served = {rule.rule for rule in mlflow_app.url_map.iter_rules()}
@@ -295,7 +297,13 @@ def test_ingestion_checks_the_experiment_of_the_run_it_links_to(allowed, monkeyp
 
 @pytest.mark.parametrize(
     "name, traces, expected",
-    [("invoke_scorer", None, 1), ("invoke_scorer", READ, 1), ("invoke_scorer", NO_PERMISSIONS, 0), ("optimize_prompts", NO_PERMISSIONS, 1)],
+    [
+        ("invoke_scorer", None, 1),
+        ("invoke_scorer", READ, 1),
+        ("a_job_mlflow_adds_later", NO_PERMISSIONS, 0),
+        ("invoke_scorer", NO_PERMISSIONS, 0),
+        ("optimize_prompts", NO_PERMISSIONS, 1),
+    ],
 )
 def test_a_job_creator_loses_results_about_hidden_traces(allowed, monkeypatch, name, traces, expected):
     from mlflow_oidc_auth.middleware import fastapi_permission_middleware as middleware
@@ -304,9 +312,16 @@ def test_a_job_creator_loses_results_about_hidden_traces(allowed, monkeypatch, n
     params = {"experiment_id": EXPERIMENT}
     job = SimpleNamespace(creator="alice@example.com", job_name=name, params=json.dumps(params))
     monkeypatch.setattr("mlflow.server.jobs.get_job", lambda job_id: job)
-    assert asyncio.run(middleware._get_job_validator("/ajax-api/3.0/jobs/j-1")("alice@example.com", None)) is bool(expected)
+    request = SimpleNamespace(method="GET")
+    assert asyncio.run(middleware._get_job_validator("/ajax-api/3.0/jobs/j-1")("alice@example.com", request)) is bool(expected)
+    cancel = SimpleNamespace(method="PATCH")
+    assert asyncio.run(middleware._get_job_validator("/ajax-api/3.0/jobs/cancel/j-1")("alice@example.com", cancel)) is True
     body = json.dumps({"jobs": [{"job_id": "j-1", "creator": "alice@example.com", "job_name": name, "params": params}]}).encode()
     assert len(json.loads(middleware._filter_job_search_response("alice@example.com", body))["jobs"]) == expected
+
+
+def test_a_malformed_trace_id_is_refused(allowed):
+    assert not allowed(("POST", f"{V2}traces/link-to-run", {"run_id": RUN, "trace_ids": [["x"]]}), None)
 
 
 def test_a_trace_that_does_not_exist_can_be_linked(allowed):

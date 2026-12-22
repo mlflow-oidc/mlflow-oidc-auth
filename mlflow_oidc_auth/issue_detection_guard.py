@@ -14,7 +14,7 @@ tracking store, never its database) when:
 * no writer was recorded for it (it predates this check, or was written some other way);
 * the model it names is not the one its recorded writer stored;
 * the writer's account no longer exists, or is deactivated;
-* the writer may no longer update the experiment;
+* the writer may no longer update the experiment's traces;
 * the writer may no longer use the gateway endpoint or secret it names;
 * it runs on the server's own provider credentials, its writer is not an administrator, and
   ``ISSUE_DETECTION_SERVER_CREDENTIALS_ADMIN_ONLY`` is on.

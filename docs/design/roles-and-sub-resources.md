@@ -46,7 +46,7 @@ Made by the maintainer on 2026-12-22:
   same rule applies (`best_matching_regex`).
 - **With no grant**, the caller's permission on the request's workspace applies. If the request names
   no workspace, or workspaces are off, `DEFAULT_MLFLOW_PERMISSION` applies (`workspace_fallback`).
-- **Traces have no permission of their own.** Every trace route resolves the experiment and checks
+- **Traces have no permission of their own** (before this design). Every trace route resolves the experiment and checks
   that (`validators/trace.py`). A scorer is the one child that can have its own grant; without one
   it follows its experiment (`resolve_scorer`).
 - **Groups come from** an administrator, SCIM, or OIDC and SAML claims, and each membership records
@@ -195,7 +195,11 @@ A limit that misses one route is worse than none, so these ship together:
 | Scorers run on traces | `validators/stuff.py`, `validators/scorers.py` |
 | Issue detection | `validators/issue.py` |
 | A gateway endpoint that logs its usage traces to an experiment | `validators/gateway.py` |
-| Jobs that read traces, by ID or by filter | `validators/job_submission.py` |
+| Jobs that read or log traces, by ID or by filter | `validators/job_submission.py`, `validators/prompt_optimization_job.py` |
+| Job results, which can quote traces | `validators/job.py`, `middleware/fastapi_permission_middleware.py` |
+| A model version made from a folder that holds trace files | `validators/model_version.py` |
+| Experiment tags that archive traces, analyze them on a schedule, or say which are scored next | `validators/experiment.py` |
+| The check of stored detection schedules | `issue_detection_guard.py` |
 
 A new test should walk MLflow's route table and fail when a route with "trace" in its name is not on
 a reviewed list, so an MLflow upgrade cannot add one unnoticed.

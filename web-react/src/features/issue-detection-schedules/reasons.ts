@@ -4,7 +4,7 @@ export const REASON_LABELS: Record<string, string> = {
   model_changed: "Model changed since it was written",
   author_deleted: "Writer was deleted",
   author_deactivated: "Writer is deactivated",
-  author_cannot_update_experiment: "Writer can no longer edit the experiment",
+  author_cannot_update_experiment: "Writer can no longer edit the experiment or its traces",
   author_cannot_use_model: "Writer can no longer use the endpoint or key",
   server_credentials_admin_only:
     "Runs on server credentials, which only admins may use",

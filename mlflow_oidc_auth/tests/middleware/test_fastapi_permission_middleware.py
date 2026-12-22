@@ -7,6 +7,7 @@ This module tests the OIDC-aware permission middleware for FastAPI-native routes
 
 import asyncio
 import pytest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import quote
 
@@ -963,9 +964,7 @@ _GET_JOB = "mlflow.server.jobs.get_job"
 
 
 def _job(creator):
-    job = MagicMock()
-    job.creator = creator
-    return job
+    return SimpleNamespace(creator=creator, job_name="optimize_prompts", params="{}")
 
 
 def _create_jobs_app(username, is_admin=False, jobs=None):
@@ -1044,6 +1043,12 @@ class TestJobOwnership:
             response = _create_jobs_app("alice@example.com").get("/ajax-api/3.0/jobs/j1")
         assert response.status_code == 403
 
+    def test_job_that_cannot_be_told_apart_is_denied(self):
+        with patch(_GET_JOB, return_value=SimpleNamespace(creator="alice@example.com")) as get_job:
+            response = _create_jobs_app("alice@example.com").get("/ajax-api/3.0/jobs/j1")
+        assert response.status_code == 403
+        get_job.assert_called_once_with("j1")
+
     def test_unknown_job_is_denied(self):
         with patch(_GET_JOB, side_effect=Exception("not found")):
             response = _create_jobs_app("alice@example.com").get("/ajax-api/3.0/jobs/missing")
@@ -1084,10 +1089,11 @@ class TestJobOwnership:
 
 
 class TestJobSearchFiltering:
+    _WORK = {"job_name": "optimize_prompts", "params": {}}
     _JOBS = [
-        {"job_id": "a1", "creator": "alice@example.com"},
-        {"job_id": "b1", "creator": "bob@example.com"},
-        {"job_id": "n1", "creator": None},
+        {"job_id": "a1", "creator": "alice@example.com", **_WORK},
+        {"job_id": "b1", "creator": "bob@example.com", **_WORK},
+        {"job_id": "n1", "creator": None, **_WORK},
     ]
 
     def test_non_admin_sees_only_own_jobs(self):
@@ -1102,7 +1108,7 @@ class TestJobSearchFiltering:
         assert [j["job_id"] for j in response.json()["jobs"]] == ["a1", "b1", "n1"]
 
     def test_creator_looked_up_when_response_omits_it(self):
-        jobs = [{"job_id": "a1"}, {"job_id": "b1"}, {"job_id": "gone"}]
+        jobs = [{"job_id": job_id, **self._WORK} for job_id in ("a1", "b1", "gone")]
         creators = {"a1": "alice@example.com", "b1": "bob@example.com"}
 
         def fake_get_job(job_id):
