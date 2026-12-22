@@ -248,7 +248,10 @@ endpoint is on: create a token and choose **Copy assistant configuration**. The 
 - A bearer token from your identity provider (`Authorization: Bearer <token>`) works too; a personal access token
   only as basic auth, as above. A browser session does not: MLflow does not
   pass its cookie on to the tools, so a request without an `Authorization` header gets `401`.
-- MLflow's own `MLFLOW_SERVER_ALLOWED_HOSTS` and `MLFLOW_SERVER_CORS_ALLOWED_ORIGINS` apply to the endpoint.
+- MLflow's own `MLFLOW_SERVER_ALLOWED_HOSTS` and `MLFLOW_SERVER_CORS_ALLOWED_ORIGINS` apply to the endpoint: a
+  request with another `Host`, or from another site, gets `403`. Assistants that run inside a web page on another
+  site are not supported, even from an allowed origin, because the browser's preflight request carries no
+  credentials and gets `401`.
 - With workspaces enabled, add an `X-MLFLOW-WORKSPACE` header to choose the workspace. A tool's
   `workspace` argument overrides it for one call.
 - Text in traces and runs may have been written by someone else, and an assistant can mistake it for

@@ -5,6 +5,10 @@ plugin's hooks, both databases. Only MLflow 3.19 and later serve the endpoint.
 """
 
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -212,6 +216,27 @@ class TestToolsActAsTheirCaller:
             assert _rpc(client, "tools/list", path="/ml/mcp").status_code == 401
             assert _rpc(client, "tools/list", path="/ml/mcp", user=ALICE).status_code == 200
             assert _rpc(client, "tools/list", user=ALICE).status_code == 404
+
+    def test_a_tool_works_under_the_static_prefix(self, request, tmp_path):
+        """MLflow gives its Flask routes their prefix on import, so this runs itself again in a new process."""
+        if os.environ.get("_MLFLOW_STATIC_PREFIX") != "/ml":
+            root = Path(__file__).parents[3]
+            env = {**os.environ, "_MLFLOW_STATIC_PREFIX": "/ml", "PYTHONPATH": str(root), "OIDC_USERS_DB_URI": f"sqlite:///{tmp_path / 'default.db'}"}
+            name = f"{__file__}::{type(self).__name__}::{request.node.name}"
+            command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", str(root), name]
+            done = subprocess.run(command, env=env, cwd=tmp_path, capture_output=True, text=True, timeout=300)
+            assert done.returncode == 0 and "1 passed" in done.stdout, done.stdout[-3000:] + done.stderr[-1000:]
+            return
+        client, (mine, theirs) = request.getfixturevalue("client"), request.getfixturevalue("experiments")
+        assert _call(client, ALICE, "get_experiment", path="/ml/mcp", experiment_id=mine)[0]
+        assert not _call(client, ALICE, "get_experiment", path="/ml/mcp", experiment_id=theirs)[0]
+
+    def test_a_preflight_is_refused_as_documented(self, tracking, monkeypatch):
+        monkeypatch.setenv("MLFLOW_SERVER_CORS_ALLOWED_ORIGINS", "https://ui.example")
+        with TestClient(_app(monkeypatch), base_url="http://localhost") as client:
+            headers = {"origin": "https://ui.example", "access-control-request-method": "POST", "access-control-request-headers": "authorization"}
+            response = client.options("/mcp", headers=headers)
+        assert response.status_code == 401 and "access-control-allow-origin" not in response.headers
 
 
 @pytest.mark.parametrize("workspaces", [True], indirect=True)
