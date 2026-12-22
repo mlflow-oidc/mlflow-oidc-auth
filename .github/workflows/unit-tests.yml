@@ -81,7 +81,7 @@ jobs:
         working-directory: web-react
 
   # The suite on the newest Python with the newest MLflow, and on both declared floors together, the
-  # oldest Python and the oldest MLflow of pyproject.toml. On Python (requires-python >= 3.11, #471): code using 3.12+
+  # oldest Python and the oldest MLflow of pyproject.toml. The Python floor (requires-python >= 3.11, #471) matters because code using 3.12+
   # syntax or stdlib would pass 3.14 and then fail to import for a user on 3.11. Both run the whole suite,
   # hooks (the authz boundary) included, sharded the same way; `tox -e py` uses whichever Python
   # setup-python made active. The aggregator checks each version's shard reports.

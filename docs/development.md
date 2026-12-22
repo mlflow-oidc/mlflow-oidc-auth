@@ -189,7 +189,7 @@ The declared Python floor (3.11) has its own environment, `tox -e py311`. It is 
 `envlist` (a bare `tox` would fail where 3.11 is not installed); CI runs it sharded the same way,
 and the aggregator checks its shard reports too. Those jobs also hold MLflow at its declared floor (read from
 `pyproject.toml`), while the 3.14 jobs install the newest MLflow, so both ends of the supported range are tested.
-To reproduce one of those jobs, write `mlflow==3.16.0` to a file and run
+To reproduce one of those jobs, write `mlflow==<the floor in pyproject.toml>` to a file and run
 `PIP_CONSTRAINT=/absolute/path/to/that/file tox -r -e py311`.
 
 The final "Run Unit testing" job — the check name to gate on — passes only if the frontend job

@@ -948,12 +948,15 @@ class TestRoutePathConstants:
 
 class TestBudgetPolicy:
     def test_budget_policy_routes_are_admin_only(self):
-        """Every budget policy RPC has a validator, and it refuses non-admins."""
-        from mlflow_oidc_auth.hooks.before_request import _BUDGET_POLICY_PROTOS, BEFORE_REQUEST_HANDLERS
+        """Every budget RPC the installed MLflow has carries a validator that refuses non-admins."""
+        from mlflow.protos import service_pb2
 
-        assert len(_BUDGET_POLICY_PROTOS) == 6
-        for proto in _BUDGET_POLICY_PROTOS:
-            assert BEFORE_REQUEST_HANDLERS[proto]("any_user") is False
+        from mlflow_oidc_auth.hooks.before_request import BEFORE_REQUEST_HANDLERS
+
+        rpcs = [getattr(service_pb2, m.input_type.name) for m in service_pb2.MlflowService.DESCRIPTOR.methods if "GatewayBudget" in m.input_type.name]
+        assert len(rpcs) >= 6
+        for rpc in rpcs:
+            assert BEFORE_REQUEST_HANDLERS[rpc]("any_user") is False, rpc.__name__
 
 
 class TestValidatorRouteCoverage:
