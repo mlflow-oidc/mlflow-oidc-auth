@@ -84,6 +84,8 @@ const UsersPage = React.lazy(() => import("./features/users/users-page"));
 const UserPermissionsPage = React.lazy(
   () => import("./features/users/user-permissions-page"),
 );
+const RolesPage = React.lazy(() => import("./features/roles/roles-page"));
+const RolePage = React.lazy(() => import("./features/roles/role-page"));
 const WebhooksPage = React.lazy(
   () => import("./features/webhooks/webhooks-page"),
 );
@@ -230,6 +232,14 @@ export default function App() {
         }
       />
       <Route
+        path="/groups/:groupName/roles"
+        element={
+          <ProtectedLayoutRoute isAdminRequired={true}>
+            <GroupPermissionsPage type="roles" />
+          </ProtectedLayoutRoute>
+        }
+      />
+      <Route
         path="/groups/:groupName/experiments"
         element={
           <ProtectedLayoutRoute>
@@ -334,6 +344,14 @@ export default function App() {
         }
       />
       <Route
+        path="/service-accounts/:username/roles"
+        element={
+          <ProtectedLayoutRoute isAdminRequired={true}>
+            <ServiceAccountPermissionPage type="roles" />
+          </ProtectedLayoutRoute>
+        }
+      />
+      <Route
         path="/service-accounts/:username/experiments"
         element={
           <ProtectedLayoutRoute>
@@ -423,6 +441,22 @@ export default function App() {
         }
       />
       <Route
+        path="/roles"
+        element={
+          <ProtectedLayoutRoute isAdminRequired={true}>
+            <RolesPage />
+          </ProtectedLayoutRoute>
+        }
+      />
+      <Route
+        path="/roles/:roleId/:tab?"
+        element={
+          <ProtectedLayoutRoute isAdminRequired={true}>
+            <RolePage />
+          </ProtectedLayoutRoute>
+        }
+      />
+      <Route
         path="/workspace-rules"
         element={
           <ProtectedLayoutRoute isAdminRequired={true}>
@@ -460,6 +494,14 @@ export default function App() {
         element={
           <ProtectedLayoutRoute>
             <UsersPage />
+          </ProtectedLayoutRoute>
+        }
+      />
+      <Route
+        path="/users/:username/roles"
+        element={
+          <ProtectedLayoutRoute isAdminRequired={true}>
+            <UserPermissionsPage type="roles" />
           </ProtectedLayoutRoute>
         }
       />

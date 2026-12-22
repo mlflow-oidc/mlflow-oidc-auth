@@ -74,10 +74,11 @@ def _scope(workspace: Optional[str]) -> str:
         raise HTTPException(status_code=400, detail=f'workspace is required: a workspace name, or "{EVERY_WORKSPACE}" for every workspace')
     if workspace != EVERY_WORKSPACE:
         try:
-            exists = workspace_rules.workspace_exists(workspace)
+            stored = workspace_rules.stored_workspace_name(workspace)
         except workspace_rules.WorkspaceStoreUnavailable as exc:
             raise HTTPException(status_code=503, detail="MLflow's workspace store is unavailable; try again") from exc
-        if not exists:
+        # A database that ignores case finds "Team-A" as "team-a", but grants are matched exactly.
+        if stored != workspace:
             raise HTTPException(status_code=400, detail="The workspace does not exist")
     return workspace
 
@@ -112,8 +113,9 @@ def update_role(role_id: RoleId, body: RoleUpdateRequest, admin: Admin) -> RoleR
     fields = body.model_dump(exclude_unset=True)
     if fields.get("name", "") is None:
         raise HTTPException(status_code=400, detail="name must not be null")
+    before = store.get_role(role_id)
     role = store.update_role(role_id, fields)
-    _audit("role.update", admin, role_id, fields)
+    _audit("role.update", admin, role_id, {"before": {name: getattr(before, name) for name in fields}, "after": fields})
     return _response(role)
 
 
@@ -125,7 +127,7 @@ def delete_role(role_id: RoleId, admin: Admin) -> RoleResponse:
         "role.delete",
         admin,
         role_id,
-        {"name": role.name, "workspace": role.workspace, "grants": [asdict(g) for g in role.grants], "users": role.users, "groups": role.groups},
+        role.audit_detail(),
     )
     return _response(role)
 

@@ -11,10 +11,11 @@ import { useRuntimeConfig } from "../../shared/context/use-runtime-config";
 import { NormalPermissionsView } from "./components/normal-permissions-view";
 import { RegexPermissionsView } from "./components/regex-permissions-view";
 import { encodeRouteParam } from "../../shared/utils/string-utils";
+import { HeldRoles } from "../roles/components/held-roles";
 import { UserTokensPanel } from "../tokens/components/user-tokens-panel";
 
-/** A permission tab, or the admin-only "tokens" tab of a user or service account. */
-export type SharedPermissionsTab = PermissionType | "tokens";
+/** A permission tab, or one of the admin-only tabs: "roles", and "tokens" for a user or service account. */
+export type SharedPermissionsTab = PermissionType | "roles" | "tokens";
 
 interface SharedPermissionsPageProps {
   type: SharedPermissionsTab;
@@ -73,21 +74,27 @@ export const SharedPermissionsPage = ({
       : []),
     { id: "mcp-servers", label: "MCP\u00A0Servers" },
     { id: "skills", label: "Skills" },
+    ...(currentUser?.is_admin ? [{ id: "roles", label: "Roles" }] : []),
     ...(canManageTokens ? [{ id: "tokens", label: "Tokens" }] : []),
   ];
 
   // MCP servers and skills have user and group grants only: no regex mode there.
+  const permissionType = type === "tokens" || type === "roles" ? null : type;
   const showRegex =
-    isRegexMode && type !== "tokens" && supportsRegexPermissions(type);
+    isRegexMode &&
+    permissionType !== null &&
+    supportsRegexPermissions(permissionType);
 
   return (
     <PageContainer
       title={
         type === "tokens"
           ? `Tokens for ${entityName}`
-          : showRegex
-            ? `Regex Permissions for ${entityName}`
-            : `Permissions for ${entityName}`
+          : type === "roles"
+            ? `Roles of ${entityName}`
+            : showRegex
+              ? `Regex Permissions for ${entityName}`
+              : `Permissions for ${entityName}`
       }
     >
       <div className="flex space-x-2 justify-between items-center border-b border-btn-secondary-border dark:border-btn-secondary-border-dark mb-3 min-w-0">
@@ -107,8 +114,8 @@ export const SharedPermissionsPage = ({
           ))}
         </div>
         {currentUser?.is_admin &&
-          type !== "tokens" &&
-          supportsRegexPermissions(type) && (
+          permissionType !== null &&
+          supportsRegexPermissions(permissionType) && (
             <Switch
               checked={isRegexMode}
               onChange={setIsRegexMode}
@@ -125,15 +132,23 @@ export const SharedPermissionsPage = ({
 
       {type === "tokens" ? (
         canManageTokens && <UserTokensPanel username={entityName} />
-      ) : showRegex && supportsRegexPermissions(type) ? (
+      ) : permissionType === null ? (
+        currentUser?.is_admin && (
+          <HeldRoles
+            key={entityName}
+            entityKind={entityKind}
+            entityName={entityName}
+          />
+        )
+      ) : showRegex && supportsRegexPermissions(permissionType) ? (
         <RegexPermissionsView
-          type={type}
+          type={permissionType}
           entityKind={entityKind}
           entityName={entityName}
         />
       ) : (
         <NormalPermissionsView
-          type={type}
+          type={permissionType}
           entityKind={entityKind}
           entityName={entityName}
         />

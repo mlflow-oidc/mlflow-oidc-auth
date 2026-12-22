@@ -12,9 +12,11 @@ const SECTIONS: Record<string, string> = {
   "check-access": "Check access",
   experiments: "Experiments",
   groups: "Groups",
+  "issue-detection-schedules": "Detection schedules",
   "mcp-servers": "MCP servers",
   models: "Models",
   prompts: "Prompts",
+  roles: "Roles",
   scim: "SCIM",
   skills: "Skills",
   "service-accounts": "Service accounts",
@@ -34,7 +36,7 @@ const AI_GATEWAY_SECTIONS: Record<string, string> = {
 };
 
 // Sections whose second segment is a tab or view, not the item being shown.
-const TABBED_SECTIONS = new Set(["trash", "user"]);
+const TABBED_SECTIONS = new Set(["roles", "trash", "user"]);
 
 // Permission tabs of a user, group or service account (/users/<name>/<tab>).
 const PERMISSION_TABS: Record<string, string> = {
@@ -46,6 +48,7 @@ const PERMISSION_TABS: Record<string, string> = {
   "ai-models": "AI models",
   "mcp-servers": "MCP servers",
   skills: "Skills",
+  roles: "Roles",
 };
 
 function decodeSegment(segment: string): string {

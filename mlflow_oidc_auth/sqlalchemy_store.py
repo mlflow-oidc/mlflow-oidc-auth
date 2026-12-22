@@ -1730,7 +1730,7 @@ class SqlAlchemyStore:
             workspaces.update(p.workspace for p in self.workspace_group_permission_repo.list_for_group(group_id))
         return sorted(workspaces)
 
-    def wipe_workspace_permissions(self, workspace: str) -> int:
+    def wipe_workspace_permissions(self, workspace: str, deleted_roles: Optional[List[Role]] = None) -> int:
         """Delete every permission recorded for a workspace.
 
         Used for cascade-delete when a workspace is removed: the user and group workspace grants,
@@ -1740,13 +1740,13 @@ class SqlAlchemyStore:
 
         Parameters:
             workspace: The workspace name.
+            deleted_roles: When given, receives the deleted roles once the deletion is committed, for the audit log.
 
         Returns:
             Total number of permission rows deleted.
         """
         # One transaction: a failure part way must not leave grants behind that a workspace later
         # created under the same name would bring back to life.
-        from mlflow_oidc_auth.db.models import SqlRole
         from mlflow_oidc_auth.permission_kinds import table_owning_kinds
         from mlflow_oidc_auth.utils.grant_workspace import workspace_scoped_grant_tables, workspace_scoped_pattern_tables
 
@@ -1755,9 +1755,11 @@ class SqlAlchemyStore:
         models = [model for kind in table_owning_kinds() if kind.workspace_level for model in (kind.user_model, kind.group_model)]
         models += [model for model, *_ in workspace_scoped_grant_tables()] + list(workspace_scoped_pattern_tables())
         with self.ManagedSessionMaker(read_only=False) as session:
-            deleted = sum(session.query(model).filter(model.workspace == workspace).delete(synchronize_session=False) for model in models)
-            roles = [role_id for (role_id,) in session.query(SqlRole.id).filter(SqlRole.workspace == workspace)]
-            return deleted + self.role_repo.delete_rows(session, roles)
+            deleted, roles = self.role_repo.delete_in_workspace(session, workspace)
+            deleted += sum(session.query(model).filter(model.workspace == workspace).delete(synchronize_session=False) for model in models)
+        if deleted_roles is not None:
+            deleted_roles.extend(roles)
+        return deleted
 
     # -- Named roles (issue #553) --
 

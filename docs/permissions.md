@@ -202,15 +202,18 @@ and assign roles.
   [priority, then rank](#ties-at-equal-priority), so a direct user or group grant still comes first under the
   default order.
 - **Changes apply to every holder at once.** Deleting a role, or taking it away, also ends what it
-  denied: if it held a `NO_PERMISSIONS` pattern, people may gain access.
+  denied or limited. A matching pattern is used instead of the workspace permission or the default, so people may
+  gain access when a `NO_PERMISSIONS` pattern goes, a trace limit, or a pattern with a level below theirs.
 
 The API is `/api/3.0/mlflow/permissions/roles`. Every change is in the audit log as `role.create`,
 `role.update`, `role.delete`, `role.grant.create`, `role.grant.update`, `role.grant.delete`,
-`role.assign` or `role.unassign`.
+`role.assign` or `role.unassign`. A role deleted with its workspace is logged as `role.delete` too.
+
+[Check access](admin-ui#check-access) names the role that decided a permission to administrators only.
 
 > **Upgrading:** finish the upgrade on every replica before you create the first role. A replica on an older
 > version does not know roles and ignores them, `NO_PERMISSIONS` patterns included. **Downgrading** deletes all
-> roles; the log names those that denied something.
+> roles; the log names those that could have limited someone.
 
 ## Auto-Grant on Resource Creation
 

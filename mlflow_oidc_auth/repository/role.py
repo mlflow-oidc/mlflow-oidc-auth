@@ -162,6 +162,16 @@ class RoleRepository:
             self.delete_rows(session, [role_id])
             return entity
 
+    def delete_in_workspace(self, session, workspace: str) -> Tuple[int, List[Role]]:
+        """Delete the roles defined in ``workspace``, in an open transaction; returns the rows deleted and what the roles were.
+
+        Call it first in the transaction: it locks the roles, so that a grant or holder being added
+        at this moment is waited for and deleted too, instead of failing the caller's transaction.
+        """
+        roles = lock_rows(session.query(SqlRole).filter(SqlRole.workspace == workspace).order_by(SqlRole.id), SqlRole).all()
+        entities = self._entities(session, roles)
+        return self.delete_rows(session, [role.id for role in roles]), entities
+
     @staticmethod
     def delete_rows(session, role_ids: Collection[int]) -> int:
         """Delete these roles with their grants and assignments in ``session``; returns the rows deleted."""

@@ -115,7 +115,7 @@ those tables allow each pattern once per holder and workspace.
 | Value | Meaning |
 |---|---|
 | A role with no grants, or given to nobody | Grants nothing |
-| A level or resource type this version does not know | `NO_PERMISSIONS` for what the pattern matches; for an unknown resource type nothing is granted. It is logged and never skipped in favour of a weaker rule |
+| A level or resource type this version does not know | `NO_PERMISSIONS` for what the pattern matches; for an unknown resource type nothing is granted. An unknown level is logged and never skipped in favour of a weaker rule |
 | A failed read of the roles | The request is denied, as for any other source that fails |
 
 ### Compared with MLflow

@@ -621,7 +621,7 @@
                 "type": "null"
               }
             ],
-            "description": "The role that holds the deciding pattern, for a regex source; null for a pattern granted directly",
+            "description": "The role that holds the deciding pattern, for a regex source; null for a pattern granted directly. Shown to administrators only",
             "title": "Role"
           },
           "scorer_name": {

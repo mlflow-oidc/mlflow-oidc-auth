@@ -103,6 +103,12 @@ vi.mock("../tokens/components/user-tokens-panel", () => ({
   ),
 }));
 
+vi.mock("../roles/components/held-roles", () => ({
+  HeldRoles: ({ entityName }: { entityName: string }) => (
+    <div data-testid="held-roles">{entityName}</div>
+  ),
+}));
+
 describe("SharedPermissionsPage", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -355,6 +361,31 @@ describe("SharedPermissionsPage", () => {
     );
     expect(screen.queryByTestId("tokens-panel")).not.toBeInTheDocument();
   });
+
+  it.each([true, false])(
+    "shows the Roles tab and its content to admins only (admin %s)",
+    (isAdmin) => {
+      mockUseUser.mockReturnValue({
+        currentUser: { is_admin: isAdmin, username: "someone" },
+      });
+      mockUseParams.mockReturnValue({ groupName: "team/a" });
+      render(
+        <SharedPermissionsPage
+          type="roles"
+          baseRoute="/groups"
+          entityKind="group"
+        />,
+      );
+      expect(screen.queryAllByRole("link", { name: "Roles" })).toHaveLength(
+        isAdmin ? 1 : 0,
+      );
+      expect(screen.queryAllByTestId("held-roles")).toHaveLength(
+        isAdmin ? 1 : 0,
+      );
+      expect(screen.queryByTestId("regex-switch")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("normal-view")).not.toBeInTheDocument();
+    },
+  );
 
   it("offers no Tokens tab for groups", () => {
     mockUseParams.mockReturnValue({ groupName: "team" });

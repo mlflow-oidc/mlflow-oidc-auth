@@ -7,9 +7,9 @@ Create Date: 2026-12-22 22:00:00.000000
 Named, reusable sets of pattern grants that administrators give to users and groups (issue #553).
 Only adds three empty tables, so an upgrade changes nobody's access.
 
-Downgrade drops them: holders lose what their roles granted. A role that denied something
-(``NO_PERMISSIONS``, or a limit on an experiment's traces) may have been the only thing keeping its
-holders out, so every such role is named in the log.
+Downgrade drops them: holders lose what their roles granted. A role can also be what kept its holders
+to less (``NO_PERMISSIONS``, a limit on traces, or a level below the one their workspace gives them),
+so every role with such a grant is named in the log.
 """
 
 import sqlalchemy as sa
@@ -76,10 +76,10 @@ def downgrade() -> None:
     rows = op.get_bind().execute(
         sa.select(roles.c.name, roles.c.workspace, grants.c.permission, grants.c.traces_permission).join(grants, grants.c.role_id == roles.c.id)
     )
-    # Anything but a plain grant, a value this version does not know included, was read as a denial.
-    denying = sorted({(name, ws) for name, ws, permission, traces in rows if permission not in ("READ", "USE", "EDIT", "MANAGE") or traces != "INHERIT"})
-    for name, workspace in denying:
-        logger.warning("roles downgrade: role %r (workspace %r) denied access; its holders may gain access now that it is gone", name, workspace)
+    # Everything but a full grant can be a limit: a matching pattern is used instead of a broader source.
+    limiting = sorted({(name, ws) for name, ws, permission, traces in rows if permission != "MANAGE" or traces != "INHERIT"})
+    for name, workspace in limiting:
+        logger.warning("roles downgrade: role %r (workspace %r) is gone; holders it kept to less than another source gives may gain access", name, workspace)
     op.drop_table("role_assignments")
     op.drop_table("role_grants")
     op.drop_table("roles")

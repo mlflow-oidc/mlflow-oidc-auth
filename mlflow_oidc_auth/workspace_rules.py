@@ -226,14 +226,17 @@ class _WorkspaceExists:
         return self._exists(name)
 
     def _exists(self, name: str) -> bool:
+        return self.stored_name(name) is not None
+
+    def stored_name(self, name: str) -> Optional[str]:
+        """The name MLflow stores for the workspace it finds for ``name``, or None when there is none."""
         if not _lookup_safe(name):
-            return False
+            return None
         try:
-            self._workspace_store().get_workspace(name)
-            return True
+            return self._workspace_store().get_workspace(name).name
         except MlflowException as exc:
             if exc.error_code == ErrorCode.Name(RESOURCE_DOES_NOT_EXIST):
-                return False
+                return None
             raise WorkspaceStoreUnavailable(f"MLflow's workspace store failed: {exc.error_code}") from exc
         except WorkspaceStoreUnavailable:
             raise
@@ -241,13 +244,15 @@ class _WorkspaceExists:
             raise WorkspaceStoreUnavailable(f"MLflow's workspace store failed: {type(exc).__name__}") from exc
 
 
-def workspace_exists(name: str) -> bool:
-    """Whether MLflow has a workspace called ``name``.
+def stored_workspace_name(name: str) -> Optional[str]:
+    """The name of the workspace MLflow finds for ``name``, or None when it has none.
+
+    It can differ from ``name`` in case, on a database that ignores case.
 
     Raises:
         WorkspaceStoreUnavailable: MLflow's workspace store could not answer.
     """
-    return _WorkspaceExists()(name)
+    return _WorkspaceExists().stored_name(name)
 
 
 class WorkspaceCheck(Protocol):

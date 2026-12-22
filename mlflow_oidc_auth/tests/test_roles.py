@@ -137,9 +137,48 @@ def test_a_role_applies_in_its_workspace_only(store, monkeypatch):  # noqa: F811
 def test_wiping_a_workspace_deletes_its_roles(store):  # noqa: F811
     make_role(store, "a", workspace="ws-a", users=[ALICE], grants=[("experiment", ANY, "EDIT")])
     kept = make_role(store, "a", users=[ALICE], grants=[("experiment", ANY, "READ")])
-    store.wipe_workspace_permissions("ws-a")
+    deleted = []
+    store.wipe_workspace_permissions("ws-a", deleted)
+    assert [(role.name, role.workspace, role.users, len(role.grants)) for role in deleted] == [("a", "ws-a", [ALICE], 1)]
     assert [role.id for role in store.list_roles()] == [kept]
     assert _rows(store) == (1, 1, 1)
+
+
+def test_wiping_a_workspace_locks_its_roles_before_deleting_anything(store):  # noqa: F811
+    """A grant being added at that moment would otherwise fail the wipe on a foreign key and keep every grant."""
+    from sqlalchemy import event
+
+    make_role(store, "a", workspace="ws-a", users=[ALICE], grants=[("experiment", ANY, "EDIT")])
+    statements = []
+    listener = lambda conn, cursor, statement, *_: statements.append(statement)  # noqa: E731
+    event.listen(store.engine, "before_cursor_execute", listener)
+    try:
+        store.wipe_workspace_permissions("ws-a")
+    finally:
+        event.remove(store.engine, "before_cursor_execute", listener)
+    statements = [s for s in statements if not s.startswith("PRAGMA")]
+    assert statements[0].startswith("SELECT roles.") and any(s.startswith("DELETE FROM roles") for s in statements)
+
+
+def test_deleting_a_workspace_audits_its_roles(store, monkeypatch):  # noqa: F811
+    from types import SimpleNamespace
+
+    from flask import Flask, g
+
+    from mlflow_oidc_auth.hooks import after_request
+
+    monkeypatch.setattr(config, "MLFLOW_ENABLE_WORKSPACES", True)
+    events = []
+    monkeypatch.setattr(after_request, "store", store)
+    monkeypatch.setattr(after_request, "get_fastapi_username", lambda: BOB)
+    monkeypatch.setattr(after_request, "emit_audit_event_after_commit", lambda event, actor, **kw: events.append((event, actor, kw["detail"])))
+    make_role(store, "a", workspace="ws-a", users=[ALICE], grants=[("experiment", ANY, "NO_PERMISSIONS")])
+    with Flask(__name__).test_request_context():
+        g._deleting_workspace_name = "ws-a"
+        after_request._cascade_delete_workspace_permissions(SimpleNamespace(status_code=204))
+    ((event, actor, detail),) = events
+    assert (event, actor, detail["name"], detail["users"], detail["reason"]) == ("role.delete", BOB, "a", [ALICE], "workspace deleted")
+    assert detail["grants"][0]["permission"] == "NO_PERMISSIONS" and store.list_roles() == []
 
 
 @pytest.mark.parametrize("column, value", [("permission", "SUPER"), ("traces_permission", "SOME")])
@@ -204,14 +243,14 @@ def test_creation_is_judged_by_roles_too(store, monkeypatch, resource_type, deci
     assert decide("secret-1", ALICE).permission.name == "READ"  # "regex" comes before "group-regex"
 
 
-def test_the_effective_permission_names_the_role(store, admin, alice):  # noqa: F811
+def test_the_effective_permission_names_the_role_to_administrators(store, admin, alice):  # noqa: F811
     make_role(store, "ml-engineer", groups=["team"], grants=[("experiment", ANY, "READ")])
     answer = ask(admin, "experiment", EXPERIMENT_ID, username=ALICE)
     assert (answer["source"], answer["groups"], answer["role"], answer["pattern"]) == ("group-regex", ["team"], "ml-engineer", ANY)
     make_role(store, "analyst", users=[ALICE], grants=[("experiment", ANY, "EDIT")])
     answer = ask(alice, "experiment", EXPERIMENT_ID)
-    # A role's pattern is written for all its holders and may name other tenants.
-    assert (answer["permission"], answer["source"], answer["role"], answer["pattern"]) == ("EDIT", "regex", "analyst", None)
+    # A role is written for all its holders: its name and pattern may name other tenants.
+    assert (answer["permission"], answer["source"], answer["role"], answer["pattern"]) == ("EDIT", "regex", None, None)
 
 
 @pytest.mark.parametrize("holder", ["user", "group"])

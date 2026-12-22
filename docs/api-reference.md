@@ -326,6 +326,7 @@ without one, would get.
   "source": "group-regex",
   "groups": ["data-science"],
   "pattern": "^churn",
+  "role": null,
   "inherited_from_experiment": false,
   "workspace": null,
   "workspace_source": null
@@ -343,6 +344,8 @@ without one, would get.
   whose pattern decided, even when another group has an equal pattern.
 - `pattern` is shown to users for their own patterns. The text of a group's pattern can name other tenants,
   so only administrators see it.
+- `role` names the role that holds the deciding pattern, and `pattern` is then the role's. Only administrators
+  see either; it is `null` for a pattern granted directly.
 - `inherited_from_experiment` is true for a scorer without a grant of its own; the rest of the answer
   then describes its experiment's permission.
 - For an MCP server the permission also follows the [registry's own rules](permissions#mcp-server-registry): at most

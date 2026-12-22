@@ -132,6 +132,17 @@ def test_a_grant_of_another_role_is_not_reachable(store, admin):  # noqa: F811
     assert store.get_role(first).grants == [grant]
 
 
+def test_a_workspace_found_under_another_spelling_is_refused(store, admin, monkeypatch):  # noqa: F811
+    """MySQL and SQL Server find "ACME" as "acme"; the role would then match nothing, its denials included."""
+    from types import SimpleNamespace
+
+    from mlflow.server import handlers
+
+    monkeypatch.setattr(handlers, "_get_workspace_store", lambda *a, **k: SimpleNamespace(get_workspace=lambda name: SimpleNamespace(name=name.lower())))
+    assert admin.post(ROLES, json={"name": "a", "workspace": "ACME"}).status_code == 400
+    assert admin.post(ROLES, json={"name": "a", "workspace": "acme"}).status_code == 201
+
+
 def test_without_workspaces_a_role_applies_everywhere(admin, monkeypatch):  # noqa: F811
     monkeypatch.setattr(config, "MLFLOW_ENABLE_WORKSPACES", False)
     assert admin.post(ROLES, json={"name": "a"}).json()["workspace"] == "*"

@@ -6,6 +6,7 @@ import {
 } from "../utils/permission-utils";
 import { useToast } from "../../../shared/components/toast/use-toast";
 import { EditPermissionModal } from "../../users/components/edit-permission-modal";
+import { RolePatterns } from "../../roles/components/role-patterns";
 import { AddRegexRuleModal } from "./add-regex-rule-modal";
 import { useUserExperimentPatternPermissions } from "../../../core/hooks/use-user-experiment-pattern-permissions";
 import { useUserModelPatternPermissions } from "../../../core/hooks/use-user-model-pattern-permissions";
@@ -336,6 +337,11 @@ export const RegexPermissionsView = ({
               >[]
             }
             searchTerm={submittedTerm}
+          />
+          <RolePatterns
+            type={type}
+            entityKind={entityKind}
+            entityName={entityName}
           />
         </>
       )}

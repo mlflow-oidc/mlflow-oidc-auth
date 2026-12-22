@@ -424,9 +424,11 @@ def recorded_workspaces(store=None) -> Set[str]:
     Raises:
         sqlalchemy.exc.SQLAlchemyError: When a table cannot be read.
     """
+    from mlflow_oidc_auth.db.models import SqlRole
     from mlflow_oidc_auth.utils.grant_workspace import EVERY_WORKSPACE, UNRESOLVED_WORKSPACE
 
     columns = [getattr(model, "workspace") for kind in permission_kinds.table_owning_kinds() for model in kind.models if hasattr(model, "workspace")]
+    columns.append(SqlRole.workspace)
     names: Set[str] = set()
     with _store_or_singleton(store).ManagedSessionMaker() as session:
         for column in columns:

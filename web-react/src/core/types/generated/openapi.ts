@@ -4307,7 +4307,7 @@ export interface components {
             resource_type: "experiment" | "registered_model" | "prompt" | "scorer" | "gateway_endpoint" | "gateway_secret" | "gateway_model_definition" | "mcp_server" | "skill" | "workspace";
             /**
              * Role
-             * @description The role that holds the deciding pattern, for a regex source; null for a pattern granted directly
+             * @description The role that holds the deciding pattern, for a regex source; null for a pattern granted directly. Shown to administrators only
              */
             role?: string | null;
             /**

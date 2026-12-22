@@ -65,7 +65,7 @@ export function AccessAnswer({
     : explainSource(data, data.workspace);
   const workspaceReason =
     data.source === "workspace"
-      ? explainSource({ ...data, source: data.workspace_source })
+      ? explainSource({ ...data, role: null, source: data.workspace_source })
       : null;
   // A scorer's permissions are on its experiment's page, which its own MANAGE does not open.
   const canManage =

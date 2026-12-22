@@ -47,6 +47,16 @@ describe("explainSource", () => {
       { groups: [] },
       /^A pattern on one of the user's groups\.$/,
     ],
+    [
+      "regex",
+      { groups: [], role: "analyst", pattern: null },
+      /^The role analyst, given to the user\.$/,
+    ],
+    [
+      "group-regex",
+      { groups: ["a"], role: "analyst", pattern: "x.*" },
+      /^The role analyst, given to the group a, with the pattern x\.\*\.$/,
+    ],
     ["workspace", {}, /on the workspace team-a,/],
     ["default", {}, /default permission/],
     ["deactivated", {}, /deactivated/],

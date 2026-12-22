@@ -150,18 +150,14 @@ def upgrade() -> None:
     # id is omitted so the backend assigns it, and created_at falls to its server default. Users
     # that already have a legacy identity are skipped, so a resumed run cannot hit the
     # (provider_id, subject) unique constraint.
-    op.execute(
-        sa.text(
-            """
+    op.execute(sa.text("""
             INSERT INTO user_identities (provider_id, subject, user_id)
             SELECT :provider_id, users.username, users.id FROM users
             WHERE NOT EXISTS (
                 SELECT 1 FROM user_identities
                 WHERE user_identities.provider_id = :provider_id AND user_identities.subject = users.username
             )
-            """
-        ).bindparams(provider_id=LEGACY_PROVIDER_ID)
-    )
+            """).bindparams(provider_id=LEGACY_PROVIDER_ID))
 
 
 def downgrade() -> None:

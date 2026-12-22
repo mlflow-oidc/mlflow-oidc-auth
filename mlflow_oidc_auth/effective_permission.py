@@ -213,12 +213,12 @@ def for_non_admin(answer: EffectivePermission) -> EffectivePermission:
     otherwise stand out wherever a pattern, a workspace or the default grants access to it.
 
     A group's pattern is left out: it is written for every member's resources, and its text may name
-    other tenants. So is the pattern of a role, for the same reason. The user's own patterns are
-    theirs to see.
+    other tenants. So are the name and the pattern of a role, for the same reason. The user's own
+    patterns are theirs to see.
     """
     if answer.permission != NO_PERMISSIONS.name and _exists(answer.resource_type, answer.resource_id, answer.scorer_name):
         if answer.role is not None or "group-regex" in (answer.source, answer.workspace_source):
-            answer.pattern = None
+            answer.pattern = answer.role = None
         return answer
     return EffectivePermission(
         username=answer.username,

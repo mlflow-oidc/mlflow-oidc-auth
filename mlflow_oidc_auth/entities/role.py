@@ -1,8 +1,8 @@
 """Domain entities of named roles (issue #553)."""
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from mlflow_oidc_auth.permissions import ALL_PERMISSIONS, NO_PERMISSIONS, TRACES_INHERIT, grant_trace_level
 
@@ -40,6 +40,10 @@ class Role:
     grants: List[RoleGrant] = field(default_factory=list)
     users: List[str] = field(default_factory=list)
     groups: List[str] = field(default_factory=list)
+
+    def audit_detail(self) -> Dict[str, Any]:
+        """What the audit log keeps of a deleted role: enough to tell who lost what."""
+        return {"name": self.name, "workspace": self.workspace, "grants": [asdict(g) for g in self.grants], "users": self.users, "groups": self.groups}
 
 
 @dataclass(frozen=True)

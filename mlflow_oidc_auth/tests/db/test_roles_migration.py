@@ -1,4 +1,4 @@
-"""Roles migration (#553): upgrades add empty tables, downgrades name the roles that denied something.
+"""Roles migration (#553): upgrades add empty tables, downgrades name the roles that could limit access.
 
 Runs on SQLite, and on PostgreSQL and MySQL when ``MLFLOW_OIDC_TEST_POSTGRES_URI`` and
 ``MLFLOW_OIDC_TEST_MYSQL_URI`` are set. SQL Server: ``test_sql_server.py`` migrates to the head and back.
@@ -48,6 +48,7 @@ def test_upgrade_and_downgrade(engine, caplog):  # noqa: F811
         conn.execute(text(f"INSERT INTO {groups} (group_name, managed_by) VALUES ('a', 'manual')"))
         group_id = conn.execute(text(f"SELECT id FROM {groups} WHERE group_name = 'a'")).scalar_one()
         plain, blocking, limiting = (_role(conn, name) for name in ("plain", "blocking", "limiting"))
+        _grant(conn, _role(conn, "reading"), "READ")
         _grant(conn, plain, "MANAGE")
         _grant(conn, blocking, "NO_PERMISSIONS")
         _grant(conn, limiting, "EDIT", "READ")
@@ -65,5 +66,5 @@ def test_upgrade_and_downgrade(engine, caplog):  # noqa: F811
         finally:
             logging.getLogger("uvicorn").removeHandler(caplog.handler)
     assert set(inspect(engine).get_table_names()) == before
-    assert "'blocking'" in caplog.text and "'limiting'" in caplog.text and "'plain'" not in caplog.text
+    assert all(f"'{name}'" in caplog.text for name in ("blocking", "limiting", "reading")) and "'plain'" not in caplog.text
     _upgrade(engine, REVISION)

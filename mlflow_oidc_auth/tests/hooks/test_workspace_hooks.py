@@ -1211,7 +1211,7 @@ class TestCascadeDeleteWorkspacePermissions:
                     mock_store.wipe_workspace_permissions.return_value = 5
                     with patch("mlflow_oidc_auth.hooks.after_request.flush_workspace_cache") as mock_flush:
                         _cascade_delete_workspace_permissions(mock_response)
-                        mock_store.wipe_workspace_permissions.assert_called_once_with("doomed-ws")
+                        mock_store.wipe_workspace_permissions.assert_called_once_with("doomed-ws", [])
                         mock_flush.assert_called_once()
 
     def test_cascade_delete_flushes_workspace_cache(self):

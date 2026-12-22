@@ -530,7 +530,9 @@ class TestSweepWorkspaceSet:
         from mlflow_oidc_auth.orphans import recorded_workspaces
 
         auth_store.create_workspace_permission("team-b", "alice@example.com", "READ")
-        assert recorded_workspaces(auth_store) == {"team-b"}
+        auth_store.create_role(name="r", description=None, workspace="team-c", created_by=None)
+        auth_store.create_role(name="r", description=None, workspace="*", created_by=None)
+        assert recorded_workspaces(auth_store) == {"team-b", "team-c"}
         t = tracking({"team-b": {"1"}}, workspaces=("team-a",))
         asked = []
         original = t.get_experiment
