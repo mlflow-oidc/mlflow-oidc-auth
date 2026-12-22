@@ -585,7 +585,7 @@ class BaseGroupPermissionRepository(_GrantWorkspaceScope, Generic[ModelT, Entity
                     user_perms = perms
             try:
                 if user_perms is not None:
-                    return user_perms.to_mlflow_entity()
+                    return self._folded(user_perms, candidates)
                 else:
                     raise MlflowException(
                         f"Group permission with {self.resource_id_attr}={resource_id} and username={username} not found",
@@ -596,6 +596,18 @@ class BaseGroupPermissionRepository(_GrantWorkspaceScope, Generic[ModelT, Entity
                     f"Group permission with {self.resource_id_attr}={resource_id} and username={username} not found",
                     RESOURCE_DOES_NOT_EXIST,
                 )
+
+    def _folded(self, strongest: ModelT, candidates: List[ModelT]) -> EntityT:
+        """The entity standing for the grants of all of a user's groups on one resource.
+
+        Parameters:
+            strongest: The grant that decides the permission.
+            candidates: Every group's grant, ``strongest`` included.
+
+        Returns:
+            The entity of ``strongest``; a kind with more to combine overrides this.
+        """
+        return strongest.to_mlflow_entity()
 
     def list_permissions_for_user_groups(self, username: str) -> List[EntityT]:
         """List all permissions for groups that a user belongs to.

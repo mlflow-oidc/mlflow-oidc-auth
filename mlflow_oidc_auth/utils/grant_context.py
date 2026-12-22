@@ -38,7 +38,7 @@ resolve permissions, so the authentication path's statement budget is unchanged.
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import RESOURCE_DOES_NOT_EXIST, ErrorCode
@@ -51,7 +51,16 @@ from mlflow_oidc_auth.cache.generation import GenerationGuard, key_part, make_ke
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.models import PermissionResult
-from mlflow_oidc_auth.permissions import NO_PERMISSIONS, Permission, compare_permissions, get_permission, in_regex_grant_order
+from mlflow_oidc_auth.permissions import (
+    ALL_PERMISSIONS,
+    NO_PERMISSIONS,
+    Permission,
+    compare_permissions,
+    get_permission,
+    in_regex_grant_order,
+    intersect_permissions,
+    strongest_permission,
+)
 from mlflow_oidc_auth.utils.grant_workspace import EVERY_WORKSPACE, current_grant_workspace, pattern_in_scope
 
 logger = get_logger()
@@ -97,6 +106,44 @@ def source_label(source_name: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# What a grant gives: a permission, and for an experiment what it allows on the traces
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ExperimentLevel:
+    """What a source gives on an experiment: the permission, and the permission on its traces.
+
+    Each is decided by the same rule over the same grants (issue #553), so the two may come from
+    different grants of the source. Other resource types are a plain permission name.
+    """
+
+    permission: str
+    traces: str
+
+
+#: What a source holds for one resource.
+Level = Union[str, ExperimentLevel]
+
+
+def _trace_level_of(grant: Any) -> str:
+    """The trace level of an experiment grant; ``NO_PERMISSIONS`` for one that does not say."""
+    level = getattr(grant, "trace_level", None)
+    return level if isinstance(level, str) and level in ALL_PERMISSIONS else NO_PERMISSIONS.name
+
+
+def _experiment_level(grant: Any) -> ExperimentLevel:
+    return ExperimentLevel(grant.permission, _trace_level_of(grant))
+
+
+def _stronger(current: Level, new: Level) -> Level:
+    """The fold of two grants of one source: ``new`` wins when it ranks at least as high."""
+    if isinstance(current, ExperimentLevel) and isinstance(new, ExperimentLevel):
+        return ExperimentLevel(strongest_permission((current.permission, new.permission)), strongest_permission((current.traces, new.traces)))
+    return new if compare_permissions(str(current), str(new)) else current
+
+
+# ---------------------------------------------------------------------------
 # The pattern matcher (one for every resource type and for workspaces)
 # ---------------------------------------------------------------------------
 
@@ -114,6 +161,8 @@ class _Pattern:
     permission: str
     workspace: Optional[str]
     compiled: Optional[re.Pattern]
+    #: For an experiment pattern, what it allows on the traces of the experiments it matches.
+    trace_level: Optional[str] = None
 
 
 def _compile_pattern(rule: Any) -> _Pattern:
@@ -135,6 +184,7 @@ def _compile_pattern(rule: Any) -> _Pattern:
         permission=rule.permission,
         workspace=workspace if isinstance(workspace, str) else None,
         compiled=compiled,
+        trace_level=getattr(rule, "trace_level", None),
     )
 
 
@@ -187,6 +237,15 @@ def best_matching_regex(regexes: Sequence[Any], name: str, label: str, workspace
     return best
 
 
+def _experiment_pattern_level(regexes: Sequence[Any], best: Any, name: str, workspace: str) -> ExperimentLevel:
+    """What the patterns that decided an experiment (``best``'s priority) give on it and its traces."""
+    tier = [regex for regex in regexes if regex.priority == best.priority]
+    if all(_trace_level_of(regex) == regex.permission for regex in tier):
+        return ExperimentLevel(best.permission, best.permission)  # nothing limits traces: no second match
+    levels = [_trace_level_of(regex) for regex in tier if pattern_in_scope(regex, workspace) and _pattern_matches(regex, name)]
+    return ExperimentLevel(best.permission, strongest_permission(levels))
+
+
 # ---------------------------------------------------------------------------
 # Resource type specs: what each source of each type is loaded from
 # ---------------------------------------------------------------------------
@@ -210,6 +269,7 @@ class TypeSpec:
         user_one: The user's direct grant on one resource (``store, resource id, name, username``),
             the indexed per-resource query; raises ``RESOURCE_DOES_NOT_EXIST`` when there is none.
         group_one: The strongest grant of the user's groups on one resource, likewise.
+        level: What a direct grant gives.
     """
 
     kind: permission_kinds.GrantKind
@@ -219,8 +279,9 @@ class TypeSpec:
     regex: Optional[Callable[[Any, str], list]]
     group_regex: Optional[Callable[[Any, List[int]], list]]
     key: Callable[[Any], Any]
-    user_one: Callable[[Any, str, Optional[str], str], str]
-    group_one: Callable[[Any, str, Optional[str], str], str]
+    user_one: Callable[[Any, str, Optional[str], str], Level]
+    group_one: Callable[[Any, str, Optional[str], str], Level]
+    level: Callable[[Any], Level] = lambda grant: grant.permission  # noqa: E731
 
     @property
     def name(self) -> str:
@@ -243,8 +304,9 @@ _TYPE_SPECS: Dict[str, TypeSpec] = {
         regex=lambda s, u: s.list_experiment_regex_permissions(u),
         group_regex=lambda s, ids: s.list_group_experiment_regex_permissions_for_groups_ids(ids),
         key=lambda p: str(p.experiment_id),
-        user_one=lambda s, r, n, u: s.get_experiment_permission(r, u).permission,
-        group_one=lambda s, r, n, u: s.get_user_groups_experiment_permission(r, u).permission,
+        user_one=lambda s, r, n, u: _experiment_level(s.get_experiment_permission(r, u)),
+        group_one=lambda s, r, n, u: _experiment_level(s.get_user_groups_experiment_permission(r, u)),
+        level=_experiment_level,
     ),
     REGISTERED_MODEL: TypeSpec(
         kind=permission_kinds.REGISTERED_MODEL,
@@ -368,8 +430,8 @@ class _DirectGrants:
         loaded_at: When it was read (``time.time()``).
     """
 
-    user: Mapping[Any, str]
-    group: Mapping[Any, str]
+    user: Mapping[Any, Level]
+    group: Mapping[Any, Level]
     loaded_at: float
 
 
@@ -407,7 +469,7 @@ def _names_match_exactly(store: Any) -> bool:
         return False
 
 
-def _fold_group_grants(rows: Sequence[Any], key: Callable[[Any], Any]) -> Dict[Any, str]:
+def _fold_group_grants(rows: Sequence[Any], key: Callable[[Any], Any], level: Callable[[Any], Level]) -> Dict[Any, Level]:
     """The strongest grant per resource across the user's groups.
 
     The same ``compare_permissions`` fold as the per-resource group lookup
@@ -415,25 +477,24 @@ def _fold_group_grants(rows: Sequence[Any], key: Callable[[Any], Any]) -> Dict[A
     replaces the current one when it ranks at least as high, so ``NO_PERMISSIONS`` (rank 100)
     outranks every other grant, and the result does not depend on row order (issue #253).
     """
-    folded: Dict[Any, str] = {}
+    folded: Dict[Any, Level] = {}
     for row in rows:
         resource = key(row)
         current = folded.get(resource)
-        if current is None or compare_permissions(current, row.permission):
-            folded[resource] = row.permission
+        folded[resource] = level(row) if current is None else _stronger(current, level(row))
     return folded
 
 
-def _direct_user_grants(rows: Sequence[Any], key: Callable[[Any], Any]) -> Dict[Any, str]:
+def _direct_user_grants(rows: Sequence[Any], key: Callable[[Any], Any], level: Callable[[Any], Level]) -> Dict[Any, Level]:
     """The user's direct grant per resource: the first row of each, the store's precedence order.
 
     ``store.list_user_grants`` returns rows in the order the per-resource lookup decides between
     duplicates by (``_GrantWorkspaceScope._precedence``: the ``default`` grant, else the oldest),
     so taking the first row of each resource applies exactly that lookup's rule.
     """
-    grants: Dict[Any, str] = {}
+    grants: Dict[Any, Level] = {}
     for row in rows:
-        grants.setdefault(key(row), row.permission)
+        grants.setdefault(key(row), level(row))
     return grants
 
 
@@ -442,8 +503,8 @@ def _load_direct(spec: TypeSpec, username: str) -> _DirectGrants:
     store = _store()
     loaded_at = time.time()
     return _DirectGrants(
-        user=_direct_user_grants(spec.user(store, username), spec.key),
-        group=_fold_group_grants(spec.group(store, username), spec.key),
+        user=_direct_user_grants(spec.user(store, username), spec.key, spec.level),
+        group=_fold_group_grants(spec.group(store, username), spec.key, spec.level),
         loaded_at=loaded_at,
     )
 
@@ -488,13 +549,13 @@ def _get_section_cache() -> CacheBackend:
     """The cross-request cache of grant reads (lazy init).
 
     Its own namespace: neither the permission cache's nor the workspace caches' clear or prefix
-    delete reaches into it, nor its into theirs. "_v2": entries changed shape in this release.
+    delete reaches into it, nor its into theirs. "_v3": experiment entries hold a trace level.
     """
     global _section_cache
     if _section_cache is None:
         with CACHE_INIT_LOCK:
             if _section_cache is None:
-                _section_cache = get_cache_backend("grant_context_v2", maxsize=config.PERMISSION_CACHE_MAX_SIZE, ttl=permission_cache_ttl())
+                _section_cache = get_cache_backend("grant_context_v3", maxsize=config.PERMISSION_CACHE_MAX_SIZE, ttl=permission_cache_ttl())
     return _section_cache
 
 
@@ -834,8 +895,19 @@ def load_grant_context(username: str, workspace: Any = _REQUEST, *, bulk: bool =
 # ---------------------------------------------------------------------------
 
 
+def _result(level: Level, source: str, to_permission: Callable[[str], Permission]) -> PermissionResult:
+    """The decision of one source. Its trace level can only narrow the permission, and never a manager's."""
+    if not isinstance(level, ExperimentLevel):
+        return PermissionResult(to_permission(level), source)
+    permission = to_permission(level.permission)
+    if permission.can_manage or level.traces == level.permission:
+        return PermissionResult(permission, source)
+    traces = intersect_permissions([permission, to_permission(level.traces)])
+    return PermissionResult(permission, source, None if traces == permission else traces)
+
+
 def walk_sources(
-    lookups: Mapping[str, Callable[[], Optional[str]]],
+    lookups: Mapping[str, Callable[[], Optional[Level]]],
     source_order: Sequence[str],
     default_permission: str,
     to_permission: Callable[[str], Permission] = get_permission,
@@ -843,7 +915,7 @@ def walk_sources(
     """``PERMISSION_SOURCE_ORDER`` first match: the one source walk.
 
     Parameters:
-        lookups: Source name -> a lookup returning the grant's permission name, or None (or
+        lookups: Source name -> a lookup returning what the source gives, or None (or
             raising ``RESOURCE_DOES_NOT_EXIST``) when the source holds none. Any other error
             propagates — a source that failed is never skipped to reach a lower one.
         source_order: The configured source order.
@@ -860,14 +932,14 @@ def walk_sources(
                 logger.warning("Invalid permission source configured in PERMISSION_SOURCE_ORDER; it is ignored")
             continue
         try:
-            permission = lookup()
+            level = lookup()
         except MlflowException as e:
             if e.error_code != ErrorCode.Name(RESOURCE_DOES_NOT_EXIST):
                 raise
-            permission = None
-        if permission is not None:
+            level = None
+        if level is not None:
             logger.debug("Permission found using source: %s", source_label(source_name))
-            return PermissionResult(to_permission(permission), source_name)
+            return _result(level, source_name, to_permission)
         # Not the resource: it may be a gateway secret's name, which is not for the log.
         logger.debug("Permission not found using source: %s", source_label(source_name))
     logger.debug("Default permission used")
@@ -876,7 +948,7 @@ def walk_sources(
 
 def _lookups(
     ctx: GrantContext, resource_type: str, resource_id: str, name: str | None, pattern_workspace: str | None = None
-) -> Dict[str, Callable[[], Optional[str]]]:
+) -> Dict[str, Callable[[], Optional[Level]]]:
     """The source lookups of one resource. Each reads only when the walk reaches it.
 
     Patterns apply in ``pattern_workspace``: the context's grant workspace unless the resource is
@@ -902,7 +974,7 @@ def _lookups(
     else:
         pattern_name = lambda: name  # noqa: E731
 
-    def direct(source: str) -> Callable[[], Optional[str]]:
+    def direct(source: str) -> Callable[[], Optional[Level]]:
         if ctx.names_in_memory():
             grants = ctx.direct(resource_type)
             table = grants.user if source == "user" else grants.group
@@ -912,15 +984,18 @@ def _lookups(
         # RESOURCE_DOES_NOT_EXIST, which the walk reads as "no grant".
         return lambda: one(_store(), str(resource_id) if resource_type in _EXPERIMENT_KEYED else resource_id, name, ctx.username)
 
-    def match(group: bool) -> Optional[str]:
+    def match(group: bool) -> Optional[Level]:
         patterns = ctx.patterns(resource_type)
         rules = patterns.group_regex if group else patterns.regex
         if not rules:
             return None
-        rule = best_matching_regex(rules, pattern_name(), spec.label, pattern_workspace or ctx.grant_workspace)
-        return rule.permission if rule is not None else None
+        target, workspace = pattern_name(), pattern_workspace or ctx.grant_workspace
+        rule = best_matching_regex(rules, target, spec.label, workspace)
+        if rule is None:
+            return None
+        return _experiment_pattern_level(rules, rule, target, workspace) if resource_type == EXPERIMENT else rule.permission
 
-    lookups: Dict[str, Callable[[], Optional[str]]] = {"user": direct("user"), "group": direct("group")}
+    lookups: Dict[str, Callable[[], Optional[Level]]] = {"user": direct("user"), "group": direct("group")}
     if spec.regex is not None:
         lookups["regex"] = lambda: match(False)
     if spec.group_regex is not None:

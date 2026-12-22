@@ -1,10 +1,29 @@
 from dataclasses import dataclass
+from typing import Optional
+
+from mlflow_oidc_auth.permissions import TRACES_INHERIT, grant_trace_level
+
 from ._base import PermissionBase, RegexPermissionBase
 
 
-class ExperimentPermission(PermissionBase):
-    def __init__(self, experiment_id, permission, user_id=None, group_id=None):
+class _TraceLimited:
+    """An experiment grant that may limit the experiment's traces (issue #553)."""
+
+    permission: str
+    traces_permission: str = TRACES_INHERIT
+    #: Set on a grant standing for several (a user's groups): the trace level they add up to.
+    folded_trace_level: Optional[str] = None
+
+    @property
+    def trace_level(self) -> str:
+        """The permission this grant gives on the experiment's traces."""
+        return self.folded_trace_level or grant_trace_level(self.permission, self.traces_permission)
+
+
+class ExperimentPermission(_TraceLimited, PermissionBase):
+    def __init__(self, experiment_id, permission, user_id=None, group_id=None, traces_permission=TRACES_INHERIT):
         super().__init__(instance=experiment_id, permission=permission, user_id=user_id, group_id=group_id)
+        self.traces_permission = traces_permission
 
     @property
     def experiment_id(self):
@@ -38,8 +57,8 @@ class ExperimentPermission(PermissionBase):
 
 
 @dataclass(init=False)
-class ExperimentGroupRegexPermission(RegexPermissionBase):
-    def __init__(self, id_, regex, priority, group_id, permission):
+class ExperimentGroupRegexPermission(_TraceLimited, RegexPermissionBase):
+    def __init__(self, id_, regex, priority, group_id, permission, traces_permission=TRACES_INHERIT):
         super().__init__(
             id=id_,
             regex=regex,
@@ -47,6 +66,7 @@ class ExperimentGroupRegexPermission(RegexPermissionBase):
             permission=permission,
             group_id=group_id,
         )
+        self.traces_permission = traces_permission
 
     def to_json(self) -> dict:
         return super().to_json()
@@ -69,8 +89,8 @@ class ExperimentGroupRegexPermission(RegexPermissionBase):
 
 
 @dataclass(init=False)
-class ExperimentRegexPermission(RegexPermissionBase):
-    def __init__(self, id_, regex, priority, user_id=None, permission=None):
+class ExperimentRegexPermission(_TraceLimited, RegexPermissionBase):
+    def __init__(self, id_, regex, priority, user_id=None, permission=None, traces_permission=TRACES_INHERIT):
         super().__init__(
             id=id_,
             regex=regex,
@@ -78,6 +98,7 @@ class ExperimentRegexPermission(RegexPermissionBase):
             permission=permission,
             user_id=user_id,
         )
+        self.traces_permission = traces_permission
 
     def to_json(self) -> dict:
         return super().to_json()

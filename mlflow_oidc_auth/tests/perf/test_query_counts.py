@@ -373,7 +373,7 @@ class TestGroupPermissionCollapse:
         original = store_mod.store
         store_mod.store = store
         try:
-            batch = bp.build_user_permission_context("dora@example.com").direct("experiment").group["e0"]
+            batch = bp.build_user_permission_context("dora@example.com").direct("experiment").group["e0"].permission
         finally:
             store_mod.store = original
 

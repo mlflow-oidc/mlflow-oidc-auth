@@ -8,7 +8,7 @@ from mlflow.protos.databricks_pb2 import RESOURCE_DOES_NOT_EXIST
 
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.dependencies import check_may_ask_about_user
-from mlflow_oidc_auth.effective_permission import WORKSPACE, explain, for_non_admin
+from mlflow_oidc_auth.effective_permission import WORKSPACE, explain, for_non_admin, no_traces
 from mlflow_oidc_auth.models.effective_permission import EffectivePermission, ResourceType
 from mlflow_oidc_auth.permissions import NO_PERMISSIONS
 from mlflow_oidc_auth.store import store
@@ -67,6 +67,7 @@ def get_effective_permission(
                 resource_id=resource_id,
                 scorer_name=scorer_name,
                 permission=NO_PERMISSIONS.name,
+                traces_permission=no_traces(resource_type),
                 source="deactivated",
             )
     answer = explain(resource_type, resource_id, target, scorer_name=scorer_name, is_admin=target_is_admin)
