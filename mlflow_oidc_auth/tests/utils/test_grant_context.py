@@ -120,7 +120,7 @@ def test_namespace_is_separate_from_the_permission_cache():
     with patch("mlflow_oidc_auth.utils.grant_context.get_cache_backend") as backend:
         grant_context._section_cache = None
         grant_context._get_section_cache()
-    assert backend.call_args.args[0] == "grant_context_v3"
+    assert backend.call_args.args[0] == "grant_context_v4"
 
 
 def test_flush_permission_cache_flushes_the_grant_reads(store):

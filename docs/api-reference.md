@@ -856,6 +856,28 @@ Base path: `/api/3.0/mlflow/permissions/workspaces/regex`
 
 > **Behaviour change:** `group_name` in the `GET .../regex/group` response used to carry the group's internal id (for example `"7"`). It now carries the group's name, as the field says and as the create and update responses already did. A client that mapped the id back to a group must read the name instead.
 
+### Roles (Admin Only)
+
+Base path: `/api/3.0/mlflow/permissions/roles` (and its `/ajax-api` twin). A role is a named set of
+pattern grants that users and groups can be given; see [Permissions → Roles](permissions#roles). Every
+endpoint returns `403` to a non-admin.
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | `/` | List roles with their `grants`, `users` and `groups`; `?username=` or `?group_name=` lists the roles given to one user directly or to one group |
+| POST | `/` | Create a role (`201`): `name`, optional `description`, and `workspace`, a workspace name or `*` for every workspace. `workspace` is required while workspaces are enabled |
+| GET | `/{id}` | Get a role |
+| PATCH | `/{id}` | Change `name` or `description` |
+| DELETE | `/{id}` | Delete a role with its grants, and take it from everyone. Returns what it was |
+| POST | `/{id}/grants` | Add a grant (`201`): `resource_type`, `regex`, `priority`, `permission`, and for experiments an optional `traces_permission` |
+| PATCH | `/{id}/grants/{grant_id}` | Change a grant; fields left out keep their value |
+| DELETE | `/{id}/grants/{grant_id}` | Remove a grant |
+| POST | `/{id}/holders` | Give the role to one holder (`201`): `username` or `group_name` |
+| DELETE | `/{id}/holders?username=` or `?group_name=` | Take the role from one holder |
+
+`resource_type` is one of `experiment`, `registered_model`, `prompt`, `scorer`, `gateway_endpoint`,
+`gateway_model_definition` and `gateway_secret`. A name, pattern or holder that is already there is a `409`.
+
 ### Workspace Group Rules (Admin Only)
 
 Base path: `/api/3.0/mlflow/workspace-rules` (and its `/ajax-api` twin). Rules attach groups to

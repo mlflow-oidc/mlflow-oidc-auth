@@ -2711,6 +2711,123 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/3.0/mlflow/permissions/roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List roles
+         * @description Every role with its grants and holders, by name; or the ones a user or a group was given.
+         */
+        get: operations["list_roles_api_3_0_mlflow_permissions_roles_get"];
+        put?: never;
+        /**
+         * Create a role
+         * @description Create a role. It grants nothing until it has grants and holders.
+         */
+        post: operations["create_role_api_3_0_mlflow_permissions_roles_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/3.0/mlflow/permissions/roles/{role_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a role */
+        get: operations["get_role_api_3_0_mlflow_permissions_roles__role_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a role
+         * @description Delete a role with its grants. Its holders lose what it granted, and also what it denied. Returns what it was.
+         */
+        delete: operations["delete_role_api_3_0_mlflow_permissions_roles__role_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Rename or describe a role
+         * @description Change the name or description. Neither changes what anyone may do.
+         */
+        patch: operations["update_role_api_3_0_mlflow_permissions_roles__role_id__patch"];
+        trace?: never;
+    };
+    "/api/3.0/mlflow/permissions/roles/{role_id}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add a grant to a role
+         * @description Add a pattern grant. It applies to every holder at once.
+         */
+        post: operations["create_role_grant_api_3_0_mlflow_permissions_roles__role_id__grants_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/3.0/mlflow/permissions/roles/{role_id}/grants/{grant_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove a grant from a role
+         * @description Remove a pattern grant from every holder. Returns what it was.
+         */
+        delete: operations["delete_role_grant_api_3_0_mlflow_permissions_roles__role_id__grants__grant_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Change a grant of a role
+         * @description Change a pattern grant. It applies to every holder at once.
+         */
+        patch: operations["update_role_grant_api_3_0_mlflow_permissions_roles__role_id__grants__grant_id__patch"];
+        trace?: never;
+    };
+    "/api/3.0/mlflow/permissions/roles/{role_id}/holders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Give a role to a user or a group
+         * @description Give the role to one user or one group.
+         */
+        post: operations["assign_role_api_3_0_mlflow_permissions_roles__role_id__holders_post"];
+        /**
+         * Take a role from a user or a group
+         * @description Take the role from one user or one group; name exactly one.
+         */
+        delete: operations["unassign_role_api_3_0_mlflow_permissions_roles__role_id__holders_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/3.0/mlflow/permissions/scorers/{experiment_id}": {
         parameters: {
             query?: never;
@@ -4173,7 +4290,7 @@ export interface components {
             inherited_from_experiment?: boolean;
             /**
              * Pattern
-             * @description The deciding pattern, for a regex source; a group's pattern is shown to administrators only
+             * @description The deciding pattern, for a regex source; a group's or a role's pattern is shown to administrators only
              */
             pattern?: string | null;
             /**
@@ -4188,6 +4305,11 @@ export interface components {
              * @enum {string}
              */
             resource_type: "experiment" | "registered_model" | "prompt" | "scorer" | "gateway_endpoint" | "gateway_secret" | "gateway_model_definition" | "mcp_server" | "skill" | "workspace";
+            /**
+             * Role
+             * @description The role that holds the deciding pattern, for a regex source; null for a pattern granted directly
+             */
+            role?: string | null;
             /**
              * Scorer Name
              * @description The scorer, when resource_type is scorer
@@ -5563,6 +5685,160 @@ export interface components {
         RevokedCountResponse: {
             /** Revoked */
             revoked: number;
+        };
+        /**
+         * RoleCreateRequest
+         * @description Create a role. It grants nothing until it has grants and holders.
+         */
+        RoleCreateRequest: {
+            /** Description */
+            description?: string | null;
+            /** Name */
+            name: string;
+            /**
+             * Workspace
+             * @description The workspace its grants apply in, or "*" for every workspace. Required when workspaces are enabled.
+             */
+            workspace?: string | null;
+        };
+        /**
+         * RoleGrantCreateRequest
+         * @description Add a pattern grant to a role.
+         */
+        RoleGrantCreateRequest: {
+            /**
+             * Permission
+             * @enum {string}
+             */
+            permission: "READ" | "USE" | "EDIT" | "MANAGE" | "NO_PERMISSIONS";
+            /**
+             * Priority
+             * @description Lower numbers are considered first
+             */
+            priority: number;
+            /**
+             * Regex
+             * @description Python regex, matched from the start of the resource's name
+             */
+            regex: string;
+            /**
+             * Resource Type
+             * @enum {string}
+             */
+            resource_type: "experiment" | "registered_model" | "prompt" | "scorer" | "gateway_endpoint" | "gateway_model_definition" | "gateway_secret";
+            /**
+             * Traces Permission
+             * @description For experiments only: what the grant allows on their traces. INHERIT follows the experiment.
+             * @default INHERIT
+             * @enum {string}
+             */
+            traces_permission?: "INHERIT" | "READ" | "NO_PERMISSIONS";
+        };
+        /**
+         * RoleGrantResponse
+         * @description One pattern grant of a role, as stored.
+         */
+        RoleGrantResponse: {
+            /** Id */
+            id: number;
+            /** Permission */
+            permission: string;
+            /** Priority */
+            priority: number;
+            /** Regex */
+            regex: string;
+            /** Resource Type */
+            resource_type: string;
+            /** Traces Permission */
+            traces_permission: string;
+        };
+        /**
+         * RoleGrantUpdateRequest
+         * @description Change a role's grant. Omitted fields keep their value.
+         */
+        RoleGrantUpdateRequest: {
+            /** Permission */
+            permission?: ("READ" | "USE" | "EDIT" | "MANAGE" | "NO_PERMISSIONS") | null;
+            /** Priority */
+            priority?: number | null;
+            /** Regex */
+            regex?: string | null;
+            /** Resource Type */
+            resource_type?: ("experiment" | "registered_model" | "prompt" | "scorer" | "gateway_endpoint" | "gateway_model_definition" | "gateway_secret") | null;
+            /**
+             * Traces Permission
+             * @description For experiments only: what the grant allows on their traces. INHERIT follows the experiment.
+             */
+            traces_permission?: ("INHERIT" | "READ" | "NO_PERMISSIONS") | null;
+        };
+        /**
+         * RoleHolderRequest
+         * @description Who to give a role to: a user or a group, not both.
+         */
+        RoleHolderRequest: {
+            /** Group Name */
+            group_name?: string | null;
+            /** Username */
+            username?: string | null;
+        };
+        /**
+         * RoleListResponse
+         * @description Roles by name.
+         */
+        RoleListResponse: {
+            /** Roles */
+            roles: components["schemas"]["RoleResponse"][];
+        };
+        /**
+         * RoleResponse
+         * @description A role, what it grants and who holds it.
+         */
+        RoleResponse: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Created By */
+            created_by?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Grants */
+            grants: components["schemas"]["RoleGrantResponse"][];
+            /**
+             * Groups
+             * @description The groups it is given to
+             */
+            groups: string[];
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /**
+             * Users
+             * @description The users it is given to directly
+             */
+            users: string[];
+            /**
+             * Workspace
+             * @description The workspace its grants apply in; "*" for every workspace
+             */
+            workspace: string;
+        };
+        /**
+         * RoleUpdateRequest
+         * @description Rename or describe a role. Omitted fields keep their value; the workspace cannot change.
+         */
+        RoleUpdateRequest: {
+            /** Description */
+            description?: string | null;
+            /** Name */
+            name?: string | null;
         };
         /**
          * ScimActivityPage
@@ -17473,6 +17749,632 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    list_roles_api_3_0_mlflow_permissions_roles_get: {
+        parameters: {
+            query?: {
+                /** @description Only roles given to this user directly */
+                username?: string | null;
+                /** @description Only roles given to this group */
+                group_name?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleListResponse"];
+                };
+            };
+            /** @description Invalid value */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden - administrators only */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The role, grant, user or group does not exist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The name, pattern or holder is already there */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_role_api_3_0_mlflow_permissions_roles_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleResponse"];
+                };
+            };
+            /** @description Invalid value */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden - administrators only */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The role, grant, user or group does not exist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The name, pattern or holder is already there */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_role_api_3_0_mlflow_permissions_roles__role_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The role id */
+                role_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleResponse"];
+                };
+            };
+            /** @description Invalid value */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden - administrators only */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The role, grant, user or group does not exist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The name, pattern or holder is already there */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_role_api_3_0_mlflow_permissions_roles__role_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The role id */
+                role_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleResponse"];
+                };
+            };
+            /** @description Invalid value */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden - administrators only */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The role, grant, user or group does not exist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The name, pattern or holder is already there */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_role_api_3_0_mlflow_permissions_roles__role_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The role id */
+                role_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleResponse"];
+                };
+            };
+            /** @description Invalid value */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden - administrators only */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The role, grant, user or group does not exist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The name, pattern or holder is already there */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_role_grant_api_3_0_mlflow_permissions_roles__role_id__grants_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The role id */
+                role_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleGrantCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleGrantResponse"];
+                };
+            };
+            /** @description Invalid value */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden - administrators only */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The role, grant, user or group does not exist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The name, pattern or holder is already there */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_role_grant_api_3_0_mlflow_permissions_roles__role_id__grants__grant_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The role id */
+                role_id: number;
+                /** @description The grant id */
+                grant_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleGrantResponse"];
+                };
+            };
+            /** @description Invalid value */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden - administrators only */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The role, grant, user or group does not exist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The name, pattern or holder is already there */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_role_grant_api_3_0_mlflow_permissions_roles__role_id__grants__grant_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The role id */
+                role_id: number;
+                /** @description The grant id */
+                grant_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleGrantUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleGrantResponse"];
+                };
+            };
+            /** @description Invalid value */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden - administrators only */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The role, grant, user or group does not exist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The name, pattern or holder is already there */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    assign_role_api_3_0_mlflow_permissions_roles__role_id__holders_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The role id */
+                role_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleHolderRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleResponse"];
+                };
+            };
+            /** @description Invalid value */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden - administrators only */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The role, grant, user or group does not exist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The name, pattern or holder is already there */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unassign_role_api_3_0_mlflow_permissions_roles__role_id__holders_delete: {
+        parameters: {
+            query?: {
+                username?: string | null;
+                group_name?: string | null;
+            };
+            header?: never;
+            path: {
+                /** @description The role id */
+                role_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleResponse"];
+                };
+            };
+            /** @description Invalid value */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden - administrators only */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The role, grant, user or group does not exist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The name, pattern or holder is already there */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
         };
     };

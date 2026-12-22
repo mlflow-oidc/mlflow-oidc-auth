@@ -185,6 +185,33 @@ Regex patterns are validated on creation/update to prevent Regular Expression De
 
 These limits are hardcoded and cannot be configured via environment variables.
 
+## Roles
+
+A role is a named set of patterns that you can give to several users and groups, so that 20 teams
+needing the same five patterns take five grants instead of 100. Only administrators can see, define
+and assign roles.
+
+- **What it can grant:** patterns on experiments, registered models, prompts, scorers and AI Gateway
+  resources, with the same levels as any pattern and, for experiments, a
+  [trace limit](#limiting-access-to-traces). MCP servers and skills have no patterns, and access to
+  workspaces is given by [workspace rules](workspaces), so a role cannot hold either.
+- **Where it applies:** in one workspace, or in every workspace. This is chosen when the role is
+  created and cannot be changed later. Deleting a workspace deletes its roles.
+- **How it is resolved:** a role adds no permission source. Given to a user, its patterns count as that user's
+  own (`regex`); given to a group, as the group's (`group-regex`). They compete with the other patterns there by
+  [priority, then rank](#ties-at-equal-priority), so a direct user or group grant still comes first under the
+  default order.
+- **Changes apply to every holder at once.** Deleting a role, or taking it away, also ends what it
+  denied: if it held a `NO_PERMISSIONS` pattern, people may gain access.
+
+The API is `/api/3.0/mlflow/permissions/roles`. Every change is in the audit log as `role.create`,
+`role.update`, `role.delete`, `role.grant.create`, `role.grant.update`, `role.grant.delete`,
+`role.assign` or `role.unassign`.
+
+> **Upgrading:** finish the upgrade on every replica before you create the first role. A replica on an older
+> version does not know roles and ignores them, `NO_PERMISSIONS` patterns included. **Downgrading** deletes all
+> roles; the log names those that denied something.
+
 ## Auto-Grant on Resource Creation
 
 When a user creates a resource, the plugin automatically grants them `MANAGE` permission on it. This applies to:

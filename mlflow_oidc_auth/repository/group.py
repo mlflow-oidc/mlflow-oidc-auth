@@ -319,7 +319,6 @@ class GroupRepository:
         with self._Session(read_only=False) as session:
             try:
                 grp = session.query(SqlGroup).filter(SqlGroup.group_name == group_name).one()
-                session.query(SqlRoleAssignment).filter(SqlRoleAssignment.group_id == grp.id).delete(synchronize_session=False)
                 session.delete(grp)
                 session.flush()
             except NoResultFound:
