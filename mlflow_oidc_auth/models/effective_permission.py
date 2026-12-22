@@ -28,9 +28,6 @@ class EffectivePermission(BaseModel):
     resource_id: str
     scorer_name: Optional[str] = Field(None, description="The scorer, when resource_type is scorer")
     permission: str = Field(..., description="The effective permission; NO_PERMISSIONS when access is denied")
-    traces_permission: Optional[str] = Field(
-        None, description="For an experiment, the effective permission on its traces, which a grant can limit; null for other resources"
-    )
     source: Optional[PermissionSource] = Field(
         None,
         description="What decided the permission. Null when a non-admin caller cannot read the resource, "

@@ -67,11 +67,6 @@ _RESOLVERS: Dict[str, Callable[[str, str], PermissionResult]] = {
 }
 
 
-def no_traces(resource_type: str) -> Optional[str]:
-    """The ``traces_permission`` of an answer that denies access: only an experiment has traces."""
-    return NO_PERMISSIONS.name if resource_type == EXPERIMENT else None
-
-
 def explain(resource_type: str, resource_id: str, username: str, *, scorer_name: Optional[str] = None, is_admin: bool = False) -> EffectivePermission:
     """The user's effective permission on one resource and what decided it.
 
@@ -86,17 +81,10 @@ def explain(resource_type: str, resource_id: str, username: str, *, scorer_name:
         The full answer. A caller who is not an administrator gets :func:`for_non_admin` of it.
     """
     answer = EffectivePermission(
-        username=username,
-        resource_type=resource_type,
-        resource_id=resource_id,
-        scorer_name=scorer_name,
-        permission=NO_PERMISSIONS.name,
-        traces_permission=no_traces(resource_type),
+        username=username, resource_type=resource_type, resource_id=resource_id, scorer_name=scorer_name, permission=NO_PERMISSIONS.name
     )
     if is_admin:
         answer.permission, answer.source = MANAGE.name, "admin"
-        if resource_type == EXPERIMENT:
-            answer.traces_permission = MANAGE.name
         return answer
     if resource_type in (EXPERIMENT, SCORER) and not _is_storable_experiment_id(resource_id):
         return answer
@@ -122,8 +110,6 @@ def explain(resource_type: str, resource_id: str, username: str, *, scorer_name:
 
     # The grant is looked up by what it holds, which an MCP server's own rules may narrow or widen below.
     held = result.permission.name
-    if resource_type == EXPERIMENT:
-        answer.traces_permission = result.trace_permission.name
     answer.permission = _mcp_server_permission(resource_id, username) if resource_type == MCP_SERVER else held
     if result.kind == "fallback":
         answer.source = "default"
@@ -223,7 +209,6 @@ def for_non_admin(answer: EffectivePermission) -> EffectivePermission:
         resource_id=answer.resource_id,
         scorer_name=answer.scorer_name,
         permission=NO_PERMISSIONS.name,
-        traces_permission=no_traces(answer.resource_type),
     )
 
 

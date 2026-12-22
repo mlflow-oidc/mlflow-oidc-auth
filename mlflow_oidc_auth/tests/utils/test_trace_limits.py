@@ -81,6 +81,7 @@ def _both(store):
         ("READ", NONE, NONE),
         ("EDIT", NONE, NONE),
         ("MANAGE", NONE, "MANAGE"),  # a manager could remove the limit, so none applies
+        ("MANAGE", "SOMETHING_NEWER", "MANAGE"),
         (NONE, "INHERIT", NONE),
         (NONE, "READ", NONE),  # a limit never widens
         ("EDIT", "EDIT", NONE),  # not a value this version writes
@@ -92,6 +93,24 @@ def _both(store):
 def test_one_grant(store, source, permission, traces, expected):
     _grant(store, source, permission, traces)
     assert _both(store) == (permission, expected)
+
+
+GRANTS = [None, "READ", "EDIT", "MANAGE", NONE]
+
+
+@pytest.mark.parametrize("order", [["user", "group", "regex", "group-regex"], ["group-regex", "regex", "group", "user"]])
+@pytest.mark.parametrize("first, second", itertools.product(GRANTS, GRANTS))
+def test_without_limits_decisions_are_what_they_were(store, monkeypatch, order, first, second):
+    """The rule before trace limits, written out: the first source with a grant, its highest rank."""
+    monkeypatch.setattr(config, "PERMISSION_SOURCE_ORDER", order)
+    grants = {"group": [first, second], "regex": [second], "group-regex": [second, first], "user": [first]}
+    for source, names in grants.items():
+        for holder, name in zip(("a", "b"), names):
+            if name:
+                _grant(store, source, name, holder=holder)
+    held = [[n for n in grants[source] if n] for source in order]
+    expected = max(next((names for names in held if names), [NONE]), key=lambda n: ALL_PERMISSIONS[n].priority)
+    assert _both(store) == (expected, expected)
 
 
 @pytest.mark.parametrize("source", ["group", "group-regex"])

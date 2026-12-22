@@ -120,8 +120,9 @@ def grant_trace_level(permission: str, traces: object) -> str:
     Returns:
         ``permission`` for ``INHERIT``, else what both allow. ``NO_PERMISSIONS`` for a missing value
         or one this version does not know: only the stored word ``INHERIT`` means "no limit".
+        ``MANAGE`` is never limited, since a manager could remove the limit.
     """
-    if traces == TRACES_INHERIT:
+    if traces == TRACES_INHERIT or permission == MANAGE.name:
         return permission
     if traces not in TRACES_VALUES or permission not in ALL_PERMISSIONS:
         return NO_PERMISSIONS.name
