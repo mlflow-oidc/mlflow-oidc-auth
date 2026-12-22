@@ -269,7 +269,7 @@ def _include_mlflow_fastapi_routers(oidc_app: FastAPI) -> None:
 
     Each router is imported and included individually with graceful fallback
     so the plugin continues to work if a particular MLflow module is missing
-    (e.g. older MLflow versions without the assistant or job API).
+    (e.g. a later MLflow version that moves one).
     """
     # OTel trace ingestion: /v1/traces
     try:

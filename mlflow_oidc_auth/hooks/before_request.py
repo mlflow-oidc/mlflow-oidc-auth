@@ -24,6 +24,14 @@ from mlflow.protos.model_registry_pb2 import (
     UpdateRegisteredModel,
 )
 from mlflow.protos.service_pb2 import (
+    CreateGatewayBudgetPolicy,
+    UpdateGatewayBudgetPolicy,
+    DeleteGatewayBudgetPolicy,
+    GetGatewayBudgetPolicy,
+    ListGatewayBudgetPolicies,
+    ListGatewayBudgetWindows,
+    CreatePresignedDownloadUrl,
+    CreatePresignedUploadUrl,
     AttachModelToGatewayEndpoint,
     SearchRuns,
     SearchTraces,
@@ -150,35 +158,8 @@ from mlflow.protos.review_queues_pb2 import (
     UpdateReviewQueue,
 )
 
+from mlflow.protos import issues_pb2 as _issues_pb2
 from mlflow.server.handlers import catch_mlflow_exception, get_endpoints
-
-# Forward-compatible imports for Gateway Budget Policy protos.
-# These protos may not exist in the installed MLflow version; when they
-# become available they will be automatically picked up as admin-only handlers.
-_BUDGET_POLICY_PROTOS: list = []
-try:
-    from mlflow.protos.service_pb2 import (
-        CreateGatewayBudgetPolicy,
-        UpdateGatewayBudgetPolicy,
-        DeleteGatewayBudgetPolicy,
-        GetGatewayBudgetPolicy,
-        ListGatewayBudgetPolicies,
-        ListGatewayBudgetWindows,
-    )
-
-    # Reads are admin-only as well: budget policies and their spend windows describe every
-    # workspace's usage, and there is no per-tenant scoping to filter them by.
-    _BUDGET_POLICY_PROTOS = [
-        CreateGatewayBudgetPolicy,
-        UpdateGatewayBudgetPolicy,
-        DeleteGatewayBudgetPolicy,
-        GetGatewayBudgetPolicy,
-        ListGatewayBudgetPolicies,
-        ListGatewayBudgetWindows,
-    ]
-except ImportError:
-    # Budget RPCs exist only in newer MLflow releases; on older ones there is nothing to gate.
-    pass
 
 from mlflow_oidc_auth.bridge import get_fastapi_admin_status, get_fastapi_username
 import mlflow_oidc_auth.responses as responses
@@ -533,8 +514,16 @@ BEFORE_REQUEST_HANDLERS = {
     DeleteGatewayEndpointTag: validate_can_update_gateway_endpoint,
 }
 
-# Gateway Budget Policy protos are admin-only.  They are conditionally
-# available (forward-compat), so we add them after the dict is defined.
+# Gateway budget policies are admin-only, reads as well: they and their spend windows describe every
+# workspace's usage, and there is no per-tenant scoping to filter them by.
+_BUDGET_POLICY_PROTOS = [
+    CreateGatewayBudgetPolicy,
+    UpdateGatewayBudgetPolicy,
+    DeleteGatewayBudgetPolicy,
+    GetGatewayBudgetPolicy,
+    ListGatewayBudgetPolicies,
+    ListGatewayBudgetWindows,
+]
 for _bp in _BUDGET_POLICY_PROTOS:
     BEFORE_REQUEST_HANDLERS[_bp] = _deny_non_admin
 
@@ -543,20 +532,13 @@ for _bp in _BUDGET_POLICY_PROTOS:
 # needs UPDATE and a download URL READ on the run. Newer MLflow also accepts a logged
 # model's model_id for uploads, so the upload validator requires UPDATE on every run and
 # every logged model the request names, and denies a request naming neither. Every value
-# in any source is authorized (the union rule, #285/#288). Looked up by name so an MLflow
-# build without one of these protos still imports; without the proto there is no route.
-from mlflow.protos import issues_pb2 as _issues_pb2
-from mlflow.protos import service_pb2 as _service_pb2
+# in any source is authorized (the union rule, #285/#288).
+BEFORE_REQUEST_HANDLERS[CreatePresignedUploadUrl] = validate_can_update_run_or_logged_model
+BEFORE_REQUEST_HANDLERS[CreatePresignedDownloadUrl] = validate_can_read_run
 
-for _proto_name, _validator in (
-    ("CreatePresignedUploadUrl", validate_can_update_run_or_logged_model),
-    ("CreatePresignedDownloadUrl", validate_can_read_run),
-):
-    if (_proto := getattr(_service_pb2, _proto_name, None)) is not None:
-        BEFORE_REQUEST_HANDLERS[_proto] = _validator
-
-# Issue detection runs (MLflow 3.19). A detection run is a run of its experiment: reading its
-# status needs READ on the run, and cancelling it, which also stops its job, needs UPDATE.
+# Issue detection runs (MLflow 3.19), looked up by name so an older MLflow still imports. A detection
+# run is a run of its experiment: reading its status needs READ on the run, and cancelling it, which
+# also stops its job, needs UPDATE.
 for _proto_name, _validator in (
     ("DetectIssues", validate_can_detect_issues),
     ("GetIssueDetectionRun", validate_can_read_run),

@@ -124,7 +124,7 @@ def mcp_route_prefixes() -> tuple[str, ...]:
     """Every prefix the registry may be served under: the bare paths and the static-prefixed ones.
 
     MLflow mounts the registry at ``get_mcp_server_api_route_prefixes()``, which puts its static
-    prefix in front of both paths. On an MLflow without the registry the static prefix is applied
+    prefix in front of both paths. Should a later MLflow move that module, the static prefix is applied
     here the same way, so the match never depends on the installed version.
     """
     prefixes = list(MCP_SERVER_PREFIXES)

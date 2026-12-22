@@ -1,6 +1,6 @@
 """Per-server permissions on MLflow's MCP server registry.
 
-The installed MLflow may predate the registry (it arrived in 3.15), so these tests serve a stand-in
+These tests do not depend on the installed MLflow's registry: they serve a stand-in
 with the same route table, mounted the way ``app.py`` mounts MLflow's, behind the production
 middleware stack, a real auth store and the real permission resolution. The stand-in keeps servers
 per ``(workspace, name)`` exactly like MLflow, reading the workspace from MLflow's request context.
