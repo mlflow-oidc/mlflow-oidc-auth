@@ -443,6 +443,8 @@ _UNION_SPECS = {
     "validate_can_update_issue": ("issue_id", False, {}),
     "validate_can_create_issue": ("experiment_id", False, {"name": "n", "description": "d"}),
     "validate_can_search_issues": ("experiment_id", False, {}),
+    "validate_can_detect_issues": ("experiment_id", False, {"model": "openai:/m"}),
+    "validate_can_delete_experiment_tag": ("experiment_id", False, {"key": "k"}),
     "validate_can_read_label_schema": ("schema_id", False, {}),
     "validate_can_manage_label_schema": ("schema_id", False, {}),
     "validate_can_create_review_queue": ("experiment_id", False, {"name": "q", "queue_type": "CUSTOM"}),

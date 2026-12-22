@@ -237,6 +237,7 @@ _PLAIN_JSON_EXEMPT_SUFFIXES = (
     "mlflow/genai/evaluate/invoke",
     "mlflow/scorers/online-config",
     "mlflow/scorers/online-configs",
+    "mlflow/scorers/update-tags",
     "mlflow/jobs/<job_id>",
     "mlflow/jobs/cancel/<job_id>",
 )

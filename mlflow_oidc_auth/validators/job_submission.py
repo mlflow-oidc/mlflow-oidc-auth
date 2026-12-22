@@ -116,8 +116,11 @@ def _check_online_scorer(params: dict[str, Any], username: str) -> None:
 
 def _check_issue_detection(params: dict[str, Any], username: str) -> None:
     _update_on_experiment(params.get("experiment_id"), username)
-    _update_on_traces(params.get("trace_ids"), username)
+    # MLflow 3.19 takes a filter over the experiment's own traces instead of trace ids.
+    if params.get("trace_ids") is not None or params.get("filter_string") is None:
+        _update_on_traces(params.get("trace_ids"), username)
     _update_on_run(params.get("run_id"), username)
+    _caller_or_absent(params.get("username"), username)
     _gateway_model(params.get("model"), username)
     if config.ISSUE_DETECTION_SERVER_CREDENTIALS_ADMIN_ONLY:
         # A job submitted here gets no credential of its own: any model but a gateway endpoint
@@ -164,11 +167,15 @@ _JOB_CHECKS: dict[str, tuple[frozenset[str], Callable[[dict[str, Any], str], Non
     ),
     "run_online_trace_scorer": (frozenset({"experiment_id", "online_scorers"}), _check_online_scorer),
     "run_online_session_scorer": (frozenset({"experiment_id", "online_scorers"}), _check_online_scorer),
-    # ``instructions`` (MLflow 3.18) is free text for the model; it names no resource.
-    "invoke_issue_detection": (frozenset({"experiment_id", "trace_ids", "categories", "run_id", "model", "instructions"}), _check_issue_detection),
+    # ``instructions`` (MLflow 3.18) is free text for the model and ``filter_string`` (3.19) selects
+    # among the experiment's own traces; neither names a resource.
+    "invoke_issue_detection": (
+        frozenset({"experiment_id", "trace_ids", "categories", "run_id", "model", "instructions", "username", "filter_string"}),
+        _check_issue_detection,
+    ),
     # MLflow 3.18: dispatched by MLflow's scheduler, never by a non-admin (see the check).
     "scheduled_issue_detection": (
-        frozenset({"experiment_id", "window_lower_bound_ms", "window_upper_bound_ms", "categories", "instructions", "trace_filter", "model"}),
+        frozenset({"experiment_id", "window_lower_bound_ms", "window_upper_bound_ms", "categories", "instructions", "trace_filter", "model", "username"}),
         _check_scheduled_issue_detection,
     ),
     "invoke_genai_evaluate": (
