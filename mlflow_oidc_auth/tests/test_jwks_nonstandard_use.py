@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from authlib.integrations.starlette_client import OAuth, StarletteOAuth2App
-from joserfc.errors import BadSignatureError, InvalidKeyIdError, KeyParameterError, MissingKeyError
+from joserfc.errors import BadSignatureError, InvalidKeyIdError, JoseError, KeyParameterError, MissingKeyError
 from joserfc.jwk import KeySet, RSAKey
 
 from mlflow_oidc_auth import oauth as oauth_module
@@ -63,8 +63,18 @@ def _client(registry: OAuth, jwks: dict) -> StarletteOAuth2App:
     return client
 
 
-def _parse(client, id_token: str):
+def _authlib_parse(client, id_token: str):
     return asyncio.run(client.parse_id_token({"id_token": id_token}, nonce=NONCE))
+
+
+def _parse(client, id_token):
+    """Parse as authlib does. From 1.10 it wraps joserfc's error; raise the original either way."""
+    try:
+        return _authlib_parse(client, id_token)
+    except Exception as e:
+        if isinstance(e.__cause__, JoseError):
+            raise e.__cause__
+        raise
 
 
 # --- the defect, pinned against the libraries ------------------------------------------------

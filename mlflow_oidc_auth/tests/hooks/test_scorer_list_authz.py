@@ -40,13 +40,16 @@ class _FakeTrackingStore(BaseFakeTrackingStore):
     @staticmethod
     def _scorer(experiment_id, name):
         proto = Scorer(experiment_id=int(experiment_id), scorer_name=name, scorer_version=1, serialized_scorer="{}")
-        return SimpleNamespace(to_proto=lambda: proto)
+        return SimpleNamespace(to_proto=lambda: proto, tags={"owner": name})
 
     def list_scorers(self, experiment_id):
         return [self._scorer(e, n) for e, n in SCORERS if e == str(experiment_id)]
 
     def search_experiments(self, **_kwargs):
         return _PagedList(SimpleNamespace(experiment_id=e) for e in (VICTIM, OWN, OPEN))
+
+    def filter_active_experiment_ids(self, experiment_ids):
+        return list(experiment_ids)
 
     def list_scorers_across_experiments(self, experiment_ids):
         return [self._scorer(e, n) for e, n in SCORERS if e in experiment_ids]
@@ -120,6 +123,22 @@ def test_scorer_without_own_grant_follows_its_experiment(monkeypatch):
     flush_permission_cache()
     # OWN is readable through the EDIT grant; OPEN now falls to NO_PERMISSIONS.
     assert _names(_list("/api", OUTSIDER)) == [(OWN, "judge")]
+
+
+def test_the_rows_kept_are_the_rows_mlflow_wrote():
+    """From 3.19 a row carries the scorer's tags, which the protobuf message has no field for."""
+
+    def rows(username):
+        return {(str(s["experiment_id"]), s["scorer_name"]): s for s in json.loads(_list("/api", username).get_data())["scorers"]}
+
+    everything, visible = rows(ADMIN), rows(OUTSIDER)
+    assert visible == {key: everything[key] for key in visible} and len(visible) == 2
+
+
+def test_a_list_of_several_experiments_is_filtered_too():
+    """``experiment_ids`` (MLflow 3.18+) names several; an MLflow without it lists every experiment."""
+    query = [("experiment_ids", VICTIM), ("experiment_ids", OWN)]
+    assert _names(_list("/api", OUTSIDER, query)) in ([(OWN, "judge")], [(OWN, "judge"), (OPEN, "open")])
 
 
 def test_lookup_error_drops_the_row():

@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+import unicodedata
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -167,6 +168,48 @@ def can_use_endpoint_name(name: str, username: str) -> bool:
 
 #: The experiment tag MLflow 3.18's issue-detection scheduler reads its schedule, model included, from.
 DETECTION_SCHEDULE_TAG = "mlflow.issueDetection.schedule"
+
+#: The user a scheduled run calls its AI Gateway endpoint as (MLflow 3.19).
+_SCHEDULE_OWNER_TAG = "mlflow.issueDetection.scheduleOwner"
+#: When the schedule next runs.
+_SCHEDULE_STATE_TAG = "mlflow.issueDetection.scheduleState"
+
+
+def _fold(key: object) -> str:
+    """``key`` as the loosest supported database compares it.
+
+    MySQL's default collation ignores case, accents, invisible characters and compatibility forms,
+    and SQL Server ignores case and trailing spaces, so a write under such a spelling can land on
+    the stored tag. Folding further than any one database does is deliberate: a key refused here
+    needlessly costs nothing, one let through could rewrite a schedule.
+    """
+    decomposed = unicodedata.normalize("NFKD", str(key))
+    return "".join(c for c in decomposed if unicodedata.category(c) not in ("Mn", "Me", "Cf", "Cc")).casefold().strip()
+
+
+def _server_written_tags() -> frozenset[str]:
+    """The schedule tags only MLflow itself may write, folded.
+
+    The owner is refused on every MLflow, so a value stored before an upgrade to 3.19 cannot name
+    someone else afterwards. The state is refused from 3.19, where MLflow's own auth plugin does.
+    """
+    from mlflow.utils import mlflow_tags
+
+    tags = {_SCHEDULE_OWNER_TAG}
+    if hasattr(mlflow_tags, "MLFLOW_ISSUE_DETECTION_SCHEDULE_OWNER"):
+        tags.add(_SCHEDULE_STATE_TAG)
+    return frozenset(_fold(tag) for tag in tags)
+
+
+def names_server_written_tag(keys: Iterable[object]) -> bool:
+    """Whether any of ``keys`` is, or is stored as, a schedule tag only the server may write."""
+    protected = _server_written_tags()
+    return any(_fold(key) in protected for key in keys)
+
+
+def experiment_tag_keys(tags: object) -> list:
+    """The keys of a CreateExperiment ``tags`` list."""
+    return [tag.get("key") for tag in tags if isinstance(tag, dict)] if isinstance(tags, list) else []
 
 
 def _model_uri_permitted(model_uri: str, username: str) -> bool:
@@ -327,8 +370,13 @@ def detection_schedules_permitted(raw_values: Iterable[object], username: str) -
     return True
 
 
+def is_detection_schedule_tag(key: object) -> bool:
+    """Whether ``key`` is, or is stored as, the schedule tag (see :func:`_fold`)."""
+    return _fold(key) == _fold(DETECTION_SCHEDULE_TAG)
+
+
 def detection_schedule_values_in_tags(tags: object) -> list:
     """The values a CreateExperiment ``tags`` list would store under the detection schedule tag."""
     if not isinstance(tags, list):
         return []
-    return [tag.get("value") for tag in tags if isinstance(tag, dict) and tag.get("key") == DETECTION_SCHEDULE_TAG]
+    return [tag.get("value") for tag in tags if isinstance(tag, dict) and is_detection_schedule_tag(tag.get("key"))]
