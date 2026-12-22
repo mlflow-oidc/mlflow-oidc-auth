@@ -278,14 +278,18 @@ function RoleHolders({ role, refresh }: SectionProps) {
   // The role names both as users. Until the list is there, or without it, they show as users.
   const { allServiceAccounts } = useAllServiceAccounts();
   const accounts = new Set(allServiceAccounts);
+  const toRow = (kind: HolderKind, name: string) => ({
+    id: `${kind}:${name}`,
+    kind,
+    name,
+  });
+  type Row = ReturnType<typeof toRow>;
   const rows = [
-    ...role.groups.map((name) => ({ name, kind: "group" as HolderKind })),
-    ...role.users.map((name) => ({
-      name,
-      kind: (accounts.has(name) ? "account" : "user") as HolderKind,
-    })),
-  ].map((row) => ({ ...row, id: `${row.kind}:${row.name}` }));
-  type Row = (typeof rows)[number];
+    ...role.groups.map((name) => toRow("group", name)),
+    ...role.users.map((name) =>
+      toRow(accounts.has(name) ? "account" : "user", name),
+    ),
+  ];
   const toHolder = (name: string, kind: HolderKind): RoleHolder =>
     kind === "group" ? { group_name: name } : { username: name };
 
