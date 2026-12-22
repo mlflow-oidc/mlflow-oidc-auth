@@ -83,7 +83,7 @@ def register_skill_registry_exception_handlers(app: FastAPI) -> None:
     from starlette.exceptions import HTTPException
     from starlette.responses import Response
 
-    from mlflow_oidc_auth.middleware.route_path import artifact_transfer_path, routed_path
+    from mlflow_oidc_auth.middleware.route_path import routed_path
     from mlflow_oidc_auth.middleware.skill_registry import is_skill_registry_path
 
     def on_registry(request: Request) -> bool:
@@ -102,8 +102,7 @@ def register_skill_registry_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(mlflow.exceptions.MlflowException)
     async def skill_registry_mlflow_exception(request: Request, exc: mlflow.exceptions.MlflowException):
-        # MLflow refuses proxied downloads (presigned-only mode) with fields MLflow's client reads.
-        if on_registry(request) or artifact_transfer_path(routed_path(request.scope)) is not None or original_mlflow is None:
+        if on_registry(request) or original_mlflow is None:
             return mlflow_response(exc)
         return await defer(original_mlflow, request, exc)
 

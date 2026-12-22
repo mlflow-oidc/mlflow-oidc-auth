@@ -349,20 +349,16 @@ per-request budget above and by `test_query_counts.py`; nothing about it is spec
 **Concurrency is not serialized.** The bridge runs each request in its own
 `ThreadSensitiveContext`, so parallel downloads proceed in parallel.
 
-**Slow downloads no longer hold Flask threads (MLflow 3.19+, issue #551).** A download through the
-bridge keeps one of the worker's `WSGI_THREADS` (default 4) until its client has read the last
-byte. Four clients that stopped reading a 100 MiB artifact made an `experiments/get` call time out
-after 15 s. Served by MLflow's FastAPI router, the same call took 0.01 s. Measured on 2026-12-22
-with MLflow 3.19.0 and an S3 emulator on loopback, 100 MiB, median of 5, with the plugin:
+**A stalled download does not hold a thread (issue #551).** Flask requests share `WSGI_THREADS`
+threads per worker (default 4). A download used to keep one until its client had read the last byte,
+so four clients that stopped reading a 100 MiB artifact made an `experiments/get` call time out after
+15 s. The bridge now gives the thread back after the first chunk and reads each further one on a
+separate pool; with 16 stalled downloads the same call took 0.01 s (2026-12-22, MLflow 3.19.0 and
+3.16.0, an S3 emulator on loopback). Download speed is unchanged. `test_wsgi_streaming.py` pins it.
 
-| scenario | through Flask | through the router |
-|---|---|---|
-| GET 100 MiB | 322 MiB/s | 318 MiB/s |
-| 4 parallel GETs | 278 MiB/s | 494 MiB/s |
-
-Two settings matter. Starlette's 64 KiB chunks made a single download a third slower, so files are
-sent in 1 MiB chunks, as MLflow's Flask handler does. And uploads stay on Flask: a 600 MiB upload
-took 1.3 to 2.8 s there and 6.7 to 12 s through the router, with no difference in server memory.
+MLflow 3.19 can also serve downloads and uploads from FastAPI routes. The plugin does not use them:
+uploads were several times slower than through the bridge, and downloads would skip MLflow's own
+`Host` and CORS checks, which it applies to its Flask app.
 
 ### Deployment notes
 
@@ -371,7 +367,8 @@ took 1.3 to 2.8 s there and 6.7 to 12 s through the router, with no difference i
   the server. The trade-off is that artifact access is governed by the bucket's IAM, not by this
   plugin's per-experiment permissions.
 - Proxied downloads are staged in the server's temp directory before streaming, so size the pod's
-  ephemeral storage for your largest artifact.
+  ephemeral storage for the downloads you expect at once. A copy stays until its download ends; each
+  worker keeps at most five times `WSGI_THREADS` of them (20 by default).
 - Set `--workers` (`MLFLOW_WORKERS`) for the concurrency you expect. A single worker serializes
   the per-request cost described above.
 

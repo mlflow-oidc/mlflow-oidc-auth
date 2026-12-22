@@ -117,11 +117,6 @@ def _warn_store_lookup_failure(exc: Exception) -> None:
     logger.warning(f"Tracking-store lookup failed during artifact authorization; denying: {type(exc).__name__}: {exc}")
 
 
-def _requested() -> str:
-    """The request as a denial logs it: Flask's own, or a placeholder when MLflow's FastAPI router serves it."""
-    return f"{request.method} {request.path}" if has_request_context() else "download"
-
-
 def _is_not_found(exc: Exception) -> bool:
     return isinstance(exc, MlflowException) and exc.error_code == ErrorCode.Name(RESOURCE_DOES_NOT_EXIST)
 
@@ -392,7 +387,7 @@ def _can_read_skill_content(skill_key: str, username: str, artifact_path: Option
         organization, name = parse_skill_key(skill_key)
         _get_tracking_store().get_skill(name=name, organization=organization)
     except Exception:
-        logger.warning(f"Denying artifact-proxy {_requested()}: the artifact path names no existing skill")
+        logger.warning(f"Denying artifact-proxy {request.method} {request.path}: the artifact path names no existing skill")
         return False
     if not can_read_skill(skill_key, username):
         return False
@@ -402,10 +397,10 @@ def _can_read_skill_content(skill_key: str, username: str, artifact_path: Option
     try:
         live = _live_upload_tokens(organization, name)
     except Exception:
-        logger.warning(f"Denying artifact-proxy {_requested()}: the skill's versions could not be read")
+        logger.warning(f"Denying artifact-proxy {request.method} {request.path}: the skill's versions could not be read")
         return False
     if token not in live:
-        logger.warning(f"Denying artifact-proxy {_requested()}: no version of the skill records this content")
+        logger.warning(f"Denying artifact-proxy {request.method} {request.path}: no version of the skill records this content")
         return False
     return True
 
@@ -420,14 +415,10 @@ def _get_permission_from_experiment_id_artifact_proxy(username: str) -> Permissi
     experiment this is" meant "allow": ``DELETE .../artifacts/.`` reached
     ``delete_artifacts(".")`` and recursively emptied every experiment's artifacts.
     """
-    return _proxied_experiment_permission(_get_experiment_id_from_view_args(), username)
-
-
-def _proxied_experiment_permission(experiment_id: Optional[str], username: str) -> Permission:
-    """The caller's permission on the experiment an artifact path named; none, logged, when it named none."""
+    experiment_id = _get_experiment_id_from_view_args()
     permission = _artifact_experiment_permission(experiment_id, username)
     if permission is NO_PERMISSIONS:
-        logger.warning(f"Denying artifact-proxy {_requested()}: the artifact path names no existing experiment")
+        logger.warning(f"Denying artifact-proxy {request.method} {request.path}: the artifact path names no existing experiment")
     return permission
 
 
@@ -528,34 +519,15 @@ def validate_can_manage_experiment(username: str) -> bool:
     return _get_permission_from_experiment_id(username).can_manage
 
 
-def can_download_proxied_artifact(username: str, artifact_path: Optional[str]) -> bool:
-    """Whether the caller may download the file at ``artifact_path`` through the artifact proxy.
-
-    Needs no Flask request: the one rule for MLflow's Flask handler and its FastAPI router (3.19+).
-
-    Parameters:
-        username: The authenticated caller.
-        artifact_path: The path below ``/mlflow-artifacts/artifacts/``, percent-decoded once, as both
-            frameworks hand it to MLflow.
-
-    Returns:
-        True with READ on the skill or the existing experiment the path lies in.
-    """
-    # Skill content is read-only through the proxy: MLflow's server writes and reclaims it itself,
-    # so the update and delete validators below never treat a skill path as anything but unknown.
-    skill_key = _skill_key_from_artifact_path(artifact_path)
-    if skill_key is not None:
-        return _can_read_skill_content(skill_key, username, artifact_path)
-    experiment_id = _experiment_id_from_artifact_path(artifact_path) if artifact_path else None
-    return _proxied_experiment_permission(experiment_id, username).can_read
-
-
 def validate_can_read_experiment_artifact_proxy(username: str) -> bool:
     if _is_artifact_list_request():
         return _can_list_artifacts(username)
+    # Skill content is read-only through the proxy: MLflow's server writes and reclaims it itself,
+    # so the update and delete validators below never treat a skill path as anything but unknown.
     artifact_path = _requested_artifact_path()
-    if artifact_path:
-        return can_download_proxied_artifact(username, artifact_path)
+    skill_key = _skill_key_from_artifact_path(artifact_path)
+    if skill_key is not None:
+        return _can_read_skill_content(skill_key, username, artifact_path)
     return _get_permission_from_experiment_id_artifact_proxy(username).can_read
 
 

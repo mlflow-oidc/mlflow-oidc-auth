@@ -2,7 +2,7 @@
 FastAPI Permission Middleware for MLflow OIDC Auth.
 
 This middleware enforces authorization on FastAPI-native routes (gateway invocations,
-OTel trace ingestion, assistant, job API, artifact downloads, MCP server registry, skill registry) that bypass Flask and
+OTel trace ingestion, assistant, job API, MCP server registry, skill registry) that bypass Flask and
 therefore bypass the Flask ``before_request_hook``. Any other FastAPI route that is not the
 plugin's own (those authorize in their dependencies) and has no validator is refused to
 non-admins, as is any mount other than MLflow's Flask app: an unmapped route is an unauthorized
@@ -25,7 +25,6 @@ from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
-import anyio.to_thread
 from fastapi import FastAPI, Request
 from fastapi.routing import APIRoute, APIWebSocketRoute
 from mlflow.protos.databricks_pb2 import PERMISSION_DENIED, UNAUTHENTICATED
@@ -44,9 +43,8 @@ from mlflow_oidc_auth.middleware.skill_registry import (
     is_skill_registry_path,
     prepare_admin_skill_request,
 )
-from mlflow_oidc_auth.middleware.route_path import artifact_download_prefixes, artifact_transfer_path, is_unprotected_route, routed_path
+from mlflow_oidc_auth.middleware.route_path import is_unprotected_route, routed_path
 from mlflow_oidc_auth.utils.permissions import can_use_gateway_endpoint
-from mlflow_oidc_auth.validators.experiment import can_download_proxied_artifact
 from mlflow_oidc_auth.validators.job_submission import can_submit_job
 
 logger = get_logger()
@@ -273,23 +271,6 @@ def _get_otel_validator(path: str) -> Callable[[str, Request], Awaitable[bool]] 
         except Exception as e:
             logger.warning("OTel validator: could not resolve what the export writes to (%s); denying", type(e).__name__)
             return False
-
-    return validator
-
-
-def _get_artifact_validator(artifact_path: str) -> Callable[[str, Request], Awaitable[bool]]:
-    """Return a validator for downloads served by MLflow's FastAPI artifact router (3.19+).
-
-    The rule MLflow's Flask handler meets in ``before_request_hook``. A request the Flask mount serves
-    (an upload, ``HEAD``, ``DELETE``) is left to that hook, and any other method served here is refused.
-    """
-
-    async def validator(username: str, request: Request) -> bool:
-        if _dispatches_to_flask_mount(request):
-            return True
-        if request.method != "GET":
-            return False
-        return await anyio.to_thread.run_sync(can_download_proxied_artifact, username, artifact_path)  # database work
 
     return validator
 
@@ -639,9 +620,6 @@ def _find_fastapi_validator(
     if is_skill_registry_path(path):
         return get_skill_registry_validator(path)
 
-    if (artifact_path := artifact_transfer_path(path)) is not None:
-        return _get_artifact_validator(artifact_path)
-
     return None
 
 
@@ -687,7 +665,7 @@ _NESTED_PATH_KEY = "mlflow_oidc_auth.nested_route_path"
 _FAILURE_STATE_KEY = "mlflow_oidc_auth_route_table_failed_at"
 _REBUILD_BACKOFF_SECONDS = 60.0
 # MLflow's FastAPI routers create_app includes, and the function naming the prefixes each is
-# mounted under, in the router's module or here (None: included without one). The walk must find every route of each at its
+# mounted under (None: included without one). The walk must find every route of each at its
 # real path; see expected_mlflow_routes.
 _MLFLOW_ROUTERS = (
     ("mlflow.server.otel_api", "otel_router", None),
@@ -696,7 +674,6 @@ _MLFLOW_ROUTERS = (
     ("mlflow.server.assistant.api", "assistant_router", None),
     ("mlflow.server.mcp_server_api", "mcp_server_router", "get_mcp_server_api_route_prefixes"),
     ("mlflow.server.skill_registry_api", "skill_registry_router", "get_skill_registry_api_route_prefixes"),
-    ("mlflow_oidc_auth.artifact_downloads", "artifact_download_router", artifact_download_prefixes),
 )
 
 
@@ -992,13 +969,11 @@ def expected_mlflow_routes() -> set[tuple[Any, str]]:
         The routes the walk must find, each at the path it is served under.
     """
     expected = set()
-    for module_name, router_name, prefixes_of in _MLFLOW_ROUTERS:
+    for module_name, router_name, prefixes_name in _MLFLOW_ROUTERS:
         try:
             module = importlib.import_module(module_name)
             router = getattr(module, router_name)
-            if isinstance(prefixes_of, str):
-                prefixes_of = getattr(module, prefixes_of)
-            prefixes = prefixes_of() if prefixes_of else ("",)
+            prefixes = getattr(module, prefixes_name)() if prefixes_name else ("",)
         except Exception:
             continue
         for prefix in prefixes:
@@ -1240,10 +1215,8 @@ def add_fastapi_permission_middleware(app: FastAPI) -> None:
         username = getattr(request.state, "username", None)
 
         # No FastAPI route has a control character in its path, this plugin's own included, so
-        # nobody is served one. MLflow's Flask app decides about its paths itself. An artifact may
-        # have one in its name; only a newline, which a route pattern drops at the end, is refused there.
-        refused = "\n" in path if artifact_transfer_path(path) is not None else _CONTROL_CHARACTER.search(path)
-        if refused and not _dispatches_to_flask_mount(request):
+        # nobody is served one. MLflow's Flask app decides about its paths itself.
+        if _CONTROL_CHARACTER.search(path) and not _dispatches_to_flask_mount(request):
             return _permission_denied() if username else _authentication_required()
 
         # Find validator for this route — returns None for Flask-handled routes

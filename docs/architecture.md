@@ -147,9 +147,8 @@ process, not a substitute for the row lock under multiple workers or replicas. S
 
 ## ASGI-to-WSGI Bridge
 
-With MLflow 3.19 or later, proxied artifact downloads (`GET .../mlflow-artifacts/artifacts/<path>`) do not cross the
-bridge: MLflow's FastAPI router serves them (`artifact_downloads.py`), so a slow client holds none of the `WSGI_THREADS`.
-The FastAPI permission middleware applies the same check as the Flask hook. Uploads and every other artifact route stay on Flask.
+Flask requests run on `WSGI_THREADS` threads per worker. A response that comes in several chunks (an artifact
+download) gives its thread back after the first, so a slow client does not hold one.
 
 The Flask app is mounted inside FastAPI via `AuthAwareWSGIMiddleware`:
 

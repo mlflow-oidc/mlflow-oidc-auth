@@ -5,7 +5,12 @@ This middleware passes FastAPI authentication information to Flask via WSGI envi
 It acts as a bridge between FastAPI's authentication middleware and Flask's WSGI application.
 """
 
-from concurrent.futures import ThreadPoolExecutor
+import contextvars
+import itertools
+import threading
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from typing import Any, Optional
 
 from asgiref.sync import sync_to_async
 from asgiref.wsgi import WsgiToAsgi, WsgiToAsgiInstance
@@ -29,6 +34,19 @@ _RUN_WSGI_APP = WsgiToAsgiInstance.__dict__["run_wsgi_app"].func
 _WSGI_EXECUTOR = ThreadPoolExecutor(max_workers=config.WSGI_THREADS, thread_name_prefix="mlflow-oidc-wsgi")
 
 
+#: Reads the further chunks of streamed responses. Not ``_WSGI_EXECUTOR``: a download would wait for
+#: every long request in progress, at every chunk.
+_STREAM_EXECUTOR = ThreadPoolExecutor(max_workers=config.WSGI_THREADS, thread_name_prefix="mlflow-oidc-wsgi-stream")
+
+#: The responses that may be streamed without a thread at a time. MLflow keeps a copy of a remote
+#: artifact on disk until its download ends, so their number stays bounded: any more hold a thread each.
+_STREAMS = threading.BoundedSemaphore(4 * config.WSGI_THREADS)
+
+
+class _Streaming(Exception):
+    """Raised through asgiref's ``run_wsgi_app`` to end it: the response is sent from the event loop."""
+
+
 class _ThreadPoolWsgiToAsgiInstance(WsgiToAsgiInstance):
     """asgiref's per-request WSGI adapter, with the WSGI call on a bounded thread pool.
 
@@ -48,9 +66,94 @@ class _ThreadPoolWsgiToAsgiInstance(WsgiToAsgiInstance):
     Admin demo generation runs alone among the requests of the process; the gate that does it is
     ASGI middleware (``middleware/request_gate.py``), so requests wait for it on the event loop and
     hold no thread of this pool meanwhile.
+
+    A response that arrives in several chunks, an artifact download above all, gives its thread back
+    after the first one (issue #551). Each further chunk is read on ``_STREAM_EXECUTOR`` and sent from
+    the event loop, so a client that stops reading holds no thread. A response already in memory keeps
+    its thread until it is sent: that is what bounds the memory such responses take.
     """
 
-    run_wsgi_app = sync_to_async(_RUN_WSGI_APP, thread_sensitive=False, executor=_WSGI_EXECUTOR)
+    def __init__(self, wsgi_application: Callable[..., Iterable[bytes]], duplicate_header_limit: Optional[int] = 100) -> None:
+        super().__init__(self._until_streaming, duplicate_header_limit)
+        self._application = wsgi_application
+        # Runs the application and every chunk of its body: a generator that enters a context (Flask's
+        # ``stream_with_context``) has to leave it in the same one.
+        self._context = contextvars.copy_context()
+        self._chunks: Iterator[bytes] = iter(())
+        self._close: Callable[[], object] = lambda: None
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        self._send = send
+        await super().__call__(scope, receive, send)
+
+    def _until_streaming(self, environ: dict[str, Any], start_response: Callable[..., Any]) -> Iterable[bytes]:
+        """The application as asgiref runs it: raises :class:`_Streaming`, before anything is sent, to give the thread back."""
+        body = self._context.run(self._application, environ, start_response)
+        chunks = iter(body)
+        first = next((chunk for chunk in iter(lambda: self._context.run(next, chunks, None), None) if chunk), b"")
+        rest = iter(lambda: self._context.run(next, chunks, None), None)
+        self._chunks = itertools.chain((first,), rest)
+        self._close = getattr(body, "close", self._close)
+        if self._is_whole(first) or not _STREAMS.acquire(blocking=False):
+            return self._chunks
+        raise _Streaming
+
+    def _is_whole(self, first: bytes) -> bool:
+        """Whether ``first`` is all of the body, or as good as: larger than any file is read at a time."""
+        return not first or len(first) == self.response_content_length or len(first) > STREAMED_RESPONSE_THRESHOLD_BYTES
+
+    def _run(self, body: Any) -> None:
+        streaming = False
+        try:
+            _RUN_WSGI_APP(self, body)
+        except _Streaming:
+            streaming = True
+            raise
+        finally:
+            if not streaming:
+                self._close_body()
+
+    _run_on_thread = sync_to_async(_run, thread_sensitive=False, executor=_WSGI_EXECUTOR)
+
+    async def run_wsgi_app(self, body: Any) -> None:
+        try:
+            await self._run_on_thread(body)
+        except _Streaming:
+            await self._stream()
+
+    async def _stream(self) -> None:
+        """Send the response chunk by chunk, holding a thread only while a chunk is read."""
+        reading: Future[Optional[bytes]] = Future()
+        reading.set_result(None)
+        try:
+            await self._send(self.response_start)
+            left = self.response_content_length
+            while left is None or left > 0:
+                reading = _STREAM_EXECUTOR.submit(next, self._chunks, None)
+                chunk = await asyncio.wrap_future(reading)
+                if chunk is None:
+                    break
+                if left is not None:
+                    chunk = chunk[:left]
+                    left -= len(chunk)
+                await self._send({"type": "http.response.body", "body": chunk, "more_body": True})
+            await self._send({"type": "http.response.body"})
+        finally:
+            # After the read in progress, which a cancelled request leaves running.
+            reading.add_done_callback(lambda _: _STREAM_EXECUTOR.submit(self._finish))
+
+    def _finish(self) -> None:
+        try:
+            self._close_body()
+        finally:
+            _STREAMS.release()
+
+    def _close_body(self) -> None:
+        """Close the response body, which asgiref leaves to garbage collection: MLflow deletes a downloaded copy then."""
+        try:
+            self._context.run(self._close)
+        except Exception as e:
+            logger.warning("Closing a response failed: %s: %s", type(e).__name__, e)
 
 
 #: Runs the Flask requests to ``request_gate.GATE_FREE_PATHS`` (``/health``, ``/version``, see ``request_gate.is_probe``), so a liveness probe
@@ -96,7 +199,7 @@ def _declared_length(value: str) -> int:
     return int(value) if value.isascii() and value.isdigit() else -1
 
 
-def without_large_content_length(method: str, status: str, headers: list[tuple[str, str]]) -> list[tuple[str, str]]:
+def _without_large_content_length(method: str, status: str, headers: list[tuple[str, str]]) -> list[tuple[str, str]]:
     """``headers`` with ``Content-Length`` removed when it declares a large ``200`` body.
 
     HEAD keeps its length: it reports the size of the GET body, which a client may rely on. Any other
@@ -147,7 +250,7 @@ class AuthInjectingWSGIApp:
             exc_info: tuple[type[BaseException], BaseException, TracebackType | None] | None = None,
         ) -> object:
             # Flask's response hooks have run, so this is the final length of the filtered body.
-            headers = without_large_content_length(environ.get("REQUEST_METHOD", ""), status, headers)
+            headers = _without_large_content_length(environ.get("REQUEST_METHOD", ""), status, headers)
             return start_response(status, headers, exc_info)
 
         return self.flask_app(environ, start_response_with_framing)
