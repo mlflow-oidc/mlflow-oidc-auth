@@ -17,6 +17,7 @@ import {
   faServer,
   faWandMagicSparkles,
   faCalendarCheck,
+  faUserCheck,
 } from "@fortawesome/free-solid-svg-icons";
 
 export const getSidebarData = (
@@ -37,6 +38,12 @@ export const getSidebarData = (
       href: "/groups",
       isInternalLink: true,
       icon: faUserGroup,
+    },
+    {
+      label: isAdmin ? "Check access" : "Check my access",
+      href: "/check-access",
+      isInternalLink: true,
+      icon: faUserCheck,
     },
     {
       label: "Experiments",
@@ -81,6 +88,7 @@ export const getSidebarData = (
         href: "/ai-gateway/ai-endpoints",
         isInternalLink: true,
         icon: faLink,
+        startsGroup: true,
       },
       {
         label: "AI Secrets",
@@ -106,13 +114,20 @@ export const getSidebarData = (
         href: "/workspaces",
         isInternalLink: true,
         icon: faBuilding,
+        startsGroup: true,
       },
     ];
   }
 
   if (isAdmin) {
     const adminLinks: NavLinkData[] = [
-      { label: "Trash", href: "/trash", isInternalLink: true, icon: faTrash },
+      {
+        label: "Trash",
+        href: "/trash",
+        isInternalLink: true,
+        icon: faTrash,
+        startsGroup: true,
+      },
       {
         label: "Webhooks",
         href: "/webhooks",

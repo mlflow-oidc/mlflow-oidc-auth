@@ -147,6 +147,9 @@ process, not a substitute for the row lock under multiple workers or replicas. S
 
 ## ASGI-to-WSGI Bridge
 
+Flask requests run on `WSGI_THREADS` threads per worker. A response that comes in several chunks (an artifact
+download) gives its thread back after the first, so a slow client does not hold one.
+
 The Flask app is mounted inside FastAPI via `AuthAwareWSGIMiddleware`:
 
 ```

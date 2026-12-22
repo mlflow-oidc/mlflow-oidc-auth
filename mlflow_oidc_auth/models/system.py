@@ -69,3 +69,5 @@ class UiRuntimeConfig(ResponseModel):
     workspaces_enabled: bool
     #: Non-admins see only themselves, their groups and the members of workspaces they manage.
     restrict_user_and_group_listing: bool
+    #: Path of the MCP endpoint on this host, or None when it is not served.
+    mcp_path: Optional[str]

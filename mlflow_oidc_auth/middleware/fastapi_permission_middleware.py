@@ -2,7 +2,7 @@
 FastAPI Permission Middleware for MLflow OIDC Auth.
 
 This middleware enforces authorization on FastAPI-native routes (gateway invocations,
-OTel trace ingestion, assistant, job API, MCP server registry, skill registry) that bypass Flask and
+OTel trace ingestion, assistant, job API, MCP server registry, skill registry, MCP endpoint) that bypass Flask and
 therefore bypass the Flask ``before_request_hook``. Any other FastAPI route that is not the
 plugin's own (those authorize in their dependencies) and has no validator is refused to
 non-admins, as is any mount other than MLflow's Flask app: an unmapped route is an unauthorized
@@ -32,8 +32,9 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Match, Mount, Route, WebSocketRoute, compile_path
 
 from mlflow_oidc_auth.bridge.user import clear_auth_context, set_auth_context
-from mlflow_oidc_auth.entities.auth_context import AUTH_CONTEXT_KEY, AuthContext
+from mlflow_oidc_auth.entities.auth_context import AUTH_CONTEXT_KEY, AUTH_METHOD_BASIC, AUTH_METHOD_BEARER, AUTH_METHOD_WORKLOAD, AuthContext
 from mlflow_oidc_auth.logger import get_logger
+from mlflow_oidc_auth.middleware.mcp_http import mcp_path, serves_mcp
 from mlflow_oidc_auth.responses.client_error import fail_closed_body, mlflow_error_body
 from mlflow_oidc_auth.middleware.auth_aware_wsgi_middleware import AuthAwareWSGIMiddleware
 from mlflow_oidc_auth.middleware.mcp_server_registry import finalize_mcp_response, get_mcp_server_validator, is_mcp_server_path
@@ -620,6 +621,11 @@ def _find_fastapi_validator(
     if is_skill_registry_path(path):
         return get_skill_registry_validator(path)
 
+    if path == mcp_path():
+        # Every tool call comes back as a request of its own and is authorized there; the credential
+        # it needs for that is checked in the middleware, for administrators too.
+        return _get_require_authentication_validator()
+
     return None
 
 
@@ -655,6 +661,7 @@ def _dispatches_to_flask_mount(request: Request) -> bool:
 # ---------------------------------------------------------------------------
 
 _PLUGIN_PACKAGE = "mlflow_oidc_auth"
+_AUTHORIZATION_HEADER_METHODS = (AUTH_METHOD_BASIC, AUTH_METHOD_BEARER, AUTH_METHOD_WORKLOAD)
 _OTLP_MEDIA_TYPES = ("application/x-protobuf", "application/json")
 _TRACE_LOOKUP_CHUNK = 500
 _CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
@@ -1248,6 +1255,11 @@ def add_fastapi_permission_middleware(app: FastAPI) -> None:
 
         # Check authentication context (already set by AuthMiddleware)
         if not username:
+            return _authentication_required()
+
+        # MLflow passes a tool call's Authorization on, not its cookie: a browser session could list
+        # the tools but not use one. Refused here, before the administrators' shortcut below.
+        if path == mcp_path() and serves_mcp(request.app) and getattr(request.state, "auth_method", None) not in _AUTHORIZATION_HEADER_METHODS:
             return _authentication_required()
 
         # Admins have full access — but their credentials must not reach a provider either.

@@ -9,6 +9,7 @@ const SEPARATOR = " · ";
 const SECTIONS: Record<string, string> = {
   "403": "Access denied",
   auth: "Sign in",
+  "check-access": "Check access",
   experiments: "Experiments",
   groups: "Groups",
   "mcp-servers": "MCP servers",

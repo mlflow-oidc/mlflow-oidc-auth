@@ -5,6 +5,8 @@ export type NavLinkData = {
   href: string;
   isInternalLink?: boolean;
   icon?: IconDefinition;
+  /** The sidebar draws a line above it. */
+  startsGroup?: boolean;
 };
 
 export type NavigationData = {

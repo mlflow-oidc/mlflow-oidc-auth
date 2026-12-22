@@ -15,6 +15,7 @@ are for people.
 | A pod in Kubernetes (training job, batch scoring, a service) | [Kubernetes service-account token](#kubernetes-service-account-tokens) | Projected, audience-bound and rotated by the kubelet; nothing to store |
 | A CI/CD pipeline, a scheduled job, a service outside Kubernetes | [IdP client-credentials or workload-identity token](#idp-client-credentials-and-workload-identity) | Short-lived, issued and revocable at the IdP, rotated by the platform |
 | A person running the MLflow client from a laptop or notebook | [Personal access token](#interactive-and-research-work-personal-access-tokens) | Works with `MLFLOW_TRACKING_USERNAME` / `MLFLOW_TRACKING_PASSWORD`; created and deleted by that person |
+| An AI assistant that speaks MCP | [Personal access token](#ai-assistants-mcp) | One per assistant; it acts as that person |
 | A tool that can only send basic auth and cannot obtain a bearer token | [Admin-issued token for a service account](#when-an-admin-issued-token-for-a-service-account-is-acceptable) | The exception: a long-lived secret someone has to store and rotate |
 
 ## Automation: OIDC service accounts
@@ -211,6 +212,50 @@ Good practice:
 Access tokens are **not** the recommended mechanism for CI/CD, scheduled jobs or services. A
 token pasted into a pipeline is a year-long secret tied to one person: it breaks when they leave
 or are deactivated, and it acts with everything they are allowed to do.
+
+## AI assistants (MCP)
+
+With MLflow 3.19 or later, the server can offer MLflow's tracking tools (search experiments and runs,
+read and annotate traces, create and delete experiments) to assistants that speak
+[MCP](https://modelcontextprotocol.io) over HTTP. It is off by default. To turn it on, install
+`mlflow[mcp]` in the server's image and set `MLFLOW_SERVER_ENABLE_MCP=true`; set
+`MLFLOW_SERVER_MCP_READ_ONLY=true` as well to leave out the tools that change anything. The endpoint is
+`/mcp`, after MLflow's `--static-prefix` when one is set. If the extra is missing, the server starts
+without the endpoint and logs an error.
+
+**An assistant can do what its user can, and nothing more.** Each tool call becomes an ordinary API
+request with the caller's credential, and meets the same permission checks, workspace checks and list
+filtering. To limit an assistant further, give it the token of an account with fewer grants.
+
+**Connect one** from the **Tokens** tab of your **User Profile** page, which shows the address while the
+endpoint is on: create a token and choose **Copy assistant configuration**. The result is an
+`mcpServers` entry, as Claude Code (`.mcp.json`) and Cursor read it. VS Code's `mcp.json` calls the same key
+`servers`:
+
+```json
+{
+  "mcpServers": {
+    "mlflow": {
+      "type": "http",
+      "url": "https://mlflow.example.com/mcp",
+      "headers": { "Authorization": "Basic <base64 of username:token>" }
+    }
+  }
+}
+```
+
+- The entry contains the token. Keep it out of shared files and repositories.
+- A bearer token from your identity provider (`Authorization: Bearer <token>`) works too; a personal access token
+  only as basic auth, as above. A browser session does not: MLflow does not
+  pass its cookie on to the tools, so a request without an `Authorization` header gets `401`.
+- MLflow's own `MLFLOW_SERVER_ALLOWED_HOSTS` and `MLFLOW_SERVER_CORS_ALLOWED_ORIGINS` apply to the endpoint: a
+  request with another `Host`, or from another site, gets `403`. Assistants that run inside a web page on another
+  site are not supported, even from an allowed origin, because the browser's preflight request carries no
+  credentials and gets `401`.
+- With workspaces enabled, add an `X-MLFLOW-WORKSPACE` header to choose the workspace. A tool's
+  `workspace` argument overrides it for one call.
+- Text in traces and runs may have been written by someone else, and an assistant can mistake it for
+  instructions. Prefer the read-only setting where assistants do not need to change anything.
 
 ## When an admin-issued token for a service account is acceptable
 

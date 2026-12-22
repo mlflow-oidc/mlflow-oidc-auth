@@ -349,6 +349,17 @@ per-request budget above and by `test_query_counts.py`; nothing about it is spec
 **Concurrency is not serialized.** The bridge runs each request in its own
 `ThreadSensitiveContext`, so parallel downloads proceed in parallel.
 
+**A stalled download does not hold a thread (issue #551).** Flask requests share `WSGI_THREADS`
+threads per worker (default 4). A download used to keep one until its client had read the last byte,
+so four clients that stopped reading a 100 MiB artifact made an `experiments/get` call time out after
+15 s. The bridge now gives the thread back after the first chunk and reads each further one on a
+separate pool; with 16 stalled downloads the same call took 0.01 s (2026-12-22, MLflow 3.19.0 and
+3.16.0, an S3 emulator on loopback). Download speed is unchanged. `test_wsgi_streaming.py` pins it.
+
+MLflow 3.19 can also serve downloads and uploads from FastAPI routes. The plugin does not use them:
+uploads were several times slower than through the bridge, and downloads would skip MLflow's own
+`Host` and CORS checks, which it applies to its Flask app.
+
 ### Deployment notes
 
 - For very large models, consider `--no-serve-artifacts` together with bucket credentials or
@@ -356,7 +367,8 @@ per-request budget above and by `test_query_counts.py`; nothing about it is spec
   the server. The trade-off is that artifact access is governed by the bucket's IAM, not by this
   plugin's per-experiment permissions.
 - Proxied downloads are staged in the server's temp directory before streaming, so size the pod's
-  ephemeral storage for your largest artifact.
+  ephemeral storage for the downloads you expect at once. A copy stays until its download ends; each
+  worker keeps at most five times `WSGI_THREADS` of them (20 by default).
 - Set `--workers` (`MLFLOW_WORKERS`) for the concurrency you expect. A single worker serializes
   the per-request cost described above.
 

@@ -5960,6 +5960,8 @@ export interface components {
             basePath: string;
             /** Gen Ai Gateway Enabled */
             gen_ai_gateway_enabled: boolean;
+            /** Mcp Path */
+            mcp_path: string | null;
             /** Provider */
             provider: string;
             /** Restrict User And Group Listing */

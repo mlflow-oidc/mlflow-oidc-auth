@@ -3751,6 +3751,17 @@
             "title": "Gen Ai Gateway Enabled",
             "type": "boolean"
           },
+          "mcp_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mcp Path"
+          },
           "provider": {
             "title": "Provider",
             "type": "string"
@@ -3775,7 +3786,8 @@
           "authenticated",
           "gen_ai_gateway_enabled",
           "workspaces_enabled",
-          "restrict_user_and_group_listing"
+          "restrict_user_and_group_listing",
+          "mcp_path"
         ],
         "title": "UiRuntimeConfig",
         "type": "object"

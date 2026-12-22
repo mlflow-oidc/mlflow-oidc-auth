@@ -10,6 +10,8 @@ export type RuntimeConfig = {
    * members of workspaces they manage, so grant dialogs take a typed name. Absent means off.
    */
   restrict_user_and_group_listing?: boolean;
+  /** Path of MLflow's MCP endpoint on this host. Absent or null means it is not served. */
+  mcp_path?: string | null;
 };
 
 let cachedConfig: RuntimeConfig | null = null;

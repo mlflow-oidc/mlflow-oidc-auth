@@ -47,10 +47,20 @@ export const Input = ({
             ${error ? "border-red-500 focus:border-red-500 dark:border-red-500 dark:focus:border-red-500" : ""}
             ${className}`}
         {...props}
+        aria-invalid={error ? true : props["aria-invalid"]}
+        aria-describedby={
+          [props["aria-describedby"], error && id ? `${id}-error` : ""]
+            .filter(Boolean)
+            .join(" ") || undefined
+        }
       />
       {children}
       {errorContent && (
-        <p className={`mt-1 text-sm ${error ? "text-red-500" : "invisible"}`}>
+        <p
+          id={error && id ? `${id}-error` : undefined}
+          role={error ? "alert" : undefined}
+          className={`mt-1 text-sm ${error ? "text-red-500" : "invisible"}`}
+        >
           {errorContent}
         </p>
       )}

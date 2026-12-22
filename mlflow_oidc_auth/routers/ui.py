@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
 from mlflow_oidc_auth.config import config
+from mlflow_oidc_auth.middleware.mcp_http import mcp_path, serves_mcp
 from mlflow_oidc_auth.utils import get_base_path, is_authenticated
 
 from mlflow_oidc_auth.models.system import UiRuntimeConfig
@@ -79,6 +80,7 @@ async def _authenticated_for_bootstrap(request: Request) -> bool:
 
 @ui_router.get("/config.json", response_model=UiRuntimeConfig)
 async def serve_spa_config(
+    request: Request,
     base_path: str = Depends(get_base_path),
     authenticated: bool = Depends(_authenticated_for_bootstrap),
 ):
@@ -91,6 +93,7 @@ async def serve_spa_config(
             "gen_ai_gateway_enabled": config.OIDC_GEN_AI_GATEWAY_ENABLED,
             "workspaces_enabled": config.MLFLOW_ENABLE_WORKSPACES,
             "restrict_user_and_group_listing": config.RESTRICT_USER_AND_GROUP_LISTING,
+            "mcp_path": f"{base_path}{mcp_path()}" if serves_mcp(request.app) else None,
         }
     )
 

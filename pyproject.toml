@@ -64,6 +64,8 @@ test = [
   "pytest-cov<6,>=5.0.0",
   "pytest-asyncio<2",
   "httpx2<3,>=2.0.0",
+  # MLflow's own bounds: the /mcp endpoint's tests (mlflow[mcp]).
+  "fastmcp>=2.11.3,<4",
 ]
 # Cloud provider optional dependencies for pluggable config
 aws = [
