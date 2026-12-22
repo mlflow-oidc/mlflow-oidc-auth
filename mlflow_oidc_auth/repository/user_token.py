@@ -36,6 +36,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from mlflow_oidc_auth.db.models import SqlUser, SqlUserToken
 from mlflow_oidc_auth.logger import get_logger
+from mlflow_oidc_auth.repository.row_locks import lock_rows
 from mlflow_oidc_auth.repository.user import normalize_username
 from mlflow_oidc_auth.repository.utils import get_user
 
@@ -628,12 +629,14 @@ class UserTokenRepository:
         at the first write, so a plain read would see ``active`` before a concurrent deactivation
         commits. A no-op write to the row takes SQLite's database write lock first, and the row is
         then re-read under it. On PostgreSQL the row is already locked and the write changes nothing.
+        It names ``username`` because SQL Server refuses any write to an identity column, even of its
+        own value (#544).
         """
         username = normalize_username(username)
-        user = session.query(SqlUser).filter(SqlUser.username == username).with_for_update().one_or_none()
+        user = lock_rows(session.query(SqlUser).filter(SqlUser.username == username), SqlUser).one_or_none()
         if user is None:
             raise MlflowException(f"User with username={username} not found", RESOURCE_DOES_NOT_EXIST)
-        session.query(SqlUser).filter(SqlUser.id == user.id).update({SqlUser.id: SqlUser.id}, synchronize_session=False)
+        session.query(SqlUser).filter(SqlUser.id == user.id).update({SqlUser.username: SqlUser.username}, synchronize_session=False)
         session.refresh(user)
         return user
 

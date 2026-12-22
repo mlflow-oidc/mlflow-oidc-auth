@@ -147,6 +147,9 @@ SQLAlchemy 2.1 and later. The plugin does not install a PostgreSQL driver, so in
 `pip install "psycopg[binary]"`. To keep using psycopg2, install it and name it in the URL:
 `postgresql+psycopg2://user:pass@host:5432/mlflow`.
 
+SQL Server 2022 works for the auth database too, with a driver you install yourself, for example
+`pip install pymssql` and `mssql+pymssql://user:pass@host:1433/mlflow_auth`.
+
 The plugin uses two databases:
 - **MLflow tracking database** (`MLFLOW_BACKEND_STORE_URI`) — Managed by MLflow for experiments, runs, models
 - **Auth database** (`OIDC_USERS_DB_URI`) — Managed by the plugin for users, groups, permissions

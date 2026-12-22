@@ -9,6 +9,7 @@ from mlflow.protos.databricks_pb2 import (
     RESOURCE_DOES_NOT_EXIST,
 )
 from mlflow.utils.validation import _validate_username
+from sqlalchemy import true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import load_only, raiseload, selectinload
 from sqlalchemy.orm import Session
@@ -18,6 +19,7 @@ from mlflow_oidc_auth.entities import User
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.ownership import OwnershipDecision, evaluate_write
+from mlflow_oidc_auth.repository.row_locks import lock_rows
 from mlflow_oidc_auth.repository.utils import get_user
 from mlflow_oidc_auth.utils.service_accounts import INTERNAL_SOURCE
 
@@ -113,7 +115,7 @@ def active_admin_ids_for_update(session):
 def active_admin_ids_query(session):
     """The locking query behind :func:`active_admin_ids_for_update`, exposed so its SQL can be
     inspected per dialect."""
-    return session.query(SqlUser.id).filter(SqlUser.is_admin.is_(True), SqlUser.active.is_(True)).order_by(SqlUser.id).with_for_update()
+    return lock_rows(session.query(SqlUser.id).filter(SqlUser.is_admin == true(), SqlUser.active == true()).order_by(SqlUser.id), SqlUser)
 
 
 class UserRepository:

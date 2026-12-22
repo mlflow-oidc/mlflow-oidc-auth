@@ -41,6 +41,8 @@ import re
 from collections import defaultdict
 from typing import Any, Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Set, Tuple
 
+from sqlalchemy import true
+
 from mlflow_oidc_auth import permission_kinds
 
 from mlflow_oidc_auth.logger import get_logger
@@ -82,7 +84,7 @@ def _counts(spec: GrantKind, model):
     recorded for another workspace on a deployment that had workspaces enabled before must not
     become a ``MANAGE`` on ``default``'s same-named resource.
     """
-    from sqlalchemy import and_, true
+    from sqlalchemy import and_
 
     from mlflow_oidc_auth.config import config
     from mlflow_oidc_auth.utils.grant_workspace import UNRESOLVED_WORKSPACE, disabled_workspace_condition
@@ -163,7 +165,7 @@ class _Context:
             rows = (
                 self.session.query(SqlUserGroup.user_id, SqlUserGroup.group_id)
                 .join(SqlUser, SqlUser.id == SqlUserGroup.user_id)
-                .filter(SqlUser.active.is_(True), SqlUser.id != self.user_id)
+                .filter(SqlUser.active == true(), SqlUser.id != self.user_id)
                 .all()
             )
             for member, group in rows:
@@ -600,7 +602,7 @@ def _holders(ctx: _Context, spec: GrantKind, mine: Set[Tuple[str, ...]]) -> List
     rows = (
         ctx.session.query(spec.user_model.user_id, *user_keys)
         .join(SqlUser, SqlUser.id == spec.user_model.user_id)
-        .filter(spec.user_model.permission == MANAGE, SqlUser.active.is_(True), SqlUser.id != ctx.user_id, _counts(spec, spec.user_model))
+        .filter(spec.user_model.permission == MANAGE, SqlUser.active == true(), SqlUser.id != ctx.user_id, _counts(spec, spec.user_model))
         .all()
     )
     candidates |= {row[0] for row in rows if tuple(row[1:]) in mine}
@@ -616,7 +618,7 @@ def _holders(ctx: _Context, spec: GrantKind, mine: Set[Tuple[str, ...]]) -> List
     rows = (
         ctx.session.query(spec.user_regex_model.user_id, *_rule_columns(spec.user_regex_model))
         .join(SqlUser, SqlUser.id == spec.user_regex_model.user_id)
-        .filter(SqlUser.active.is_(True), SqlUser.id != ctx.user_id)
+        .filter(SqlUser.active == true(), SqlUser.id != ctx.user_id)
         .all()
         if spec.user_regex_model is not None
         else []
