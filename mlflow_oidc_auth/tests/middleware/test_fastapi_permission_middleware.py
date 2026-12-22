@@ -5,11 +5,14 @@ This module tests the OIDC-aware permission middleware for FastAPI-native routes
 (gateway invocations, OTel trace ingestion, assistant, job API) that bypass Flask.
 """
 
+import asyncio
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import quote
 
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
+from starlette.datastructures import Headers
 
 # ---------------------------------------------------------------------------
 # Unit tests: _extract_gateway_endpoint_name
@@ -293,7 +296,7 @@ class TestOtelValidator:
 
         validator = self._get_otel_validator("/v1/traces")
         request = MagicMock(spec=Request)
-        request.headers = {"x-mlflow-experiment-id": "42"}
+        request.headers = Headers({"x-mlflow-experiment-id": "42"})
 
         result = await validator("user@example.com", request)
         assert result is True
@@ -309,7 +312,7 @@ class TestOtelValidator:
 
         validator = self._get_otel_validator("/v1/traces")
         request = MagicMock(spec=Request)
-        request.headers = {"x-mlflow-experiment-id": "42"}
+        request.headers = Headers({"x-mlflow-experiment-id": "42"})
 
         result = await validator("user@example.com", request)
         assert result is False
@@ -323,6 +326,50 @@ class TestOtelValidator:
 
         result = await validator("user@example.com", request)
         assert result is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "headers, allowed",
+        [
+            ([("x-mlflow-experiment-id", "own")], True),
+            ([("x-mlflow-experiment-id", "own"), ("x-mlflow-run-id", "run-own")], True),
+            ([("x-mlflow-experiment-id", "own"), ("x-mlflow-run-id", "")], True),
+            ([("x-mlflow-experiment-id", "own")] + [("x-mlflow-run-id", "run-own")] * 3, True),
+            ([("x-mlflow-experiment-id", "own"), ("x-mlflow-run-id", "run-other")], False),
+            ([("x-mlflow-experiment-id", "own"), ("x-mlflow-run-id", "run-gone")], False),
+            ([("x-mlflow-experiment-id", "own"), ("x-mlflow-run-id", "run-error")], False),
+            ([("x-mlflow-experiment-id", "own"), ("x-mlflow-run-id", "run-own"), ("x-mlflow-run-id", "run-other")], False),
+            ([("x-mlflow-experiment-id", "other"), ("x-mlflow-run-id", "run-own")], False),
+        ],
+    )
+    async def test_otel_needs_update_on_the_run_it_links_to(self, headers, allowed):
+        """MLflow links the ingested traces to the run in X-Mlflow-Run-Id: that takes UPDATE on it too."""
+        from mlflow.exceptions import MlflowException
+        from mlflow.protos.databricks_pb2 import INTERNAL_ERROR, RESOURCE_DOES_NOT_EXIST
+
+        def permission(experiment_id, username):
+            result = MagicMock()
+            result.permission.can_update = experiment_id == "own"
+            return result
+
+        def experiment_of(store, run_id):
+            if run_id == "run-gone":
+                raise MlflowException("not found", RESOURCE_DOES_NOT_EXIST)
+            if run_id == "run-error":
+                raise MlflowException("database is locked", INTERNAL_ERROR)
+            return run_id.removeprefix("run-")
+
+        request = MagicMock(spec=Request)
+        request.headers = Headers(raw=[(k.encode(), v.encode()) for k, v in headers])
+        with (
+            patch("mlflow_oidc_auth.utils.effective_experiment_permission", side_effect=permission),
+            patch("mlflow_oidc_auth.validators._referenced.effective_experiment_permission", side_effect=permission),
+            patch("mlflow_oidc_auth.validators._referenced.get_run_experiment_id", side_effect=experiment_of) as lookups,
+            patch("mlflow_oidc_auth.validators._referenced._get_tracking_store"),
+        ):
+            assert await self._get_otel_validator("/v1/traces")("user@example.com", request) is allowed
+        named = {value for name, value in headers if name == "x-mlflow-run-id" and value}
+        assert lookups.call_count <= len(named), "a repeated run is looked up once"
 
 
 # ---------------------------------------------------------------------------
@@ -448,6 +495,23 @@ class TestMCPServerRegistryThroughTheMiddleware:
 # ---------------------------------------------------------------------------
 # Helper: create app with auth context injection + permission middleware
 # ---------------------------------------------------------------------------
+
+
+def _status_of(app, path: str) -> int:
+    """GET ``path`` (decoded) straight on the app: no route is spelled so, so there is no contract to check."""
+    sent = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http", "path": path}
+    scope |= {"raw_path": quote(path).encode(), "query_string": b"", "root_path": "", "client": ("127.0.0.1", 1), "server": ("testserver", 80)}
+    scope["headers"] = [(b"host", b"testserver"), (b"x-mlflow-experiment-id", b"42")]
+    asyncio.run(app(scope, receive, send))
+    return next(m["status"] for m in sent if m["type"] == "http.response.start")
 
 
 def _create_app_with_auth(username=None, is_admin=False, workspace=None):
@@ -673,6 +737,20 @@ class TestFastapiPermissionMiddlewareIntegration:
         assert response.status_code == 403
         # MLflow's error shape, so its client reports a 403 rather than INTERNAL_ERROR (500).
         assert response.json() == {"error_code": "PERMISSION_DENIED", "message": "Permission denied"}
+
+    @pytest.mark.parametrize("is_admin", [False, True])
+    @pytest.mark.parametrize("suffix", ["\n", "\r", "\x00", "\x7f"])
+    @pytest.mark.parametrize("path", ["/v1/traces", "/ajax-api/3.0/jobs", "/ajax-api/3.0/mlflow/assistant/chat", "/gateway/my-ep/mlflow/invocations"])
+    def test_a_control_character_in_a_fastapi_path_is_refused(self, path, suffix, is_admin):
+        """No FastAPI route has one in its path."""
+        status = _status_of(_create_app_with_auth(username="user@example.com", is_admin=is_admin), path + suffix)
+        # A path that matches no FastAPI route goes to the Flask mount, which has none for it either.
+        assert status in (403, 404)
+        if suffix == "\n":
+            assert status == 403
+
+    def test_a_control_character_without_a_user_is_unauthenticated(self):
+        assert _status_of(_create_app_with_auth(username=None), "/v1/traces\n") == 401
 
     def test_regular_user_otel_missing_experiment_header(self):
         """Test OTel without experiment header gets 403."""

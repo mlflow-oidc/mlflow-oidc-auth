@@ -15,6 +15,7 @@ It mirrors the upstream ``add_fastapi_permission_middleware`` from
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import importlib
 import json
@@ -195,22 +196,80 @@ def _get_gateway_validator(
     return validator
 
 
+def _otlp_trace_ids(body: bytes, media_type: str | None, encoding: str | None) -> list[str]:
+    """The ids of the traces an OTLP export writes spans into, read with MLflow's own decoders.
+
+    Raises:
+        ValueError: More spans than MLflow takes in one export.
+        Exception: Whatever the decoders raise for a body MLflow would refuse too.
+    """
+    from mlflow import environment_variables
+    from google.protobuf.json_format import Parse
+    from mlflow.server.otel_api import _convert_otlp_json_ids_to_base64
+    from mlflow.tracing.utils import generate_mlflow_trace_id_from_otel_trace_id
+    from mlflow.tracing.utils.otlp import decompress_otlp_body
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+
+    if encoding:
+        body = decompress_otlp_body(body, encoding.lower())
+    export = ExportTraceServiceRequest()
+    if media_type == "application/json":
+        Parse(_convert_otlp_json_ids_to_base64(body), export, ignore_unknown_fields=True)
+    else:
+        export.ParseFromString(body)
+    limit = getattr(environment_variables, "MLFLOW_OTLP_MAX_SPANS_PER_REQUEST", None)  # MLflow 3.19
+    if limit is not None and sum(len(scope.spans) for resource in export.resource_spans for scope in resource.scope_spans) > limit.get():
+        raise ValueError("too many spans in one export")
+    raw_ids = {span.trace_id for resource in export.resource_spans for scope in resource.scope_spans for span in scope.spans if span.trace_id}
+    return [generate_mlflow_trace_id_from_otel_trace_id(int.from_bytes(raw, "big")) for raw in raw_ids]
+
+
+def _experiments_of_existing_traces(body: bytes, media_type: str | None, encoding: str | None) -> set[str]:
+    """The experiments of the traces in an OTLP export that already exist."""
+    from mlflow.server.handlers import _get_tracking_store
+
+    trace_ids = _otlp_trace_ids(body, media_type, encoding)
+    store = _get_tracking_store()
+    chunks = (trace_ids[i : i + _TRACE_LOOKUP_CHUNK] for i in range(0, len(trace_ids), _TRACE_LOOKUP_CHUNK))
+    return {str(info.experiment_id) for chunk in chunks for info in store.batch_get_trace_infos(chunk)}
+
+
 def _get_otel_validator(path: str) -> Callable[[str, Request], Awaitable[bool]] | None:
     """Return an async validator for OTel trace ingestion routes.
 
     Requires UPDATE permission on the experiment identified by the
-    ``X-Mlflow-Experiment-Id`` header.
+    ``X-Mlflow-Experiment-Id`` header, and on the experiment of every run named in
+    ``X-Mlflow-Run-Id``, which MLflow links the ingested traces to. Linking traces to a run
+    through its own route takes the same permission. A run that cannot be resolved is refused.
+    Spans of a trace that already exists need UPDATE on that trace's experiment, as
+    ``StartTraceV3`` does.
     """
 
     async def validator(username: str, request: Request) -> bool:
         from mlflow_oidc_auth.utils import effective_experiment_permission
+        from mlflow_oidc_auth.validators._referenced import referenced_run_permission
 
         experiment_id = request.headers.get("x-mlflow-experiment-id")
         if not experiment_id:
             logger.warning("OTel validator: missing X-Mlflow-Experiment-Id header")
             return False
 
-        return effective_experiment_permission(experiment_id, username).permission.can_update
+        if not effective_experiment_permission(experiment_id, username).permission.can_update:
+            return False
+        # An empty header names no run: MLflow links nothing then.
+        run_ids = {run_id for run_id in request.headers.getlist("x-mlflow-run-id") if run_id}
+        try:
+            if not all(referenced_run_permission(run_id, username).can_update for run_id in run_ids):
+                return False
+            media_type = (request.headers.get("content-type") or "").split(";")[0].strip()
+            if media_type not in _OTLP_MEDIA_TYPES:
+                return True  # MLflow answers 400 and stores nothing.
+            # Decoding a large export would hold up every other request on the event loop.
+            existing = await asyncio.to_thread(_experiments_of_existing_traces, await request.body(), media_type, request.headers.get("content-encoding"))
+            return all(effective_experiment_permission(e, username).permission.can_update for e in existing - {experiment_id})
+        except Exception as e:
+            logger.warning("OTel validator: could not resolve what the export writes to (%s); denying", type(e).__name__)
+            return False
 
     return validator
 
@@ -492,6 +551,9 @@ def _dispatches_to_flask_mount(request: Request) -> bool:
 # ---------------------------------------------------------------------------
 
 _PLUGIN_PACKAGE = "mlflow_oidc_auth"
+_OTLP_MEDIA_TYPES = ("application/x-protobuf", "application/json")
+_TRACE_LOOKUP_CHUNK = 500
+_CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
 _MATCH_ANYTHING = re.compile(r"^.*$", re.DOTALL)
 _STANDARD_MATCHES = (APIRoute.matches, Route.matches, Mount.matches)
 _TABLE_STATE_KEY = "mlflow_oidc_auth_route_table"
@@ -1047,6 +1109,11 @@ def add_fastapi_permission_middleware(app: FastAPI) -> None:
         # Match validators on the path the router dispatches, never the raw request path.
         path = routed_path(request.scope)
         username = getattr(request.state, "username", None)
+
+        # No FastAPI route has a control character in its path, this plugin's own included, so
+        # nobody is served one. MLflow's Flask app decides about its paths itself.
+        if _CONTROL_CHARACTER.search(path) and not _dispatches_to_flask_mount(request):
+            return _permission_denied() if username else _authentication_required()
 
         # Find validator for this route — returns None for Flask-handled routes
         validator = _find_fastapi_validator(path)

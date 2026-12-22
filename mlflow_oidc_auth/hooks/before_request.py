@@ -197,6 +197,7 @@ from mlflow_oidc_auth.validators import (
     validate_can_delete_logged_model,
     validate_can_create_registered_model,
     validate_can_create_model_version,
+    validate_can_create_logged_model,
     validate_can_delete_registered_model,
     validate_can_delete_registered_model_tag,
     validate_can_delete_run,
@@ -759,7 +760,8 @@ for _suffix, _method, _validator in (
 
 
 LOGGED_MODEL_BEFORE_REQUEST_HANDLERS = {
-    CreateLoggedModel: validate_can_update_experiment,
+    # Records the model as an output of the source run it names, so that run needs UPDATE too.
+    CreateLoggedModel: validate_can_create_logged_model,
     GetLoggedModel: validate_can_read_logged_model,
     # Lists the logged model's artifact tree: READ on its experiment (issue #289).
     ListLoggedModelArtifacts: validate_can_read_logged_model,

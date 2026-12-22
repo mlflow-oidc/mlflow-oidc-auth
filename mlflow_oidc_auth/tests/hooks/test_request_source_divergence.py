@@ -432,6 +432,7 @@ _UNION_SPECS = {
     "validate_can_attach_model_to_gateway_endpoint": ("endpoint_id", False, {}),
     "validate_can_create_model_version": ("name", False, {"source": "runs:/own/model"}),
     "validate_can_log_metrics": ("run_id", False, {}),
+    "validate_can_create_logged_model": ("experiment_id", False, {"name": "m"}),
     "validate_can_update_run_or_logged_model": ("run_id", False, {"path": "model.pkl"}),
     "validate_can_read_dataset": ("dataset_id", False, {}),
     "validate_can_update_dataset": ("dataset_id", False, {}),

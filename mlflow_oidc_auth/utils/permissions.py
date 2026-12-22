@@ -18,6 +18,7 @@ Existing public functions (effective_*, can_*) are thin wrappers around
 resolve_permission() and remain backward-compatible.
 """
 
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Sequence
@@ -414,12 +415,33 @@ def _cached_decision(cache_key: str, username: str, decide: Callable[[Any], Perm
 # ---------------------------------------------------------------------------
 
 
+def _is_respelled_experiment_id(experiment_id: str) -> bool:
+    """Whether the id is a number written differently from how MLflow writes it, such as ``"012"``.
+
+    MLflow's SQL store turns the id into a number, while grants are kept under the id as MLflow
+    writes it. A JSON body can also hold ``12.0`` or ``true``, which become numbers too.
+    """
+    value = str(experiment_id)
+    if re.fullmatch(r"0|-?[1-9][0-9]*", value):
+        return False
+    if value in ("True", "False"):
+        return True
+    try:
+        float(value)
+    except ValueError:
+        return False
+    return True
+
+
 def effective_experiment_permission(experiment_id: str, user: str) -> PermissionResult:
     """
     Attempts to get permission from store based on configured sources,
     and returns default permission if no record is found.
     Permissions are checked in the order defined in PERMISSION_SOURCE_ORDER.
+    An id not spelled as MLflow writes it gets no permission.
     """
+    if _is_respelled_experiment_id(experiment_id):
+        return PermissionResult(NO_PERMISSIONS, "fallback")
     return resolve_permission(EXPERIMENT, experiment_id, user)
 
 
@@ -543,6 +565,8 @@ def effective_scorer_permission(experiment_id: str, scorer_name: str, user: str)
     Returns:
         The scorer's grant, or the experiment's effective permission when there is none.
     """
+    if _is_respelled_experiment_id(experiment_id):
+        return PermissionResult(NO_PERMISSIONS, "fallback")
     # One implementation of the scorer -> experiment inheritance: grant_context.resolve_scorer.
     cache_key = _make_cache_key("effective_scorer", experiment_id, user, _get_cache_workspace(), scorer_name=scorer_name)
     return _cached_decision(cache_key, user, lambda ctx: resolve_scorer(ctx, experiment_id, scorer_name))

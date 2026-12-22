@@ -277,6 +277,8 @@ exist, or an id that is present but empty, is refused with `403`.
 | Request | Target check | Also required |
 |---|---|---|
 | `model-versions/create` | EDIT on the registered model (`name`) | See [Creating a model version](#creating-a-model-version) |
+| `logged-models` (create) | EDIT on the experiment | EDIT on the experiment of the source run in `source_run_id`, if given (an empty value names none) |
+| `POST /v1/traces` | EDIT on the experiment in `X-Mlflow-Experiment-Id` | EDIT on the experiment of the run in `X-Mlflow-Run-Id`, if given, and of every trace in the export that already exists |
 | `runs/log-metric` | EDIT on the run's experiment | EDIT on the experiment of the logged model in `model_id` |
 | `runs/log-batch` | EDIT on the run's experiment | EDIT on the experiment of every logged model in `metrics[].model_id` |
 | `artifacts/presigned-upload-url` | — | EDIT on the experiment of the run (`run_id`) or logged model (`model_id`) |
@@ -389,6 +391,7 @@ and as the reviewer of an item.
 | | `get-or-create-user` | EDIT on the experiment; `user` must be an existing, active, non-service account (it may be a teammate) |
 | | `items/set-status` | EDIT on the experiment and being an assigned user of the queue (MANAGE alone is not enough); `completed_by` must be the caller, and is required for `COMPLETE` / `DECLINED` |
 | UI jobs (`ajax-api/3.0/mlflow/jobs/<id>`, `jobs/cancel/<id>`) | read / cancel | READ / EDIT on the experiment recorded in the job, or else on the experiment of the run it records; admin only if neither resolves |
+| Run a scorer (`3.0/mlflow/scorer/invoke`) | `POST` | READ on the experiment and on the experiment of every trace in `trace_ids`; EDIT on both with `log_assessments` |
 | Scorer online scoring (`3.0/mlflow/scorers/online-config(s)`) | `PUT online-config` | EDIT on the experiment and on the scorer (`name`) |
 | | `GET online-configs` | READ on the experiment and on the scorer of every configuration returned for `scorer_ids` |
 | Scorer list (`3.0/mlflow/scorers/list`) | with `experiment_id` | READ on the experiment; the result then omits every scorer the caller holds `NO_PERMISSIONS` on |
