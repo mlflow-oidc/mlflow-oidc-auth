@@ -19,6 +19,7 @@ from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import RESOURCE_ALREADY_EXISTS
 
 from mlflow_oidc_auth.routers import auth as auth_router
+from mlflow_oidc_auth.utils import grant_context
 
 PLUGIN = "mlflow_oidc_auth_test_workspace_plugin"
 
@@ -33,6 +34,9 @@ def assigned(monkeypatch):
     monkeypatch.setattr(handlers, "_get_workspace_store", lambda *a, **k: SimpleNamespace(get_workspace=lambda name: SimpleNamespace(name=name)))
     plugin_store = MagicMock()
     monkeypatch.setattr(store_module, "store", plugin_store)
+    # Nobody holds anything yet; what an existing permission changes is tested on a real store in
+    # test_workspace_rules.py::TestLoginDefaultPermission.
+    monkeypatch.setattr(grant_context, "resolve_workspace_permission", lambda username, workspace, **kwargs: (None, False))
     for name, value in {
         "OIDC_WORKSPACE_DETECTION_PLUGIN": None,
         "OIDC_WORKSPACE_CLAIM_NAME": "workspace",

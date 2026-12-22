@@ -836,7 +836,7 @@ workspace. `RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS=true` (default `false`) closes 
 "Holds `READ` on the workspace" is what actually gives access, read through the same resolution the
 workspace fallback uses, in `PERMISSION_SOURCE_ORDER`: for a user, its own workspace grant, its groups'
 grants, its workspace patterns and its groups' patterns (`OIDC_WORKSPACE_DEFAULT_PERMISSION` is written
-as a workspace grant at sign-in, so it counts); for a group, the group's own workspace grant and
+as a workspace grant at sign-in when the user has no other, so it counts); for a group, the group's own workspace grant and
 its workspace patterns (`group` and `group-regex`). An admin grantee always passes, and an explicit
 `NO_PERMISSIONS` does not. The resource's workspace is the workspace the grant is written in
 (`X-MLFLOW-WORKSPACE`, else the default workspace) for registered models, prompts, MCP servers and
@@ -899,8 +899,8 @@ suggestions. Grants still need `MANAGE` on the resource and fail for a name that
   registered username or service account name is refused, naming that user, so it too confirms
   a guessed name, one guess per request.
 - **Members of your own workspaces, when everyone manages them.** With
-  `OIDC_WORKSPACE_DEFAULT_PERMISSION=MANAGE`, every user a token places in a workspace is
-  granted `MANAGE` on it at sign-in, and so is listed that workspace's members. Nobody sees
+  `OIDC_WORKSPACE_DEFAULT_PERMISSION=MANAGE`, every user a token places in a workspace where
+  they hold nothing else is granted `MANAGE` on it at sign-in, and so is listed that workspace's members. Nobody sees
   another tenant's members this way.
 - **Names MLflow records.** Run `user_id`, the `mlflow.user` tag and similar fields are shown on the
   resources a caller can read, as MLflow shows them (see [Search Result Filtering](#search-result-filtering)).
