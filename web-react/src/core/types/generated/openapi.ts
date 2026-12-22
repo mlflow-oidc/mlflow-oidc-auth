@@ -4199,6 +4199,11 @@ export interface components {
              */
             source?: ("admin" | "user" | "group" | "regex" | "group-regex" | "workspace" | "default" | "deactivated") | null;
             /**
+             * Traces Permission
+             * @description For an experiment, the effective permission on its traces, which a grant can limit; null for other resources
+             */
+            traces_permission?: string | null;
+            /**
              * Username
              * @description The user the answer is about
              */

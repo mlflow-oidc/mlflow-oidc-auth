@@ -646,6 +646,18 @@
             "description": "What decided the permission. Null when a non-admin caller cannot read the resource, whether or not it exists, and when the deciding grant could not be determined.",
             "title": "Source"
           },
+          "traces_permission": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For an experiment, the effective permission on its traces, which a grant can limit; null for other resources",
+            "title": "Traces Permission"
+          },
           "username": {
             "description": "The user the answer is about",
             "title": "Username",
