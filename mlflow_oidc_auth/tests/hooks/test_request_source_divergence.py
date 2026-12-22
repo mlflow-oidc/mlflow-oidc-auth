@@ -411,6 +411,8 @@ _UNION_SPECS = {
     "validate_can_manage_scorer": ("experiment_id", False, {"name": "scorer"}),
     "validate_can_read_trace": ("trace_id", False, {}),
     "validate_can_update_trace": ("trace_id", False, {}),
+    "validate_can_change_trace_tag": ("trace_id", False, {"key": "team"}),
+    "validate_can_end_trace": ("trace_id", False, {}),
     "validate_can_read_traces_from_experiment_ids": ("experiment_ids", True, {}),
     "validate_can_read_traces_from_trace_ids": ("trace_ids", True, {}),
     "validate_can_update_trace_from_run_id": ("run_id", False, {}),
@@ -497,7 +499,7 @@ class _FakeTrackingStore:
         return SimpleNamespace(info=SimpleNamespace(experiment_id=run_id))
 
     def get_trace_info(self, trace_id):
-        return SimpleNamespace(experiment_id=trace_id)
+        return SimpleNamespace(experiment_id=trace_id, tags={})
 
     def get_logged_model(self, model_id):
         return SimpleNamespace(experiment_id=model_id)

@@ -9,6 +9,7 @@ from mlflow.protos.databricks_pb2 import RESOURCE_DOES_NOT_EXIST, ErrorCode
 from mlflow.server.handlers import _get_tracking_store
 from mlflow.utils.uri import validate_path_is_safe
 
+from mlflow_oidc_auth.artifact_locations import is_ambiguous
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.permissions import NO_PERMISSIONS, Permission, get_permission, intersect_permissions
@@ -610,7 +611,11 @@ def validate_can_create_experiment(username: str) -> bool:
     new experiment name, resolved from name regex / group-regex with a workspace
     fallback. This composes with the workspace creation gate in before_request_hook:
     both must pass, so enabling workspaces never grants more than either check alone.
+
+    An artifact location with two readings is always refused (see ``artifact_locations``).
     """
+    if any(is_ambiguous(location) for location in all_source_values("artifact_location")):
+        return False
     if not _create_experiment_schedules_permitted(username):
         return False
     if not config.RESTRICT_RESOURCE_CREATION:

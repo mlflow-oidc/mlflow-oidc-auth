@@ -82,7 +82,7 @@ class TestSingleTraceAuthz:
                 patch(f"{_TP}._get_tracking_store") as ts,
                 patch(f"{_TP}.effective_experiment_permission", side_effect=_eff({"e1": _perm(read=True)})),
             ):
-                ts.return_value.get_trace_info.return_value.experiment_id = "e1"
+                ts.return_value.get_trace_info.return_value = MagicMock(experiment_id="e1", tags={})
                 assert trace_v.validate_can_read_trace("u") is True
 
     def test_path_trace_id_unreadable_denied(self):
@@ -94,7 +94,7 @@ class TestSingleTraceAuthz:
                 patch(f"{_TP}._get_tracking_store") as ts,
                 patch(f"{_TP}.effective_experiment_permission", side_effect=_eff({"e1": _perm(read=True, update=False)})),
             ):
-                ts.return_value.get_trace_info.return_value.experiment_id = "e1"
+                ts.return_value.get_trace_info.return_value = MagicMock(experiment_id="e1", tags={})
                 assert trace_v.validate_can_update_trace("u") is False
 
     def test_no_trace_id_denied(self):
@@ -109,7 +109,7 @@ class TestBatchTraceAuthz:
                 patch(f"{_TP}._get_tracking_store") as ts,
                 patch(f"{_TP}.effective_experiment_permission", side_effect=_eff({"e1": _perm(read=True), "e2": _perm(read=False)})),
             ):
-                ts.return_value.get_trace_info.side_effect = [MagicMock(experiment_id="e1"), MagicMock(experiment_id="e2")]
+                ts.return_value.get_trace_info.side_effect = [MagicMock(experiment_id="e1", tags={}), MagicMock(experiment_id="e2", tags={})]
                 assert trace_v.validate_can_read_traces_from_trace_ids("u") is False
 
     def test_all_readable_allowed(self):
@@ -118,7 +118,7 @@ class TestBatchTraceAuthz:
                 patch(f"{_TP}._get_tracking_store") as ts,
                 patch(f"{_TP}.effective_experiment_permission", side_effect=_eff({"e1": _perm(read=True)})),
             ):
-                ts.return_value.get_trace_info.return_value.experiment_id = "e1"
+                ts.return_value.get_trace_info.return_value = MagicMock(experiment_id="e1", tags={})
                 assert trace_v.validate_can_read_traces_from_trace_ids("u") is True
 
     def test_empty_denied(self):
@@ -166,7 +166,7 @@ class TestDualSpellingBypass:
                 patch(f"{_TP}._get_tracking_store") as ts,
                 patch(f"{_TP}.effective_experiment_permission", side_effect=_eff(self.ONLY_OWN)),
             ):
-                ts.return_value.get_trace_info.side_effect = lambda tid: MagicMock(experiment_id="OWN" if tid == "own-t" else "VICTIM")
+                ts.return_value.get_trace_info.side_effect = lambda tid: MagicMock(experiment_id="OWN" if tid == "own-t" else "VICTIM", tags={})
                 assert trace_v.validate_can_read_traces_from_trace_ids("u") is False
 
     def test_single_trace_dual_denied(self):
@@ -175,7 +175,7 @@ class TestDualSpellingBypass:
                 patch(f"{_TP}._get_tracking_store") as ts,
                 patch(f"{_TP}.effective_experiment_permission", side_effect=_eff(self.ONLY_OWN)),
             ):
-                ts.return_value.get_trace_info.side_effect = lambda tid: MagicMock(experiment_id="OWN" if tid == "own-t" else "VICTIM")
+                ts.return_value.get_trace_info.side_effect = lambda tid: MagicMock(experiment_id="OWN" if tid == "own-t" else "VICTIM", tags={})
                 assert trace_v.validate_can_read_trace("u") is False
 
     def test_link_to_run_dual_run_id_denied(self):

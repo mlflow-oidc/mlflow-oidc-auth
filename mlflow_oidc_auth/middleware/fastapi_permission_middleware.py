@@ -198,11 +198,29 @@ def _get_gateway_validator(
     return validator
 
 
+def _otlp_tags_permitted(export: Any) -> bool:
+    """Whether an export leaves the tags that say where a trace's files are alone.
+
+    MLflow turns ``mlflow.traceTag.*`` span attributes and resource attributes into trace tags.
+    """
+    from mlflow.server import otel_api
+
+    from mlflow_oidc_auth.validators._trace_storage import tags_leave_storage_alone
+
+    prefix = "mlflow.traceTag."
+    spans = (span for resource in export.resource_spans for scope in resource.scope_spans for span in scope.spans)
+    span_tags = ((a.key[len(prefix) :], None) for span in spans for a in span.attributes if a.key.startswith(prefix))
+    resource_tags = ((a.key, None) for resource in export.resource_spans for a in resource.resource.attributes)
+    return tags_leave_storage_alone(span_tags, mlflow_drops=hasattr(otel_api, "_HANDLER_BLOCKED_TRACE_TAGS")) and tags_leave_storage_alone(
+        resource_tags, mlflow_drops=True
+    )
+
+
 def _otlp_trace_ids(body: bytes, media_type: str | None, encoding: str | None) -> list[str]:
     """The ids of the traces an OTLP export writes spans into, read with MLflow's own decoders.
 
     Raises:
-        ValueError: More spans than MLflow takes in one export.
+        ValueError: More spans than MLflow takes in one export, or a tag only MLflow may write.
         Exception: Whatever the decoders raise for a body MLflow would refuse too.
     """
     from mlflow import environment_variables
@@ -222,6 +240,8 @@ def _otlp_trace_ids(body: bytes, media_type: str | None, encoding: str | None) -
     limit = getattr(environment_variables, "MLFLOW_OTLP_MAX_SPANS_PER_REQUEST", None)  # MLflow 3.19
     if limit is not None and sum(len(scope.spans) for resource in export.resource_spans for scope in resource.scope_spans) > limit.get():
         raise ValueError("too many spans in one export")
+    if not _otlp_tags_permitted(export):
+        raise ValueError("a tag only MLflow may write")
     raw_ids = {span.trace_id for resource in export.resource_spans for scope in resource.scope_spans for span in scope.spans if span.trace_id}
     return [generate_mlflow_trace_id_from_otel_trace_id(int.from_bytes(raw, "big")) for raw in raw_ids]
 
@@ -230,10 +250,15 @@ def _experiments_of_existing_traces(body: bytes, media_type: str | None, encodin
     """The experiments of the traces in an OTLP export that already exist."""
     from mlflow.server.handlers import _get_tracking_store
 
+    from mlflow_oidc_auth.validators._trace_storage import stored_in_own_folder
+
     trace_ids = _otlp_trace_ids(body, media_type, encoding)
     store = _get_tracking_store()
     chunks = (trace_ids[i : i + _TRACE_LOOKUP_CHUNK] for i in range(0, len(trace_ids), _TRACE_LOOKUP_CHUNK))
-    return {str(info.experiment_id) for chunk in chunks for info in store.batch_get_trace_infos(chunk)}
+    infos = [info for chunk in chunks for info in store.batch_get_trace_infos(chunk)]
+    if not all(stored_in_own_folder(info, info.trace_id) for info in infos):
+        raise ValueError("a trace whose files are not in a folder of its own")
+    return {str(info.experiment_id) for info in infos}
 
 
 def _get_otel_validator(path: str) -> Callable[[str, Request], Awaitable[bool]] | None:

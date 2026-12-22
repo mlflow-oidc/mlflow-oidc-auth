@@ -11,6 +11,7 @@ from mlflow_oidc_auth.utils import (
 from mlflow.server.handlers import _get_tracking_store
 
 from mlflow_oidc_auth.utils.prompt_kind import effective_registry_permission, is_kind_key, request_creates_prompt, request_has_kind_tag_lookalike
+from mlflow_oidc_auth.validators._trace_storage import trace_experiment_id
 
 
 def _get_permission_from_registered_model_name(username: str) -> Permission:
@@ -44,8 +45,7 @@ def _get_permission_from_trace_request_id(username: str) -> Permission:
     """
     store = _get_tracking_store()
     return intersect_permissions(
-        effective_experiment_permission(store.get_trace_info(request_id).experiment_id, username).permission
-        for request_id in get_request_param_values("request_id")
+        effective_experiment_permission(trace_experiment_id(store, request_id), username).permission for request_id in get_request_param_values("request_id")
     )
 
 

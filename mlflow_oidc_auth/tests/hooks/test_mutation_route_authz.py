@@ -39,7 +39,7 @@ class _FakeTrackingStore:
     def get_trace_info(self, trace_id):
         if trace_id.startswith("new-"):
             raise MlflowException(f"Trace '{trace_id}' not found", RESOURCE_DOES_NOT_EXIST)
-        return SimpleNamespace(experiment_id=VICTIM_EXPERIMENT, trace_id=trace_id)
+        return SimpleNamespace(experiment_id=VICTIM_EXPERIMENT, trace_id=trace_id, tags={})
 
 
 @pytest.fixture(autouse=True)
