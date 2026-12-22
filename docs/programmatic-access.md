@@ -229,7 +229,8 @@ filtering. To limit an assistant further, give it the token of an account with f
 
 **Connect one** from the **Tokens** tab of your **User Profile** page, which shows the address while the
 endpoint is on: create a token and choose **Copy assistant configuration**. The result is an
-`mcpServers` entry that most clients read:
+`mcpServers` entry, as Claude Code (`.mcp.json`) and Cursor read it. VS Code's `mcp.json` calls the same key
+`servers`:
 
 ```json
 {
@@ -244,8 +245,10 @@ endpoint is on: create a token and choose **Copy assistant configuration**. The 
 ```
 
 - The entry contains the token. Keep it out of shared files and repositories.
-- A bearer token (`Authorization: Bearer <token>`) works too. A browser session does not: MLflow does not
+- A bearer token from your identity provider (`Authorization: Bearer <token>`) works too; a personal access token
+  only as basic auth, as above. A browser session does not: MLflow does not
   pass its cookie on to the tools, so a request without an `Authorization` header gets `401`.
+- MLflow's own `MLFLOW_SERVER_ALLOWED_HOSTS` and `MLFLOW_SERVER_CORS_ALLOWED_ORIGINS` apply to the endpoint.
 - With workspaces enabled, add an `X-MLFLOW-WORKSPACE` header to choose the workspace. A tool's
   `workspace` argument overrides it for one call.
 - Text in traces and runs may have been written by someone else, and an assistant can mistake it for

@@ -7,6 +7,7 @@ request is authenticated and authorized like any other, so a tool can do what it
 more. The session cookie is not passed on, hence ``/mcp`` takes ``Authorization`` credentials only.
 """
 
+import os
 from contextlib import AbstractAsyncContextManager, nullcontext
 from typing import Any
 
@@ -30,6 +31,8 @@ def is_mcp_enabled() -> bool:
     try:
         from mlflow.environment_variables import MLFLOW_SERVER_ENABLE_MCP
     except ImportError:
+        if os.environ.get("MLFLOW_SERVER_ENABLE_MCP", "").lower() in ("true", "1"):
+            logger.warning("MLFLOW_SERVER_ENABLE_MCP has no effect: it needs MLflow 3.19 or later")
         return False
     return bool(MLFLOW_SERVER_ENABLE_MCP.get())
 
@@ -48,8 +51,12 @@ def include_mcp(app: FastAPI) -> None:
     path = mcp_path()
     try:
         from mlflow.mcp.http_server import create_server_mcp_app
+        from mlflow.server.fastapi_security import init_fastapi_security
 
         mcp = create_server_mcp_app(path, app)
+        # MLflow's Host and Origin checks, which it applies to its whole app: a tool's own request does
+        # not carry the Origin, so nothing behind this route could refuse a page of another site.
+        init_fastapi_security(mcp)
     except ImportError as e:
         logger.error("MLFLOW_SERVER_ENABLE_MCP is set, but %s is not served: install 'mlflow[mcp]' (%s)", path, e)
         return

@@ -87,7 +87,7 @@ def _app(monkeypatch, enabled=True):
 
 @pytest.fixture
 def client(tracking, monkeypatch):
-    with TestClient(_app(monkeypatch), headers=MCP_HEADERS) as client:
+    with TestClient(_app(monkeypatch), headers=MCP_HEADERS, base_url="http://localhost") as client:
         yield client
 
 
@@ -132,6 +132,25 @@ class TestCredentials:
     def test_an_access_token_is_accepted(self, client):
         response = _rpc(client, "tools/list", user=ALICE)
         assert response.status_code == 200 and "search_experiments" in response.text
+
+
+class TestMlflowsOwnChecks:
+    """The Host and Origin checks MLflow applies to its app cover the endpoint too."""
+
+    def test_a_page_of_another_site_is_refused(self, client):
+        assert _rpc(client, "tools/list", user=ALICE, origin="https://evil.example").status_code == 403
+
+    def test_an_allowed_origin_is_served(self, tracking, monkeypatch):
+        monkeypatch.setenv("MLFLOW_SERVER_CORS_ALLOWED_ORIGINS", "https://ui.example")
+        with TestClient(_app(monkeypatch), headers=MCP_HEADERS, base_url="http://localhost") as client:
+            assert _rpc(client, "tools/list", user=ALICE, origin="https://ui.example").status_code == 200
+            assert _rpc(client, "tools/list", user=ALICE, origin="https://evil.example").status_code == 403
+
+    def test_another_host_is_refused(self, tracking, monkeypatch):
+        monkeypatch.setenv("MLFLOW_SERVER_ALLOWED_HOSTS", "mlflow.example")
+        with TestClient(_app(monkeypatch), headers=MCP_HEADERS, base_url="http://localhost") as client:
+            assert _rpc(client, "tools/list", user=ALICE, host="mlflow.example").status_code == 200
+            assert _rpc(client, "tools/list", user=ALICE, host="evil.example").status_code == 403
 
 
 class TestToolsActAsTheirCaller:
@@ -189,7 +208,7 @@ class TestToolsActAsTheirCaller:
 
     def test_under_the_static_prefix(self, tracking, auth_store, monkeypatch):
         monkeypatch.setenv("_MLFLOW_STATIC_PREFIX", "/ml")
-        with TestClient(_app(monkeypatch), headers=MCP_HEADERS) as client:
+        with TestClient(_app(monkeypatch), headers=MCP_HEADERS, base_url="http://localhost") as client:
             assert _rpc(client, "tools/list", path="/ml/mcp").status_code == 401
             assert _rpc(client, "tools/list", path="/ml/mcp", user=ALICE).status_code == 200
             assert _rpc(client, "tools/list", user=ALICE).status_code == 404
@@ -240,7 +259,7 @@ class TestServing:
     def test_off_by_default(self, tracking, monkeypatch):
         app = _app(monkeypatch, enabled=False)
         assert not any(getattr(route, "path", None) == "/mcp" for route in app.routes)
-        with TestClient(app, headers=MCP_HEADERS) as client:
+        with TestClient(app, headers=MCP_HEADERS, base_url="http://localhost") as client:
             assert _rpc(client, "tools/list", user=ALICE).status_code == 404
         assert not bypasses_gate({"type": "http", "app": app, "path": "/mcp", "root_path": ""})
 
@@ -258,7 +277,7 @@ class TestServing:
         monkeypatch.setattr("mlflow.mcp.http_server.create_server_mcp_app", fail)
         monkeypatch.setattr("mlflow_oidc_auth.middleware.mcp_http.logger.propagate", True, raising=False)
         app = _app(monkeypatch)
-        with TestClient(app, headers=MCP_HEADERS) as client:
+        with TestClient(app, headers=MCP_HEADERS, base_url="http://localhost") as client:
             assert _rpc(client, "tools/list", user=ALICE).status_code == 404
         assert "/mcp is not served" in caplog.text
 

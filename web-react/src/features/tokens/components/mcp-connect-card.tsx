@@ -48,9 +48,10 @@ export function McpConnectCard() {
       </h2>
       <p className="mt-1">
         An assistant that supports MCP can search experiments, runs and traces
-        for you, and change them. It can do what you can do, and nothing more.
+        for you and, unless this server is read-only for assistants, change
+        them. It can never do more than you can.
       </p>
-      <div className="mt-3 flex items-center gap-2">
+      <div className="mt-3 flex flex-wrap items-center gap-2">
         <span className="font-medium">Address</span>
         <code className="font-mono break-all text-ui-text dark:text-ui-text-dark">
           {url}
@@ -80,6 +81,11 @@ export function McpConnectCard() {
         <pre className="mt-2 overflow-x-auto rounded p-3 font-mono text-xs bg-ui-secondary-bg dark:bg-ui-secondary-bg-dark text-ui-text dark:text-ui-text-dark">
           {mcpClientConfig(mcpPath)}
         </pre>
+        <p className="mt-2">
+          Claude Code and Cursor read this as it is. In VS Code, rename{" "}
+          <code className="font-mono">mcpServers</code> to{" "}
+          <code className="font-mono">servers</code>.
+        </p>
         {workspacesEnabled && (
           <p className="mt-2">
             To work in one workspace, add the header{" "}
