@@ -1498,7 +1498,8 @@ def _assign_login_workspaces(userinfo: dict, detected_workspaces: Optional[list[
     permission there from any source (#543): the grant is a user-level one, which would override a
     group's. The workspace group rules run first for a workspace this login created, so a rule's grant
     counts; where a rule covers the user and its grant is not there yet, the default is not written
-    either on a new workspace, nor on any while it is ``NO_PERMISSIONS``. A permission that cannot be read is not taken for none: nothing is written.
+    either on a new workspace. ``NO_PERMISSIONS`` is never written: holding nothing already denies, and
+    the row would only override a group grant made later. A permission that cannot be read is not taken for none: nothing is written.
 
     Parameters:
         userinfo: The login's claims or attributes.
@@ -1560,6 +1561,9 @@ def _assign_login_workspaces(userinfo: dict, detected_workspaces: Optional[list[
         try:
             if is_new:
                 apply_rules_for_workspace(granted_name, source=actor)
+            if config.OIDC_WORKSPACE_DEFAULT_PERMISSION == NO_PERMISSIONS.name:
+                # Having no grant already denies. Storing this one would only override a later group grant.
+                continue
             held, unreadable = resolve_workspace_permission(username, granted_name, warn_when_missing=False)
             if unreadable:
                 logger.warning("Could not read what %s holds on workspace %r; the default permission was not assigned", username, granted_name)
@@ -1567,13 +1571,10 @@ def _assign_login_workspaces(userinfo: dict, detected_workspaces: Optional[list[
             if held is not None:
                 logger.debug("%s already has a permission on workspace %r; the default was not assigned", username, granted_name)
                 continue
-            if (is_new or config.OIDC_WORKSPACE_DEFAULT_PERMISSION == NO_PERMISSIONS.name) and rule_covers(
-                granted_name, ws_store.get_groups_for_user(username)
-            ):
-                # The rule failed, another request is still applying it, or it skipped the group because
-                # the workspace was missing: a default written now would override its grant once it is
-                # there. On an existing workspace that is only worth it for NO_PERMISSIONS, which gives
-                # the user nothing anyway; a higher default is access they would otherwise go without.
+            if is_new and rule_covers(granted_name, ws_store.get_groups_for_user(username)):
+                # The rule failed, or another request is still applying it: a default written now would
+                # override its grant once it is there. On an existing workspace the default is written,
+                # as it may be the only access the user has.
                 logger.warning(
                     "A workspace group rule covers %s on workspace %r but its grant is not there; the default permission was not assigned",
                     username,

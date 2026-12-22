@@ -40,7 +40,7 @@ def assigned(monkeypatch):
     for name, value in {
         "OIDC_WORKSPACE_DETECTION_PLUGIN": None,
         "OIDC_WORKSPACE_CLAIM_NAME": "workspace",
-        "OIDC_WORKSPACE_DEFAULT_PERMISSION": "NO_PERMISSIONS",
+        "OIDC_WORKSPACE_DEFAULT_PERMISSION": "READ",
         "OIDC_WORKSPACE_AUTO_CREATE_LIMIT": 10,
     }.items():
         monkeypatch.setattr(auth_router.config, name, value, raising=False)
@@ -70,8 +70,8 @@ class TestWorkspaceDetectionPlugin:
 
         plugin.get_user_workspaces.assert_called_once_with("my-token")
         assert [c.args for c in assigned.call_args_list] == [
-            ("ws-alpha", "alice@example.com", "NO_PERMISSIONS"),
-            ("ws-beta", "alice@example.com", "NO_PERMISSIONS"),
+            ("ws-alpha", "alice@example.com", "READ"),
+            ("ws-beta", "alice@example.com", "READ"),
         ]
 
     def test_without_an_access_token_the_plugin_assigns_nothing_and_the_claim_is_not_used(self, assigned, plugin):
@@ -95,7 +95,7 @@ class TestWorkspaceDetectionPlugin:
 
         _assign()
 
-        assigned.assert_called_once_with("acme", "alice@example.com", "NO_PERMISSIONS")
+        assigned.assert_called_once_with("acme", "alice@example.com", "READ")
 
     @pytest.mark.parametrize("value", [None, 42, {"acme": 1}])
     def test_a_plugin_returning_anything_else_assigns_nothing(self, assigned, plugin, value):
@@ -112,7 +112,7 @@ class TestWorkspaceDetectionPlugin:
         _assign()
 
         assert seen == ["mlflow-oidc-workspace-plugin"]
-        assigned.assert_called_once_with("acme", "alice@example.com", "NO_PERMISSIONS")
+        assigned.assert_called_once_with("acme", "alice@example.com", "READ")
 
     def test_a_hung_plugin_is_abandoned_and_the_login_goes_on_without_its_workspaces(self, assigned, plugin, monkeypatch, caplog):
         from mlflow_oidc_auth.middleware import auth_middleware
@@ -180,7 +180,7 @@ class TestWorkspaceDetectionClaim:
     def test_string_claim_converted_to_list(self, assigned):
         _assign({"workspace": "single-ws"}, username="bob@example.com")
 
-        assigned.assert_called_once_with("single-ws", "bob@example.com", "NO_PERMISSIONS")
+        assigned.assert_called_once_with("single-ws", "bob@example.com", "READ")
 
     def test_list_claim_used_in_order_each_name_once(self, assigned):
         _assign({"workspace": ["ws-1", "ws-2", "ws-1"]})
@@ -192,7 +192,7 @@ class TestWorkspaceDetectionClaim:
 
         _assign({"org": "my-org", "workspace": "other"})
 
-        assigned.assert_called_once_with("my-org", "alice@example.com", "NO_PERMISSIONS")
+        assigned.assert_called_once_with("my-org", "alice@example.com", "READ")
 
     @pytest.mark.parametrize("userinfo", [{}, {"workspace": []}, {"workspace": ""}, {"workspace": ["", None]}])
     def test_no_names_no_workspaces(self, assigned, userinfo):

@@ -330,7 +330,7 @@ When a user logs in via OIDC, the plugin can automatically detect and provision 
 
 1. **Plugin detection**: If `OIDC_WORKSPACE_DETECTION_PLUGIN` is configured, the plugin extracts workspace assignments from the access token
 2. **Claim-based detection**: Falls back to reading the `OIDC_WORKSPACE_CLAIM_NAME` claim from the OIDC token (default claim: `workspace`)
-3. **Auto-provisioning**: Detected workspaces are created if they don't exist, and a user with no other permission there is assigned `OIDC_WORKSPACE_DEFAULT_PERMISSION` (default: `NO_PERMISSIONS`)
+3. **Auto-provisioning**: Detected workspaces are created if they don't exist, and a user with no other permission there is assigned `OIDC_WORKSPACE_DEFAULT_PERMISSION` (default: `NO_PERMISSIONS`, which assigns nothing)
 
 A name is created only if it is made of lowercase letters, digits and hyphens (MLflow's own check
 lets a trailing newline through, so `default\n` would otherwise list like `default`) and passes the
@@ -347,6 +347,9 @@ user-level grant, which by default takes precedence over a group's. So a login w
 user has no permission on the workspace from any source in `PERMISSION_SOURCE_ORDER`: their own grant,
 a group's, or a pattern.
 
+- `NO_PERMISSIONS` is never stored. Having no grant already denies access, and a stored one would keep
+  overriding a group grant made later. Such a user does not appear in the workspace's member list
+  until someone grants them access.
 - The default is not a minimum: with `EDIT` as the default, a member whose group holds `READ` gets `READ`.
 - If the user's permission cannot be read, nothing is written and the next login tries again.
 - When a login creates a workspace, the enforcing [group rules](#group-rules) that map a group to it
@@ -356,12 +359,11 @@ a group's, or a pattern.
 - An enforcing rule may map one of the user's groups to the workspace without its grant being there:
   the rule failed (`workspace_rule.failed` in the audit log), another request is still applying it, it
   skipped the group while the workspace was missing, or an administrator removed the grant. The default
-  is then not written on a workspace this login created, nor on any workspace while it is
-  `NO_PERMISSIONS`, and a warning is logged. A higher default is written on an existing workspace, as
-  it is the user's only access. Save the rule again to grant it, before those users sign in.
+  is then not written on a workspace this login created, and a warning is logged. It is written on an
+  existing workspace, as it may be the user's only access. Save the rule again to grant it, before those users sign in.
 - Removing a group's grant lets the default apply to its members at their next login. To deny a group, set it to `NO_PERMISSIONS` instead.
-- A default that was already written stays, including one written by a version that did not check
-  first. It still overrides a group grant made later. Nothing marks it as a default, so remove the
+- A default that was already written stays, including a `NO_PERMISSIONS` written by an earlier version.
+  It still overrides a group grant made later. Nothing marks it as a default, so remove the
   user's own permission on the workspace by hand to let the group's apply.
 
 ### Configuration

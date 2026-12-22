@@ -1233,7 +1233,7 @@ class TestLoginDefaultPermission:
     def _claims(self, monkeypatch):
         monkeypatch.setattr(config, "OIDC_WORKSPACE_CLAIM_NAME", "workspace")
         monkeypatch.setattr(config, "OIDC_WORKSPACE_DETECTION_PLUGIN", None)
-        monkeypatch.setattr(config, "OIDC_WORKSPACE_DEFAULT_PERMISSION", "NO_PERMISSIONS")
+        monkeypatch.setattr(config, "OIDC_WORKSPACE_DEFAULT_PERMISSION", "READ")
         monkeypatch.setattr(config, "OIDC_WORKSPACE_AUTO_CREATE_LIMIT", 10)
         monkeypatch.setattr(config, "WORKSPACE_RULES_AUTO_CREATE", False)
 
@@ -1324,8 +1324,7 @@ class TestLoginDefaultPermission:
         login(ALICE, ["mlflow-users", "team-acme"], workspaces=["acme"])
 
         assert grants(store) == {}
-        assert effective("acme") is None
-        assert user_grant(store, "acme") is None  # it would override the grant if the administrator restores it
+        assert user_grant(store, "acme") == "READ"
 
     @pytest.mark.parametrize("change", [{"mode": "report"}, {"enabled": False}])
     def test_a_rule_that_does_not_enforce_grants_nothing_on_a_new_workspace(self, client, store, change):
@@ -1334,7 +1333,7 @@ class TestLoginDefaultPermission:
         login(ALICE, ["mlflow-users", "team-newco"], workspaces=["newco"])
 
         assert grants(store) == {}
-        assert user_grant(store, "newco") == "NO_PERMISSIONS"
+        assert user_grant(store, "newco") == "READ"
 
     def test_a_lower_id_rule_still_wins_on_a_new_workspace(self, client, store):
         first = create_rule(client, name="first", permission="READ")["rule"]["id"]
@@ -1355,27 +1354,26 @@ class TestLoginDefaultPermission:
 
         assert login(ALICE, ["mlflow-users", "team-newco"], workspaces=["newco"]) == (ALICE, [])
         assert [e["detail"]["workspace"] for e in events(audit_events, "workspace_rule.failed")] == ["newco"]
-        assert user_grant(store, "newco") is None
-
-        # Neither does a later login leave one behind, so the repaired rule's grant applies.
-        login(ALICE, ["mlflow-users", "team-newco"], workspaces=["newco"])
-        assert user_grant(store, "newco") is None
+        assert user_grant(store, "newco") is None  # so the repaired rule's grant applies
         store.create_workspace_group_permission("newco", "team-newco", "EDIT")
         assert effective("newco") == "EDIT"
 
-    def test_a_grant_another_request_is_still_writing_is_not_overridden(self, client, store, mlflow_workspaces):
-        create_rule(client)
-        store.populate_groups(["team-newco"])
-        mlflow_workspaces.names.add("newco")  # created by another worker, its rule not applied yet
+    def test_no_permissions_is_never_stored_so_a_later_group_grant_applies(self, store, mlflow_workspaces, monkeypatch):
+        monkeypatch.setattr(config, "OIDC_WORKSPACE_DEFAULT_PERMISSION", "NO_PERMISSIONS")
 
-        login(ALICE, ["mlflow-users", "team-newco"], workspaces=["newco"])
+        login(ALICE, ["mlflow-users", "team-acme"], workspaces=["acme", "newco"])
 
-        assert user_grant(store, "newco") is None
+        assert mlflow_workspaces.create_calls == ["newco"]
+        for workspace in ("acme", "newco"):
+            assert user_grant(store, workspace) is None
+            assert effective(workspace) is None  # denied all the same
+            store.create_workspace_group_permission(workspace, "team-acme", "EDIT")
+            assert effective(workspace) == "EDIT"
 
     @pytest.mark.parametrize("default, written", [("EDIT", "EDIT"), ("NO_PERMISSIONS", None)])
     def test_a_workspace_created_by_hand_after_its_group_still_gives_the_default(self, client, store, mlflow_workspaces, monkeypatch, default, written):
         """The rule skipped the group while the workspace was missing and is not retried: the default is
-        the member's only access, so it is withheld only when it gives none."""
+        the member's only access."""
         monkeypatch.setattr(config, "OIDC_WORKSPACE_DEFAULT_PERMISSION", default)
         create_rule(client)
         login(ALICE, ["mlflow-users", "team-newco"])
@@ -1390,7 +1388,7 @@ class TestLoginDefaultPermission:
         with caplog.at_level(logging.WARNING):
             login(ALICE, ["mlflow-users"], workspaces="acme")
 
-        assert user_grant(store, "acme") == "NO_PERMISSIONS"
+        assert user_grant(store, "acme") == "READ"
         assert not [r for r in caplog.records if "workspace permission" in r.getMessage().lower()]
 
     def test_a_lost_creation_race_counts_against_the_limit(self, client, store, mlflow_workspaces, monkeypatch):
@@ -1438,7 +1436,7 @@ class TestLoginDefaultPermission:
         login(ALICE, ["mlflow-users", "team-newco"], workspaces=["newco"])
 
         assert grants(store) == {}
-        assert user_grant(store, "newco") == "NO_PERMISSIONS"
+        assert user_grant(store, "newco") == "READ"
 
     def test_a_claim_on_the_default_workspace_never_gets_a_rule_grant(self, client, store):
         create_rule(client)
@@ -1446,7 +1444,7 @@ class TestLoginDefaultPermission:
         login(ALICE, ["mlflow-users", "team-default"], workspaces=["default"])
 
         assert grants(store) == {}
-        assert user_grant(store, "default") == "NO_PERMISSIONS"
+        assert user_grant(store, "default") == "READ"
 
     def test_a_manual_group_grant_on_a_new_workspace_is_left_alone(self, client, store):
         create_rule(client)
