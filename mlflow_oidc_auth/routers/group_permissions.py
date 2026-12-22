@@ -66,7 +66,7 @@ from mlflow_oidc_auth.utils.grant_workspace import pattern_workspace_of
 
 from ._errors import has_error_code
 from ._group_route import GroupNameRoute
-from ._permission_routes import ADMIN, ALL_OPS, GROUP, SCORER_KEYS, exact_routes, pattern_fields, regex_routes
+from ._permission_routes import ADMIN, ALL_OPS, GROUP, SCORER_KEYS, exact_routes, pattern_fields, regex_routes, traces_field
 from ._prefix import GROUP_PERMISSIONS_ROUTER_PREFIX
 
 logger = get_logger()
@@ -153,11 +153,12 @@ GROUP_GATEWAY_SECRET_PATTERN_PERMISSIONS = "/{group_name}/gateways/secrets-patte
 GROUP_GATEWAY_SECRET_PATTERN_PERMISSION_DETAIL = "/{group_name}/gateways/secrets-patterns/{id}"
 
 
-def _group_pattern(model, prompt: bool = False):
+def _group_pattern(model, prompt: bool = False, traces: bool = False):
     """Turn a stored group pattern into ``model``, the list and get response of a group's pattern routes.
 
     :param model: The response model.
     :param prompt: Whether the model carries the ``prompt`` flag.
+    :param traces: Whether the model carries an experiment grant's ``traces_permission``.
     :return: A function from a stored pattern to ``model``.
     """
 
@@ -165,6 +166,8 @@ def _group_pattern(model, prompt: bool = False):
         payload = pattern.to_json() if hasattr(pattern, "to_json") else None
         if isinstance(payload, dict):
             flag = {"prompt": bool(payload.get("prompt", False))} if prompt else {}
+            if traces:
+                flag["traces_permission"] = payload["traces_permission"]
             return model(
                 id=payload["id"],
                 regex=payload["regex"],
@@ -175,6 +178,8 @@ def _group_pattern(model, prompt: bool = False):
                 **flag,
             )
         flag = {"prompt": bool(getattr(pattern, "prompt", False))} if prompt else {}
+        if traces:
+            flag["traces_permission"] = pattern.traces_permission
         return model(
             id=pattern.id,
             regex=pattern.regex,
@@ -509,6 +514,7 @@ async def get_group_experiments(
                     id=str(experiment.experiment_id),
                     name=mlflow_experiment.name,
                     permission=experiment.permission,
+                    traces_permission=experiment.traces_permission,
                 )
             )
 
@@ -531,11 +537,15 @@ exact_routes(
     workspace=lambda a: experiment_workspace(a.experiment_id),
     # ``current`` reads the group's grants and picks one in Python: the store has no keyed single-row getter for a
     # group's grant on these resources. Only an update by a non-admin with the restriction on reaches it.
-    current=lambda a: next((p.permission for p in store.list_group_experiment_permissions(a.group_name) if str(p.experiment_id) == str(a.experiment_id)), None),
+    current=lambda a: next((p for p in store.list_group_experiment_permissions(a.group_name) if str(p.experiment_id) == str(a.experiment_id)), None),
     body=ExperimentPermission,
     call={
-        "create": lambda a: store.create_group_experiment_permission(a.group_name, a.experiment_id, a.permission_data.permission),
-        "update": lambda a: store.update_group_experiment_permission(a.group_name, a.experiment_id, a.permission_data.permission),
+        "create": lambda a: store.create_group_experiment_permission(
+            a.group_name, a.experiment_id, a.permission_data.permission, **traces_field(a.permission_data)
+        ),
+        "update": lambda a: store.update_group_experiment_permission(
+            a.group_name, a.experiment_id, a.permission_data.permission, **traces_field(a.permission_data)
+        ),
         "delete": lambda a: store.delete_group_experiment_permission(a.group_name, a.experiment_id),
     },
     on="experiment {experiment_id}",
@@ -702,7 +712,7 @@ regex_routes(
     GROUP_EXPERIMENT_PATTERN_PERMISSIONS,
     GROUP_EXPERIMENT_PATTERN_PERMISSION_DETAIL,
     body=ExperimentRegexCreate,
-    item=_group_pattern(GroupExperimentRegexPermissionItem),
+    item=_group_pattern(GroupExperimentRegexPermissionItem, traces=True),
     item_model=GroupExperimentRegexPermissionItem,
     call={
         "list": lambda a: store.list_group_experiment_regex_permissions(a.group_name),

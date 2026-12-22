@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from mlflow_oidc_auth.db.models import SqlGroup, SqlUser, SqlUserGroup
 from mlflow_oidc_auth.permission_kinds import GrantKind
-from mlflow_oidc_auth.permissions import _validate_permission, compare_permissions, regex_grant_order
+from mlflow_oidc_auth.permissions import _validate_permission, _validate_traces_permission, compare_permissions, regex_grant_order
 from mlflow_oidc_auth.repository.utils import (
     get_group,
     get_user,
@@ -34,6 +34,27 @@ from mlflow_oidc_auth.utils.grant_workspace import current_grant_workspace, gran
 
 ModelT = TypeVar("ModelT")
 EntityT = TypeVar("EntityT")
+
+
+def _traces_fields(permission: str, traces_permission: Optional[str]) -> dict:
+    """The column an experiment grant keeps its trace limit in, or nothing when no value is given.
+
+    Parameters:
+        permission: The grant's permission on the experiment.
+        traces_permission: The value asked for. Only the experiment tables have the column.
+
+    Raises:
+        MlflowException: ``INVALID_PARAMETER_VALUE`` for a value the grant may not have.
+    """
+    if traces_permission is None:
+        return {}
+    _validate_traces_permission(permission, traces_permission)
+    return {"traces_permission": traces_permission}
+
+
+def _set_fields(row: Any, fields: dict) -> None:
+    for name, value in fields.items():
+        setattr(row, name, value)
 
 
 class _KindFilter:
@@ -232,18 +253,19 @@ class BaseUserPermissionRepository(_GrantWorkspaceScope, Generic[ModelT, EntityT
                 INVALID_STATE,
             )
 
-    def grant_permission(self, resource_id: str, username: str, permission: str) -> EntityT:
+    def grant_permission(self, resource_id: str, username: str, permission: str, traces_permission: Optional[str] = None) -> EntityT:
         """Create a new permission for a user on a resource.
 
         :param resource_id: The resource identifier value.
         :param username: The username of the user.
         :param permission: The permission to grant.
+        :param traces_permission: For an experiment, what the grant allows on its traces. ``None`` leaves it as it is.
         :return: The created permission entity.
         """
         with self._Session(read_only=False) as session:
-            return self._grant_in(session, resource_id, username, permission)
+            return self._grant_in(session, resource_id, username, permission, traces_permission)
 
-    def _grant_in(self, session: Session, resource_id: str, username: str, permission: str) -> EntityT:
+    def _grant_in(self, session: Session, resource_id: str, username: str, permission: str, traces_permission: Optional[str] = None) -> EntityT:
         """``grant_permission`` inside the caller's session, so it can share a transaction."""
         _validate_permission(permission)
         try:
@@ -255,6 +277,7 @@ class BaseUserPermissionRepository(_GrantWorkspaceScope, Generic[ModelT, EntityT
                     "permission": permission,
                     **self._new_row_fields(),
                     **self._kind_fields(),
+                    **_traces_fields(permission, traces_permission),
                 }
             )
             session.add(perm)
@@ -324,12 +347,13 @@ class BaseUserPermissionRepository(_GrantWorkspaceScope, Generic[ModelT, EntityT
             rows = session.query(self.model_class).filter(self._resource_is(resource_id)).all()
             return [r.to_mlflow_entity() for r in rows]
 
-    def update_permission(self, resource_id: str, username: str, permission: str) -> EntityT:
+    def update_permission(self, resource_id: str, username: str, permission: str, traces_permission: Optional[str] = None) -> EntityT:
         """Update the permission for a given resource and user.
 
         :param resource_id: The resource identifier value.
         :param username: The username of the user.
         :param permission: The new permission to set.
+        :param traces_permission: For an experiment, what the grant allows on its traces. ``None`` leaves it as it is.
         :return: The updated permission entity.
         """
         _validate_permission(permission)
@@ -337,6 +361,7 @@ class BaseUserPermissionRepository(_GrantWorkspaceScope, Generic[ModelT, EntityT
             perm = self._get_permission(session, resource_id, username)
             for row in self._same_grant(session, perm):
                 row.permission = permission
+                _set_fields(row, _traces_fields(permission, traces_permission))
             session.flush()
             return perm.to_mlflow_entity()
 
@@ -481,12 +506,13 @@ class BaseGroupPermissionRepository(_GrantWorkspaceScope, Generic[ModelT, Entity
             )
             return [r[0] for r in rows]
 
-    def grant_group_permission(self, group_name: str, resource_id: str, permission: str) -> EntityT:
+    def grant_group_permission(self, group_name: str, resource_id: str, permission: str, traces_permission: Optional[str] = None) -> EntityT:
         """Create a new group permission for a resource.
 
         :param group_name: The name of the group.
         :param resource_id: The resource identifier value.
         :param permission: The permission to grant.
+        :param traces_permission: For an experiment, what the grant allows on its traces. ``None`` leaves it as it is.
         :return: The created permission entity.
         """
         _validate_permission(permission)
@@ -500,6 +526,7 @@ class BaseGroupPermissionRepository(_GrantWorkspaceScope, Generic[ModelT, Entity
                         "permission": permission,
                         **self._new_row_fields(),
                         **self._kind_fields(),
+                        **_traces_fields(permission, traces_permission),
                     }
                 )
                 session.add(perm)
@@ -651,12 +678,13 @@ class BaseGroupPermissionRepository(_GrantWorkspaceScope, Generic[ModelT, Entity
                 RESOURCE_DOES_NOT_EXIST,
             )
 
-    def update_group_permission(self, group_name: str, resource_id: str, permission: str) -> EntityT:
+    def update_group_permission(self, group_name: str, resource_id: str, permission: str, traces_permission: Optional[str] = None) -> EntityT:
         """Update the group permission for a given resource and group.
 
         :param group_name: The name of the group.
         :param resource_id: The resource identifier value.
         :param permission: The new permission to set.
+        :param traces_permission: For an experiment, what the grant allows on its traces. ``None`` leaves it as it is.
         :return: The updated permission entity.
         """
         _validate_permission(permission)
@@ -665,6 +693,7 @@ class BaseGroupPermissionRepository(_GrantWorkspaceScope, Generic[ModelT, Entity
             perm = self._group_grant(session, resource_id, group.id, group_name)
             for row in self._same_grant(session, perm):
                 row.permission = permission
+                _set_fields(row, _traces_fields(permission, traces_permission))
             session.flush()
             return perm.to_mlflow_entity()
 
@@ -778,12 +807,13 @@ class BaseRegexPermissionRepository(_KindFilter, Generic[ModelT, EntityT]):
                 INVALID_STATE,
             )
 
-    def grant(self, regex: str, priority: int, permission: str, username: str) -> EntityT:
+    def grant(self, regex: str, priority: int, permission: str, username: str, traces_permission: Optional[str] = None) -> EntityT:
         """Create a new regex permission for a user.
 
         :param regex: The regex pattern.
         :param priority: The priority of the permission.
         :param permission: The permission to grant.
+        :param traces_permission: For an experiment, what the grant allows on its traces. ``None`` leaves it as it is.
         :param username: The username of the user.
         :return: The created permission entity.
         """
@@ -799,6 +829,7 @@ class BaseRegexPermissionRepository(_KindFilter, Generic[ModelT, EntityT]):
                     permission=permission,
                     **_pattern_workspace_fields(self.model_class),
                     **self._kind_fields(),
+                    **_traces_fields(permission, traces_permission),
                 )
                 session.add(perm)
                 session.flush()
@@ -850,12 +881,13 @@ class BaseRegexPermissionRepository(_KindFilter, Generic[ModelT, EntityT]):
             )
             return [r.to_mlflow_entity() for r in rows]
 
-    def update(self, regex: str, priority: int, permission: str, username: str, id: int) -> EntityT:
+    def update(self, regex: str, priority: int, permission: str, username: str, id: int, traces_permission: Optional[str] = None) -> EntityT:
         """Update a regex permission.
 
         :param regex: The new regex pattern.
         :param priority: The new priority.
         :param permission: The new permission.
+        :param traces_permission: For an experiment, what the grant allows on its traces. ``None`` leaves it as it is.
         :param username: The username of the user.
         :param id: The ID of the permission record.
         :return: The updated permission entity.
@@ -867,6 +899,7 @@ class BaseRegexPermissionRepository(_KindFilter, Generic[ModelT, EntityT]):
             perm = self._get_regex_permission(session, user.id, id)
             perm.priority = priority
             perm.permission = permission
+            _set_fields(perm, _traces_fields(permission, traces_permission))
             perm.regex = regex
             try:
                 session.flush()
@@ -944,13 +977,14 @@ class BaseGroupRegexPermissionRepository(_KindFilter, Generic[ModelT, EntityT]):
         query = session.query(self.model_class).filter(self.model_class.group_id.in_(groups), *self._kind_is())
         return query.order_by(*regex_grant_order(self.model_class)).all()
 
-    def grant(self, group_name: str, regex: str, priority: int, permission: str) -> EntityT:
+    def grant(self, group_name: str, regex: str, priority: int, permission: str, traces_permission: Optional[str] = None) -> EntityT:
         """Create a new group regex permission.
 
         :param group_name: The name of the group.
         :param regex: The regex pattern.
         :param priority: The priority of the permission.
         :param permission: The permission to grant.
+        :param traces_permission: For an experiment, what the grant allows on its traces. ``None`` leaves it as it is.
         :return: The created permission entity.
         """
         _validate_permission(permission)
@@ -965,6 +999,7 @@ class BaseGroupRegexPermissionRepository(_KindFilter, Generic[ModelT, EntityT]):
                     priority=priority,
                     **_pattern_workspace_fields(self.model_class),
                     **self._kind_fields(),
+                    **_traces_fields(permission, traces_permission),
                 )
                 session.add(perm)
                 session.flush()
@@ -987,7 +1022,7 @@ class BaseGroupRegexPermissionRepository(_KindFilter, Generic[ModelT, EntityT]):
             perm = self._get_group_regex_permission(session, id, group.id)
             return perm.to_mlflow_entity()
 
-    def update(self, id: int, group_name: str, regex: str, priority: int, permission: str) -> EntityT:
+    def update(self, id: int, group_name: str, regex: str, priority: int, permission: str, traces_permission: Optional[str] = None) -> EntityT:
         """Update a group regex permission.
 
         :param id: The ID of the permission record.
@@ -995,6 +1030,7 @@ class BaseGroupRegexPermissionRepository(_KindFilter, Generic[ModelT, EntityT]):
         :param regex: The new regex pattern.
         :param priority: The new priority.
         :param permission: The new permission.
+        :param traces_permission: For an experiment, what the grant allows on its traces. ``None`` leaves it as it is.
         :return: The updated permission entity.
         """
         _validate_permission(permission)
@@ -1003,6 +1039,7 @@ class BaseGroupRegexPermissionRepository(_KindFilter, Generic[ModelT, EntityT]):
             group = get_group(session, group_name)
             perm = self._get_group_regex_permission(session, id, group.id)
             perm.permission = permission
+            _set_fields(perm, _traces_fields(permission, traces_permission))
             perm.regex = regex
             perm.priority = priority
             try:

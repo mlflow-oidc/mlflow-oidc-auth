@@ -129,6 +129,22 @@ def grant_trace_level(permission: str, traces: object) -> str:
     return intersect_permissions([ALL_PERMISSIONS[permission], ALL_PERMISSIONS[str(traces)]]).name
 
 
+def _validate_traces_permission(permission: str, traces: str) -> None:
+    """Refuse a ``traces_permission`` an experiment grant may not be given.
+
+    Parameters:
+        permission: The grant's permission on the experiment.
+        traces: The value to store.
+
+    Raises:
+        MlflowException: ``INVALID_PARAMETER_VALUE`` for an unknown value, and for a limit on a ``MANAGE`` grant.
+    """
+    if traces not in TRACES_VALUES:
+        raise MlflowException(f"Invalid traces permission '{traces}'. Valid values are: {TRACES_VALUES}", INVALID_PARAMETER_VALUE)
+    if permission == MANAGE.name and traces != TRACES_INHERIT:
+        raise MlflowException("The traces of a MANAGE grant cannot be limited: a manager could remove the limit", INVALID_PARAMETER_VALUE)
+
+
 def strongest_permission(names: Iterable[str]) -> str:
     """The permission that decides among several grants of one source: the ``compare_permissions`` fold.
 

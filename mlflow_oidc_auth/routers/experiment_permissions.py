@@ -7,7 +7,7 @@ from mlflow.server.handlers import _get_tracking_store
 
 from mlflow_oidc_auth.dependencies import check_experiment_manage_permission
 from mlflow_oidc_auth.logger import get_logger
-from mlflow_oidc_auth.models import ExperimentSummary, GroupPermissionEntry, UserPermission
+from mlflow_oidc_auth.models import ExperimentSummary, ExperimentGroupPermissionEntry, ExperimentUserPermission
 from mlflow_oidc_auth.store import store
 from mlflow_oidc_auth.utils import get_is_admin, get_username
 from mlflow_oidc_auth.utils.batch_permissions import filter_manageable_experiments
@@ -33,13 +33,13 @@ EXPERIMENT_GROUP_PERMISSIONS = "/{experiment_id}/groups"
 
 @experiment_permissions_router.get(
     EXPERIMENT_USER_PERMISSIONS,
-    response_model=List[UserPermission],
+    response_model=List[ExperimentUserPermission],
     summary="List users with permissions for an experiment",
     description="Retrieves a list of users who have permissions for the specified experiment.",
 )
 async def get_experiment_users(
     experiment_id: str = Path(..., description="The experiment ID to get permissions for"), _: str = Depends(check_experiment_manage_permission)
-) -> List[UserPermission]:
+) -> List[ExperimentUserPermission]:
     """
     List all users with permissions for a specific experiment.
 
@@ -56,7 +56,7 @@ async def get_experiment_users(
 
     Returns:
     --------
-    List[UserPermission]
+    List[ExperimentUserPermission]
         A list of users with their permission levels for the experiment.
 
     Raises:
@@ -71,14 +71,15 @@ async def get_experiment_users(
 
     for user in all_users:
         # Get experiment permissions for this user
-        user_experiment_permissions = {str(exp.experiment_id): exp.permission for exp in (user.experiment_permissions or [])}
+        user_experiment_permissions = {str(exp.experiment_id): exp for exp in (user.experiment_permissions or [])}
 
         # Check if user has permission for this experiment
         if experiment_id in user_experiment_permissions:
             users_with_permissions.append(
-                UserPermission(
+                ExperimentUserPermission(
                     name=user.username,
-                    permission=user_experiment_permissions[experiment_id],
+                    permission=user_experiment_permissions[experiment_id].permission,
+                    traces_permission=user_experiment_permissions[experiment_id].traces_permission,
                     kind="service-account" if user.is_service_account else "user",
                 )
             )
@@ -88,19 +89,19 @@ async def get_experiment_users(
 
 @experiment_permissions_router.get(
     EXPERIMENT_GROUP_PERMISSIONS,
-    response_model=List[GroupPermissionEntry],
+    response_model=List[ExperimentGroupPermissionEntry],
     summary="List groups with permissions for an experiment",
     description="Retrieves a list of groups that have permissions for the specified experiment.",
 )
 async def get_experiment_groups(
     experiment_id: str = Path(..., description="The experiment ID to get group permissions for"),
     _: None = Depends(check_experiment_manage_permission),
-) -> List[GroupPermissionEntry]:
+) -> List[ExperimentGroupPermissionEntry]:
     """List all groups with permissions for a specific experiment."""
 
     try:
         groups = store.experiment_group_repo.list_groups_for_experiment(str(experiment_id))
-        return [GroupPermissionEntry(name=name, permission=permission) for name, permission in groups]
+        return [ExperimentGroupPermissionEntry(name=name, permission=permission, traces_permission=traces) for name, permission, traces in groups]
     except Exception as e:
         logger.error(f"Error retrieving experiment group permissions: {str(e)}")
         raise HTTPException(status_code=500, detail="Failed to retrieve experiment group permissions")

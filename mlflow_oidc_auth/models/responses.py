@@ -10,6 +10,8 @@ from typing import Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, Field
 
+from mlflow_oidc_auth.models.trace_limit import TRACES_STORED
+
 from mlflow_oidc_auth.models._base import ResponseModel
 
 
@@ -45,6 +47,7 @@ class ExperimentPermissionRecord(BaseModel):
 
     experiment_id: str = Field(..., description="Experiment ID")
     permission: str = Field(..., description="Permission name")
+    traces_permission: str = Field(..., description=TRACES_STORED)
     user_id: Optional[int] = Field(None, description="User ID")
     group_id: Optional[int] = Field(None, description="Group ID (if permission granted via group)")
 

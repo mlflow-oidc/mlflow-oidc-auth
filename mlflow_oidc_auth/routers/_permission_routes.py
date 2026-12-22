@@ -79,7 +79,14 @@ _FAILURE_VERB = {"get": "retrieve", "list": "retrieve"}
 
 def pattern_fields(a: Args) -> Dict[str, Any]:
     """The regex, priority and permission of a pattern request body, as store keyword arguments."""
-    return {"regex": a.pattern_data.regex, "priority": a.pattern_data.priority, "permission": a.pattern_data.permission}
+    fields = {"regex": a.pattern_data.regex, "priority": a.pattern_data.priority, "permission": a.pattern_data.permission}
+    return {**fields, **traces_field(a.pattern_data)}
+
+
+def traces_field(body: Any) -> Dict[str, Any]:
+    """The trace limit an experiment grant's request body asks for, as a store keyword argument; empty when it asks for none."""
+    traces = getattr(body, "traces_permission", None)
+    return {} if traces is None else {"traces_permission": traces}
 
 
 def regex_names(kind: str) -> Dict[str, str]:
@@ -173,7 +180,7 @@ class Route:
             ``RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS`` (``utils/workspace_grant_guard.py``).
         workspace: The workspace of the resource the grant is on, from the route's arguments; called
             only when the guard applies.
-        current: The grantee's current permission on the resource (``None`` when it has none); lets an
+        current: The grantee's current permission on the resource, or on an experiment its grant (``None`` when it has none); lets an
             update that does not raise a grant through for a grantee outside the workspace.
     """
 
@@ -198,7 +205,7 @@ class Route:
     restate_params: bool = False
     grantee: Optional[Tuple[str, str]] = None
     workspace: Optional[Callable[[Args], Optional[str]]] = None
-    current: Optional[Callable[[Args], Optional[str]]] = None
+    current: Optional[Callable[[Args], Any]] = None
 
 
 def _perform(route: Route, a: Args) -> Any:
@@ -228,6 +235,7 @@ async def _guard_grant(route: Route, a: Args) -> None:
             resource_id=resource_id,
             requested=getattr(getattr(a, "permission_data", None), "permission", None),
             detail=route.audit[2](a) if route.audit is not None else None,
+            requested_traces=getattr(getattr(a, "permission_data", None), "traces_permission", None),
             existing=(lambda: current(a)) if current is not None else None,
         )
 
@@ -377,7 +385,7 @@ def exact_routes(
     created: Optional[int] = 201,
     restate_params: bool = False,
     workspace: Optional[Callable[[Args], Optional[str]]] = None,
-    current: Optional[Callable[[Args], Optional[str]]] = None,
+    current: Optional[Callable[[Args], Any]] = None,
 ) -> None:
     """Add the routes managing exact grants of one resource kind for a user or a group.
 
@@ -404,7 +412,7 @@ def exact_routes(
         workspace: The workspace of the resource a grant is on, from a route's arguments. Create and
             update then refuse a non-admin's grant to a principal without READ on it when
             ``RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS`` is on. Required for every route a non-admin can reach.
-        current: The grantee's current permission on the resource, from a route's arguments (``None`` when
+        current: The grantee's current permission on the resource, or on an experiment its grant, from a route's arguments (``None`` when
             it has none); an update that does not raise it is then allowed whatever the grantee's workspace access.
 
     Raises:
@@ -435,6 +443,7 @@ def exact_routes(
                 values = {subject.param: getattr(a, subject.param), **{key: getattr(a, key) for key in extra}}
                 if with_permission:
                     values["permission"] = a.permission_data.permission
+                    values.update(traces_field(a.permission_data))
                 return values
 
             audit = (f"{_snake(subject.prefix)}{snake}_permission", lambda a: getattr(a, resource_key), detail)

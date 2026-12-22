@@ -701,8 +701,8 @@ class SqlAlchemyStore:
         """Hard-delete a user through the ownership guard (#360). See :meth:`UserRepository.delete`."""
         return self.user_repo.delete(username, written_by=written_by, admin_override=admin_override, actor=actor)
 
-    def create_experiment_permission(self, experiment_id: str, username: str, permission: str) -> ExperimentPermission:
-        return self.experiment_repo.grant_permission(experiment_id, username, permission)
+    def create_experiment_permission(self, experiment_id: str, username: str, permission: str, traces_permission: Optional[str] = None) -> ExperimentPermission:
+        return self.experiment_repo.grant_permission(experiment_id, username, permission, traces_permission=traces_permission)
 
     def get_experiment_permission(self, experiment_id: str, username: str) -> ExperimentPermission:
         return self.experiment_repo.get_permission(experiment_id, username)
@@ -722,8 +722,8 @@ class SqlAlchemyStore:
     def list_user_groups_experiment_permissions(self, username: str) -> List[ExperimentPermission]:
         return self.experiment_group_repo.list_permissions_for_user_groups(username)
 
-    def update_experiment_permission(self, experiment_id: str, username: str, permission: str) -> ExperimentPermission:
-        return self.experiment_repo.update_permission(experiment_id, username, permission)
+    def update_experiment_permission(self, experiment_id: str, username: str, permission: str, traces_permission: Optional[str] = None) -> ExperimentPermission:
+        return self.experiment_repo.update_permission(experiment_id, username, permission, traces_permission=traces_permission)
 
     def delete_experiment_permission(self, experiment_id: str, username: str):
         return self.experiment_repo.revoke_permission(experiment_id, username)
@@ -873,14 +873,18 @@ class SqlAlchemyStore:
     def get_group_experiments(self, group_name: str) -> List[ExperimentPermission]:
         return self.experiment_group_repo.list_permissions_for_group(group_name)
 
-    def create_group_experiment_permission(self, group_name: str, experiment_id: str, permission: str) -> ExperimentPermission:
-        return self.experiment_group_repo.grant_group_permission(group_name, experiment_id, permission)
+    def create_group_experiment_permission(
+        self, group_name: str, experiment_id: str, permission: str, traces_permission: Optional[str] = None
+    ) -> ExperimentPermission:
+        return self.experiment_group_repo.grant_group_permission(group_name, experiment_id, permission, traces_permission=traces_permission)
 
     def delete_group_experiment_permission(self, group_name: str, experiment_id: str) -> None:
         return self.experiment_group_repo.revoke_group_permission(group_name, experiment_id)
 
-    def update_group_experiment_permission(self, group_name: str, experiment_id: str, permission: str) -> ExperimentPermission:
-        return self.experiment_group_repo.update_group_permission(group_name, experiment_id, permission)
+    def update_group_experiment_permission(
+        self, group_name: str, experiment_id: str, permission: str, traces_permission: Optional[str] = None
+    ) -> ExperimentPermission:
+        return self.experiment_group_repo.update_group_permission(group_name, experiment_id, permission, traces_permission=traces_permission)
 
     def get_group_models(self, group_name: str) -> List[RegisteredModelPermission]:
         return self.registered_model_group_repo.get(group_name)
@@ -914,8 +918,8 @@ class SqlAlchemyStore:
         return self.prompt_group_repo.revoke_group_permission(group_name, name)
 
     # Experiment regex CRUD
-    def create_experiment_regex_permission(self, regex: str, priority: int, permission: str, username: str):
-        return self.experiment_regex_repo.grant(regex, priority, permission, username)
+    def create_experiment_regex_permission(self, regex: str, priority: int, permission: str, username: str, traces_permission: Optional[str] = None):
+        return self.experiment_regex_repo.grant(regex, priority, permission, username, traces_permission=traces_permission)
 
     def get_experiment_regex_permission(self, username: str, id: int) -> ExperimentRegexPermission:
         return self.experiment_regex_repo.get(username=username, id=id)
@@ -923,21 +927,26 @@ class SqlAlchemyStore:
     def list_experiment_regex_permissions(self, username: str) -> List[ExperimentRegexPermission]:
         return self.experiment_regex_repo.list_regex_for_user(username)
 
-    def update_experiment_regex_permission(self, regex: str, priority: int, permission: str, username: str, id: int) -> ExperimentRegexPermission:
+    def update_experiment_regex_permission(
+        self, regex: str, priority: int, permission: str, username: str, id: int, traces_permission: Optional[str] = None
+    ) -> ExperimentRegexPermission:
         return self.experiment_regex_repo.update(
             regex=regex,
             priority=priority,
             permission=permission,
             username=username,
             id=id,
+            traces_permission=traces_permission,
         )
 
     def delete_experiment_regex_permission(self, username: str, id: int) -> None:
         return self.experiment_regex_repo.revoke(username=username, id=id)
 
     # Experiment regex group CRUD
-    def create_group_experiment_regex_permission(self, group_name: str, regex: str, priority: int, permission: str) -> ExperimentGroupRegexPermission:
-        return self.experiment_group_regex_repo.grant(group_name, regex, priority, permission)
+    def create_group_experiment_regex_permission(
+        self, group_name: str, regex: str, priority: int, permission: str, traces_permission: Optional[str] = None
+    ) -> ExperimentGroupRegexPermission:
+        return self.experiment_group_regex_repo.grant(group_name, regex, priority, permission, traces_permission=traces_permission)
 
     def get_group_experiment_regex_permission(self, group_name: str, id: int) -> ExperimentGroupRegexPermission:
         return self.experiment_group_regex_repo.get(group_name, id)
@@ -951,8 +960,10 @@ class SqlAlchemyStore:
     def list_group_experiment_regex_permissions_for_groups_ids(self, group_ids: List[int]) -> List[ExperimentGroupRegexPermission]:
         return self.experiment_group_regex_repo.list_permissions_for_groups_ids(group_ids)
 
-    def update_group_experiment_regex_permission(self, id: int, group_name: str, regex: str, priority: int, permission: str) -> ExperimentGroupRegexPermission:
-        return self.experiment_group_regex_repo.update(id, group_name, regex, priority, permission)
+    def update_group_experiment_regex_permission(
+        self, id: int, group_name: str, regex: str, priority: int, permission: str, traces_permission: Optional[str] = None
+    ) -> ExperimentGroupRegexPermission:
+        return self.experiment_group_regex_repo.update(id, group_name, regex, priority, permission, traces_permission=traces_permission)
 
     def delete_group_experiment_regex_permission(self, group_name: str, id: int) -> None:
         return self.experiment_group_regex_repo.revoke(group_name, id)

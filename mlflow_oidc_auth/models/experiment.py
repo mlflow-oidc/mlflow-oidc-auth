@@ -2,6 +2,10 @@ from typing import Dict, Optional
 
 from pydantic import BaseModel, Field
 
+from mlflow_oidc_auth.models.group import GroupPermissionEntry
+from mlflow_oidc_auth.models.permission import UserPermission
+from mlflow_oidc_auth.models.trace_limit import TRACES_REQUEST, TRACES_STORED, TracesPermission
+
 
 class ExperimentPermission(BaseModel):
     """
@@ -14,6 +18,7 @@ class ExperimentPermission(BaseModel):
     """
 
     permission: str = Field(..., description="Permission level for the experiment")
+    traces_permission: Optional[TracesPermission] = Field(None, description=TRACES_REQUEST)
 
 
 class ExperimentRegexCreate(BaseModel):
@@ -33,6 +38,7 @@ class ExperimentRegexCreate(BaseModel):
     regex: str = Field(..., description="Regex pattern to match experiments")
     priority: int = Field(..., description="Priority of the permission rule")
     permission: str = Field(..., description="Permission level for matching experiments")
+    traces_permission: Optional[TracesPermission] = Field(None, description=TRACES_REQUEST)
 
 
 class ExperimentPermissionSummary(BaseModel):
@@ -55,6 +61,7 @@ class ExperimentPermissionSummary(BaseModel):
     id: str = Field(..., description="The experiment ID")
     permission: str = Field(..., description="The permission level")
     kind: str = Field(..., description="The kind of permission (direct, regex, etc.)")
+    traces_permission: str = Field(..., description="What the user may do with the experiment's traces, after any limit in the deciding grant")
 
 
 class ExperimentSummary(BaseModel):
@@ -96,4 +103,17 @@ class ExperimentRegexPermission(BaseModel):
     regex: str = Field(..., description="Regex pattern to match experiments")
     priority: int = Field(..., description="Priority of the permission rule")
     permission: str = Field(..., description="Permission level for matching experiments")
+    traces_permission: str = Field(..., description=TRACES_STORED)
     workspace: Optional[str] = Field(None, description='Workspace the pattern applies in; "*" for every workspace')
+
+
+class ExperimentUserPermission(UserPermission):
+    """A user's grant on an experiment."""
+
+    traces_permission: str = Field(..., description=TRACES_STORED)
+
+
+class ExperimentGroupPermissionEntry(GroupPermissionEntry):
+    """A group's grant on an experiment."""
+
+    traces_permission: str = Field(..., description=TRACES_STORED)

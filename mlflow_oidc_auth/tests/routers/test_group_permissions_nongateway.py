@@ -50,7 +50,7 @@ def override_experiment_manage(test_app):
     test_app.dependency_overrides.pop(check_experiment_manage_permission, None)
 
 
-def _make_regex_pattern():
+def _make_regex_pattern(**fields):
     """Create a mock regex pattern with to_json support."""
     perm = MagicMock()
     perm.to_json.return_value = {
@@ -59,6 +59,7 @@ def _make_regex_pattern():
         "priority": 1,
         "group_id": 10,
         "permission": "READ",
+        **fields,
     }
     return perm
 
@@ -264,6 +265,7 @@ class TestGroupExperimentList:
         exp_perm = MagicMock()
         exp_perm.experiment_id = "123"
         exp_perm.permission = "MANAGE"
+        exp_perm.traces_permission = "INHERIT"
         mock_store.get_group_experiments.return_value = [exp_perm]
 
         mock_tracking = MagicMock()
@@ -563,7 +565,7 @@ class TestGroupExperimentPatterns:
 
     def test_list(self, authenticated_client, mock_store):
         """Test listing group experiment regex permissions."""
-        mock_store.list_group_experiment_regex_permissions.return_value = [_make_regex_pattern()]
+        mock_store.list_group_experiment_regex_permissions.return_value = [_make_regex_pattern(traces_permission="INHERIT")]
         resp = authenticated_client.get(f"{GROUP_BASE}/devs/experiment-patterns")
         assert resp.status_code == 200
         body = resp.json()
@@ -578,6 +580,7 @@ class TestGroupExperimentPatterns:
         perm.priority = 1
         perm.group_id = 10
         perm.permission = "READ"
+        perm.traces_permission = "INHERIT"
         mock_store.list_group_experiment_regex_permissions.return_value = [perm]
         resp = authenticated_client.get(f"{GROUP_BASE}/devs/experiment-patterns")
         assert resp.status_code == 200
@@ -608,7 +611,7 @@ class TestGroupExperimentPatterns:
 
     def test_get(self, authenticated_client, mock_store):
         """Test getting a specific experiment regex permission."""
-        mock_store.get_group_experiment_regex_permission.return_value = _make_regex_pattern()
+        mock_store.get_group_experiment_regex_permission.return_value = _make_regex_pattern(traces_permission="INHERIT")
         resp = authenticated_client.get(f"{GROUP_BASE}/devs/experiment-patterns/1")
         assert resp.status_code == 200
 
@@ -620,6 +623,7 @@ class TestGroupExperimentPatterns:
         perm.priority = 1
         perm.group_id = 10
         perm.permission = "READ"
+        perm.traces_permission = "INHERIT"
         mock_store.get_group_experiment_regex_permission.return_value = perm
         resp = authenticated_client.get(f"{GROUP_BASE}/devs/experiment-patterns/1")
         assert resp.status_code == 200

@@ -71,7 +71,20 @@ from mlflow_oidc_auth.utils.batch_permissions import (
 )
 from mlflow_oidc_auth.utils.grant_context import GATEWAY_ENDPOINT, GATEWAY_MODEL_DEFINITION, GATEWAY_SECRET
 
-from ._permission_routes import ADMIN, CALLER, SCORER_KEYS, USER, Failure, Route, add_route, exact_routes, pattern_fields, regex_names, regex_routes
+from ._permission_routes import (
+    ADMIN,
+    CALLER,
+    SCORER_KEYS,
+    USER,
+    Failure,
+    Route,
+    add_route,
+    exact_routes,
+    pattern_fields,
+    regex_names,
+    regex_routes,
+    traces_field,
+)
 from ._prefix import USER_PERMISSIONS_ROUTER_PREFIX
 from mlflow_oidc_auth.utils.grant_workspace import pattern_workspace_of
 from mlflow_oidc_auth.utils.workspace_grant_guard import experiment_workspace, request_grant_workspace
@@ -185,6 +198,7 @@ async def get_user_experiment_permissions(
             id=exp.experiment_id,
             permission=experiment_permissions[exp.experiment_id].permission.name,
             kind=experiment_permissions[exp.experiment_id].kind,
+            traces_permission=experiment_permissions[exp.experiment_id].trace_permission.name,
         )
         for exp in list_experiments
     ]
@@ -199,12 +213,12 @@ exact_routes(
     keys=(("experiment_id", "The experiment ID to {purpose} permissions for"),),
     auth=(("current_username", check_experiment_manage_permission),),
     workspace=lambda a: experiment_workspace(a.experiment_id),
-    current=lambda a: store.get_experiment_permission(a.experiment_id, a.username).permission,
+    current=lambda a: store.get_experiment_permission(a.experiment_id, a.username),
     body=ExperimentPermission,
     call={
-        "create": lambda a: store.create_experiment_permission(a.experiment_id, a.username, a.permission_data.permission),
+        "create": lambda a: store.create_experiment_permission(a.experiment_id, a.username, a.permission_data.permission, **traces_field(a.permission_data)),
         "get": lambda a: store.get_experiment_permission(a.experiment_id, a.username),
-        "update": lambda a: store.update_experiment_permission(a.experiment_id, a.username, a.permission_data.permission),
+        "update": lambda a: store.update_experiment_permission(a.experiment_id, a.username, a.permission_data.permission, **traces_field(a.permission_data)),
         "delete": lambda a: store.delete_experiment_permission(a.experiment_id, a.username),
     },
     models={"get": ExperimentPermissionResponse},
@@ -229,7 +243,9 @@ regex_routes(
     names={"list": "list_user_experiment_pattern_permissions"},
     id_type=str,
     body=ExperimentRegexCreate,
-    item=lambda p: ExperimentRegexPermission(id=str(p.id), regex=p.regex, priority=p.priority, permission=p.permission, workspace=pattern_workspace_of(p)),
+    item=lambda p: ExperimentRegexPermission(
+        id=str(p.id), regex=p.regex, priority=p.priority, permission=p.permission, traces_permission=p.traces_permission, workspace=pattern_workspace_of(p)
+    ),
     item_model=ExperimentRegexPermission,
     call={
         "list": lambda a: store.list_experiment_regex_permissions(username=a.username),

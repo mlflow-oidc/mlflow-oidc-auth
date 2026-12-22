@@ -10,6 +10,8 @@ from mlflow_oidc_auth.models.experiment import (
     ExperimentRegexCreate,
     ExperimentRegexPermission,
     ExperimentSummary,
+    ExperimentGroupPermissionEntry,
+    ExperimentUserPermission,
 )
 from mlflow_oidc_auth.models.gateway import GatewayPermission, GatewayRegexCreate
 from mlflow_oidc_auth.models.group import (
@@ -97,6 +99,8 @@ __all__ = [
     "GroupNamedPermissionItem",
     "GroupRegexPermission",
     "GroupPermissionEntry",
+    "ExperimentGroupPermissionEntry",
+    "ExperimentUserPermission",
     "GroupRegisteredModelRegexPermissionItem",
     "GroupPromptRegexPermissionItem",
     "GroupScorerPermissionItem",

@@ -84,7 +84,7 @@ class TestSqlAlchemyStore:
     def test_create_experiment_regex_permission(self, store: SqlAlchemyStore):
         store.experiment_regex_repo = MagicMock()
         store.create_experiment_regex_permission(".*", 1, "READ", "user")
-        store.experiment_regex_repo.grant.assert_called_once_with(".*", 1, "READ", "user")
+        store.experiment_regex_repo.grant.assert_called_once_with(".*", 1, "READ", "user", traces_permission=None)
 
     def test_get_experiment_regex_permission(self, store: SqlAlchemyStore):
         store.experiment_regex_repo = MagicMock()
@@ -94,7 +94,7 @@ class TestSqlAlchemyStore:
     def test_update_experiment_regex_permission(self, store: SqlAlchemyStore):
         store.experiment_regex_repo = MagicMock()
         store.update_experiment_regex_permission(".*", 1, "EDIT", "user", 2)
-        store.experiment_regex_repo.update.assert_called_once_with(regex=".*", priority=1, permission="EDIT", username="user", id=2)
+        store.experiment_regex_repo.update.assert_called_once_with(regex=".*", priority=1, permission="EDIT", username="user", id=2, traces_permission=None)
 
     def test_delete_experiment_regex_permission(self, store: SqlAlchemyStore):
         store.experiment_regex_repo = MagicMock()
@@ -104,7 +104,7 @@ class TestSqlAlchemyStore:
     def test_create_group_experiment_regex_permission(self, store: SqlAlchemyStore):
         store.experiment_group_regex_repo = MagicMock()
         store.create_group_experiment_regex_permission("group", ".*", 1, "READ")
-        store.experiment_group_regex_repo.grant.assert_called_once_with("group", ".*", 1, "READ")
+        store.experiment_group_regex_repo.grant.assert_called_once_with("group", ".*", 1, "READ", traces_permission=None)
 
     def test_get_group_experiment_regex_permission(self, store: SqlAlchemyStore):
         store.experiment_group_regex_repo = MagicMock()
@@ -119,7 +119,7 @@ class TestSqlAlchemyStore:
     def test_update_group_experiment_regex_permission(self, store: SqlAlchemyStore):
         store.experiment_group_regex_repo = MagicMock()
         store.update_group_experiment_regex_permission(1, "group", ".*", 2, "EDIT")
-        store.experiment_group_regex_repo.update.assert_called_once_with(1, "group", ".*", 2, "EDIT")
+        store.experiment_group_regex_repo.update.assert_called_once_with(1, "group", ".*", 2, "EDIT", traces_permission=None)
 
     def test_delete_group_experiment_regex_permission(self, store: SqlAlchemyStore):
         store.experiment_group_regex_repo = MagicMock()
@@ -308,7 +308,7 @@ class TestSqlAlchemyStore:
         mock_permission = create_test_experiment_permission("exp1", "READ", 1)
         mock_store.experiment_repo.grant_permission.return_value = mock_permission
         result = mock_store.create_experiment_permission("exp1", "user1", "READ")
-        mock_store.experiment_repo.grant_permission.assert_called_once_with("exp1", "user1", "READ")
+        mock_store.experiment_repo.grant_permission.assert_called_once_with("exp1", "user1", "READ", traces_permission=None)
         assert result == mock_permission
 
     def test_get_experiment_permission(self, mock_store: SqlAlchemyStore):
@@ -357,7 +357,7 @@ class TestSqlAlchemyStore:
         mock_permission = create_test_experiment_permission("exp1", "EDIT", 1)
         mock_store.experiment_repo.update_permission.return_value = mock_permission
         result = mock_store.update_experiment_permission("exp1", "user1", "EDIT")
-        mock_store.experiment_repo.update_permission.assert_called_once_with("exp1", "user1", "EDIT")
+        mock_store.experiment_repo.update_permission.assert_called_once_with("exp1", "user1", "EDIT", traces_permission=None)
         assert result == mock_permission
 
     def test_delete_experiment_permission(self, mock_store: SqlAlchemyStore):
@@ -478,7 +478,7 @@ class TestSqlAlchemyStore:
         mock_permission = create_test_experiment_permission("exp1", "READ", 1)
         mock_store.experiment_group_repo.grant_group_permission.return_value = mock_permission
         result = mock_store.create_group_experiment_permission("group1", "exp1", "READ")
-        mock_store.experiment_group_repo.grant_group_permission.assert_called_once_with("group1", "exp1", "READ")
+        mock_store.experiment_group_repo.grant_group_permission.assert_called_once_with("group1", "exp1", "READ", traces_permission=None)
         assert result == mock_permission
 
     def test_delete_group_experiment_permission(self, mock_store: SqlAlchemyStore):
@@ -489,7 +489,7 @@ class TestSqlAlchemyStore:
         mock_permission = create_test_experiment_permission("exp1", "EDIT", 1)
         mock_store.experiment_group_repo.update_group_permission.return_value = mock_permission
         result = mock_store.update_group_experiment_permission("group1", "exp1", "EDIT")
-        mock_store.experiment_group_repo.update_group_permission.assert_called_once_with("group1", "exp1", "EDIT")
+        mock_store.experiment_group_repo.update_group_permission.assert_called_once_with("group1", "exp1", "EDIT", traces_permission=None)
         assert result == mock_permission
 
     # Test group model permission methods
@@ -872,7 +872,7 @@ class TestSqlAlchemyStoreEdgeCases:
         # Test regex permission with long regex
         mock_store.experiment_regex_repo.grant.return_value = None
         mock_store.create_experiment_regex_permission(long_regex, 1, "READ", long_username)
-        mock_store.experiment_regex_repo.grant.assert_called_with(long_regex, 1, "READ", long_username)
+        mock_store.experiment_regex_repo.grant.assert_called_with(long_regex, 1, "READ", long_username, traces_permission=None)
 
     def test_boundary_values_for_numeric_fields(self, mock_store):
         """Test boundary values for numeric fields like priority and IDs"""
@@ -883,7 +883,7 @@ class TestSqlAlchemyStoreEdgeCases:
         # Test regex permission with max priority
         mock_store.experiment_regex_repo.grant.return_value = None
         mock_store.create_experiment_regex_permission(".*", max_priority, "READ", "testuser")
-        mock_store.experiment_regex_repo.grant.assert_called_with(".*", max_priority, "READ", "testuser")
+        mock_store.experiment_regex_repo.grant.assert_called_with(".*", max_priority, "READ", "testuser", traces_permission=None)
 
         # Test operations with max ID values
         mock_store.experiment_regex_repo.get.return_value = None
@@ -893,7 +893,7 @@ class TestSqlAlchemyStoreEdgeCases:
         # Test with minimum values (0 and negative)
         min_priority = -2147483648  # Min 32-bit integer
         mock_store.create_experiment_regex_permission(".*", min_priority, "READ", "testuser")
-        mock_store.experiment_regex_repo.grant.assert_called_with(".*", min_priority, "READ", "testuser")
+        mock_store.experiment_regex_repo.grant.assert_called_with(".*", min_priority, "READ", "testuser", traces_permission=None)
 
 
 class TestSqlAlchemyStoreInitialization:
