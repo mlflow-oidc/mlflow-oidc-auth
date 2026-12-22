@@ -73,14 +73,19 @@ def test_the_life_of_a_role(store, admin, events):  # noqa: F811
     assert grant.status_code == 201, grant.text
     changed = admin.patch(f"{path}/grants/{grant.json()['id']}", json={"permission": "EDIT"})
     assert changed.json() == {**grant.json(), "permission": "EDIT"}
-    assert admin.post(f"{path}/holders", json={"username": ALICE}).status_code == 201
-    assert admin.post(f"{path}/holders", json={"group_name": "team/a"}).json()["groups"] == ["team/a"]
+    response = admin.post(f"{path}/holders", json={"username": ALICE})
+    assert response.status_code == 201
+    response = admin.post(f"{path}/holders", json={"group_name": "team/a"})
+    assert response.json()["groups"] == ["team/a"]
     assert [r["id"] for r in admin.get(ROLES, params={"username": ALICE}).json()["roles"]] == [role["id"]]
     assert [r["id"] for r in admin.get(ROLES, params={"group_name": "team/a"}).json()["roles"]] == [role["id"]]
     assert admin.get(ROLES, params={"username": ADMIN}).json()["roles"] == []
-    assert admin.delete(f"{path}/holders", params={"group_name": "team/a"}).json()["groups"] == []
-    assert admin.patch(path, json={"description": None}).json()["description"] is None
-    assert admin.delete(path).json()["users"] == [ALICE]
+    response = admin.delete(f"{path}/holders", params={"group_name": "team/a"})
+    assert response.json()["groups"] == []
+    response = admin.patch(path, json={"description": None})
+    assert response.json()["description"] is None
+    response = admin.delete(path)
+    assert response.json()["users"] == [ALICE]
     assert admin.get(path).status_code == 404
     names = ["role.create", "role.grant.create", "role.grant.update", "role.assign", "role.assign", "role.unassign", "role.update", "role.delete"]
     assert [event for event, *_ in events] == names and {actor for _, actor, _ in events} == {ADMIN}
@@ -127,8 +132,10 @@ def test_refusals(store, admin, events, method, path, body, status):  # noqa: F8
 def test_a_grant_of_another_role_is_not_reachable(store, admin):  # noqa: F811
     first, second = (store.create_role(name=n, description=None, workspace="*", created_by=ADMIN).id for n in "ab")
     grant = store.create_role_grant(first, **GRANT)
-    assert admin.delete(f"{ROLES}/{second}/grants/{grant.id}").status_code == 404
-    assert admin.patch(f"{ROLES}/{second}/grants/{grant.id}", json={"permission": "MANAGE"}).status_code == 404
+    response = admin.delete(f"{ROLES}/{second}/grants/{grant.id}")
+    assert response.status_code == 404
+    response = admin.patch(f"{ROLES}/{second}/grants/{grant.id}", json={"permission": "MANAGE"})
+    assert response.status_code == 404
     assert store.get_role(first).grants == [grant]
 
 
@@ -139,14 +146,18 @@ def test_a_workspace_found_under_another_spelling_is_refused(store, admin, monke
     from mlflow.server import handlers
 
     monkeypatch.setattr(handlers, "_get_workspace_store", lambda *a, **k: SimpleNamespace(get_workspace=lambda name: SimpleNamespace(name=name.lower())))
-    assert admin.post(ROLES, json={"name": "a", "workspace": "ACME"}).status_code == 400
-    assert admin.post(ROLES, json={"name": "a", "workspace": "acme"}).status_code == 201
+    response = admin.post(ROLES, json={"name": "a", "workspace": "ACME"})
+    assert response.status_code == 400
+    response = admin.post(ROLES, json={"name": "a", "workspace": "acme"})
+    assert response.status_code == 201
 
 
 def test_without_workspaces_a_role_applies_everywhere(admin, monkeypatch):  # noqa: F811
     monkeypatch.setattr(config, "MLFLOW_ENABLE_WORKSPACES", False)
-    assert admin.post(ROLES, json={"name": "a"}).json()["workspace"] == "*"
-    assert admin.post(ROLES, json={"name": "b", "workspace": "acme"}).status_code == 400
+    response = admin.post(ROLES, json={"name": "a"})
+    assert response.json()["workspace"] == "*"
+    response = admin.post(ROLES, json={"name": "b", "workspace": "acme"})
+    assert response.status_code == 400
 
 
 def test_the_api_offers_every_type_a_role_can_hold():
