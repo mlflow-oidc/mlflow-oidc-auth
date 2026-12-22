@@ -9,6 +9,7 @@ What these pin, beyond "it works":
 * deleting is scoped to the owner — another user's token id reads as not found.
 """
 
+import threading
 import contextlib
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
@@ -979,26 +980,29 @@ class TestTwoStageCheck:
         _, good = store.create_user_token(ALICE, "ci", _in(30), created_by=ALICE)
         repo = store.user_token_repo
         real_session = repo._Session
-        open_sessions = []
+        # Per thread: the background legacy scan uses the same sessions, and on a slow machine its
+        # first scan can still be running here. Only a session held by the hashing thread counts.
+        open_sessions: dict = {}
 
         class Tracked:
             def __init__(self, *a, **k):
                 self._inner = real_session(*a, **k)
 
             def __enter__(self):
-                open_sessions.append(1)
+                me = threading.get_ident()
+                open_sessions[me] = open_sessions.get(me, 0) + 1
                 return self._inner.__enter__()
 
             def __exit__(self, *exc):
                 try:
                     return self._inner.__exit__(*exc)
                 finally:
-                    open_sessions.pop()
+                    open_sessions[threading.get_ident()] -= 1
 
         real_hash = user_token_module.check_password_hash
 
         def guarded(*a):
-            assert not open_sessions, "a hash was computed inside a session"
+            assert not open_sessions.get(threading.get_ident()), "a hash was computed inside a session"
             return real_hash(*a)
 
         with patch.object(repo, "_Session", Tracked), patch.object(user_token_module, "check_password_hash", guarded):
