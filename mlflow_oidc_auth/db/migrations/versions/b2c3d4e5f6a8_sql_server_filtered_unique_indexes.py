@@ -14,6 +14,7 @@ Does nothing on any other backend.
 
 Downgrade keeps the filtered indexes. The previous release works with them, and restoring the
 unfiltered ones would fail on any database with two users, which would block the rollback.
+The maintainer approved this exception to reversible migrations on 2026-12-21, in the review of #558.
 """
 
 import sqlalchemy as sa
