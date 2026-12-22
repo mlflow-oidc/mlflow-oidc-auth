@@ -133,10 +133,11 @@ jobs:
         run: |
           python -c "import compileall, sys; sys.exit(0 if compileall.compile_dir('mlflow_oidc_auth', quiet=1) else 1)"
       # pip installs the newest MLflow otherwise, and nothing here would test the oldest supported one.
+      # The floor in pyproject.toml has to be written in full (">=3.16.0"), or this step or the check below fails.
       - name: Hold MLflow at its floor
         if: matrix.python-version == '3.11'
         run: |
-          floor="$(python -c "import re, tomllib; deps = tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']; print(next(re.search(r'>=([0-9.]+)', d)[1] for d in deps if re.match(r'mlflow[<>=]', d)))")"
+          floor="$(python -c "import re, tomllib; deps = tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']; print(next(re.search(r'>=([0-9]+[.][0-9]+[.][0-9]+)(?=,|$)', d)[1] for d in deps if re.match(r'mlflow[<>=]', d)))")"
           echo "mlflow==${floor}" > "${RUNNER_TEMP}/mlflow-floor.txt"
           echo "MLFLOW_FLOOR=${floor}" >> "${GITHUB_ENV}"
           # tox passes PIP_* on to the environments it creates.
