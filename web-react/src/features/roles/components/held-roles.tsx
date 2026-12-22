@@ -32,7 +32,7 @@ interface HeldRolesProps {
 /** The roles one user or group was given, with adding and removing. Administrators only. */
 export const HeldRoles = ({ entityKind, entityName }: HeldRolesProps) => {
   const isUser = entityKind === "user";
-  const { roles, isLoading, error, refresh } = useRoles(
+  const { roles, error, refresh } = useRoles(
     isUser ? entityName : undefined,
     isUser ? undefined : entityName,
   );
@@ -42,14 +42,18 @@ export const HeldRoles = ({ entityKind, entityName }: HeldRolesProps) => {
   );
   const { showToast } = useToast();
   const [isGiving, setIsGiving] = useState(false);
+  const [isTaking, setIsTaking] = useState(false);
 
   const handleTake = async (role: Role) => {
+    setIsTaking(true);
     try {
       await takeRole(role.id, holder);
       showToast(`Role "${role.name}" removed from ${entityName}`, "success");
       refresh();
     } catch (err) {
       showToast(extractErrorMessage(err, "Failed to remove the role"), "error");
+    } finally {
+      setIsTaking(false);
     }
   };
 
@@ -71,16 +75,18 @@ export const HeldRoles = ({ entityKind, entityName }: HeldRolesProps) => {
         <IconButton
           icon={faTrash}
           title={`Remove role ${role.name}`}
+          disabled={isTaking}
           onClick={() => void handleTake(role)}
         />
       ),
     },
   ];
 
-  if (isLoading || error || !roles)
+  // A refresh keeps the table in place.
+  if (!roles)
     return (
       <PageStatus
-        isLoading={isLoading || !error}
+        isLoading={!error}
         loadingText="Loading roles..."
         error={error}
         onRetry={refresh}
@@ -93,7 +99,7 @@ export const HeldRoles = ({ entityKind, entityName }: HeldRolesProps) => {
         <p className="text-sm text-ui-text-muted dark:text-ui-text-muted-dark">
           {isUser
             ? "Roles given to this user directly. Roles of the user's groups count too and are listed on each group."
-            : "Every member of this group has what these roles give."}
+            : "The patterns of these roles count as the group's own, for every member."}
         </p>
         <Button
           variant="secondary"

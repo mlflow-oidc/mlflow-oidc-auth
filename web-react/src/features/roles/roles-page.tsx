@@ -20,7 +20,7 @@ const roleHref = (role: Role) => `/roles/${role.id}`;
 
 /** Every role (administrators only; the route and the API both enforce it). */
 export default function RolesPage() {
-  const { roles, isLoading, error, refresh } = useRoles();
+  const { roles, error, refresh } = useRoles();
   const navigate = useNavigate();
   const headingRef = useRef<HTMLHeadingElement>(null);
   // A delete takes away the button that had the focus, here or on the role's own page. An effect,
@@ -79,9 +79,9 @@ export default function RolesPage() {
 
   return (
     <PageContainer title="Roles" headingRef={headingRef}>
-      {isLoading || error || !roles ? (
+      {!roles ? (
         <PageStatus
-          isLoading={isLoading || !error}
+          isLoading={!error}
           loadingText="Loading roles..."
           error={error}
           onRetry={refresh}

@@ -267,6 +267,59 @@ describe("RolePage", () => {
     );
   });
 
+  it("raises a grant with a trace limit to MANAGE without sending a limit", async () => {
+    api.fetchRole.mockResolvedValue(
+      role({
+        grants: [{ ...role().grants[0], traces_permission: "READ" }],
+      }),
+    );
+    open("/roles/7");
+    await screen.findByText("^shared-.*");
+    click("Edit grant ^shared-.* on Experiments");
+    type(/^Level/, "MANAGE");
+    expect(screen.getByLabelText("Traces")).toBeDisabled();
+    click("Save");
+    await waitFor(() =>
+      expect(api.updateRoleGrant).toHaveBeenCalledWith(7, 1, {
+        regex: "^shared-.*",
+        priority: 10,
+        permission: "MANAGE",
+      }),
+    );
+  });
+
+  it("tells service accounts from users, and removes one with a single request", async () => {
+    api.fetchRole.mockResolvedValue(
+      role({ users: ["alice", "robot"], groups: ["team/a"] }),
+    );
+    api.takeRole.mockReturnValue(new Promise(() => undefined));
+    open("/roles/7/holders");
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "robot" })).toHaveAttribute(
+        "href",
+        "/service-accounts/robot/roles",
+      ),
+    );
+    expect(screen.getByRole("link", { name: "alice" })).toHaveAttribute(
+      "href",
+      "/users/alice/roles",
+    );
+    expect(screen.getByRole("link", { name: "team/a" })).toHaveAttribute(
+      "href",
+      "/groups/team%2Fa/roles",
+    );
+    click("Remove role from robot");
+    click("Remove role from robot");
+    expect(api.takeRole).toHaveBeenCalledTimes(1);
+    expect(api.takeRole).toHaveBeenCalledWith(7, { username: "robot" });
+  });
+
+  it("shows an error for a role that is gone", async () => {
+    api.fetchRole.mockRejectedValue(new Error("HTTP 404: gone"));
+    open("/roles/7");
+    expect(await screen.findByText(/404/)).toBeInTheDocument();
+  });
+
   it("shows why the server refused a pattern next to the field", async () => {
     api.createRoleGrant.mockRejectedValue(
       new Error('HTTP 400: {"message": "Invalid regex"}'),
@@ -377,6 +430,25 @@ describe("RolePatterns", () => {
     );
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
     expect(api.fetchRoles.mock.calls[0][0]).toEqual({ username: "alice" });
+  });
+
+  it("follows the page's search", async () => {
+    const { rerender } = render(<span />);
+    const search = (term: string) =>
+      rerender(
+        <MemoryRouter>
+          <RolePatterns
+            type="experiments"
+            entityKind="group"
+            entityName="ml"
+            searchTerm={term}
+          />
+        </MemoryRouter>,
+      );
+    search("SHARED");
+    expect(await screen.findByText("^shared-.*")).toBeInTheDocument();
+    search("other");
+    expect(screen.queryByText("^shared-.*")).not.toBeInTheDocument();
   });
 
   it("shows nothing for a type no role grants", async () => {

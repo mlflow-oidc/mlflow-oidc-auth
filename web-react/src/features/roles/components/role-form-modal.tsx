@@ -67,6 +67,7 @@ export const RoleFormModal = ({
           id="role-name"
           label="Name"
           required
+          maxLength={255}
           value={name}
           onChange={(e) => setName(e.target.value)}
           containerClassName="mb-4"
@@ -74,6 +75,7 @@ export const RoleFormModal = ({
         <Input
           id="role-description"
           label="Description"
+          maxLength={1000}
           value={description}
           onChange={(e) => setDescription(e.target.value)}
           containerClassName="mb-4"

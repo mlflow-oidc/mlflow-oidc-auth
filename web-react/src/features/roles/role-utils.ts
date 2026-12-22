@@ -14,7 +14,7 @@ interface RoleType {
 }
 
 /** What a role can grant, in the order it is offered. */
-export const ROLE_TYPES: Record<RoleResourceType, RoleType> = {
+export const ROLE_TYPES: Partial<Record<RoleResourceType, RoleType>> = {
   experiment: {
     label: "Experiments",
     levels: "experiments",
@@ -42,7 +42,7 @@ export const ROLE_TYPES: Record<RoleResourceType, RoleType> = {
 
 /** The label of a type; one a newer server added is shown as the server names it. */
 export const roleTypeLabel = (type: RoleResourceType): string =>
-  (ROLE_TYPES[type] as RoleType | undefined)?.label ?? type;
+  ROLE_TYPES[type]?.label ?? type;
 
 export const roleScope = ({ workspace }: Pick<Role, "workspace">): string =>
   workspace === "*" ? "Every workspace" : workspace;

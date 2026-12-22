@@ -8,6 +8,7 @@ import { IconButton } from "../../shared/components/icon-button";
 import PageContainer from "../../shared/components/page/page-container";
 import PageStatus from "../../shared/components/page/page-status";
 import { useToast } from "../../shared/components/toast/use-toast";
+import { useAllServiceAccounts } from "../../core/hooks/use-all-accounts";
 import { useRole } from "../../core/hooks/use-roles";
 import { fetchAllGroups } from "../../core/services/entity-service";
 import { extractErrorMessage } from "../../core/services/http";
@@ -50,7 +51,7 @@ export default function RolePage() {
 }
 
 function RoleDetails({ roleId, tab }: { roleId: number; tab: string }) {
-  const { role, isLoading, error, refresh } = useRole(roleId);
+  const { role, error, refresh } = useRole(roleId);
   const navigate = useNavigate();
   const [open, setOpen] = useState<"edit" | "delete" | null>(null);
 
@@ -59,7 +60,7 @@ function RoleDetails({ roleId, tab }: { roleId: number; tab: string }) {
     return (
       <PageContainer title="Role">
         <PageStatus
-          isLoading={isLoading || !error}
+          isLoading={!error}
           loadingText="Loading role..."
           error={error}
           onRetry={refresh}
@@ -152,7 +153,10 @@ function RoleGrants({ role, refresh }: SectionProps) {
   /** The grant being changed, "new" for one being added, or null. */
   const [editing, setEditing] = useState<RoleGrant | "new" | null>(null);
 
+  const [isRemoving, setIsRemoving] = useState(false);
+
   const handleDelete = async (grant: RoleGrant) => {
+    setIsRemoving(true);
     try {
       await deleteRoleGrant(role.id, grant.id);
       showToast("Grant removed", "success");
@@ -162,6 +166,8 @@ function RoleGrants({ role, refresh }: SectionProps) {
         extractErrorMessage(err, "Failed to remove the grant"),
         "error",
       );
+    } finally {
+      setIsRemoving(false);
     }
   };
 
@@ -202,6 +208,7 @@ function RoleGrants({ role, refresh }: SectionProps) {
             <IconButton
               icon={faTrash}
               title={`Remove grant ${name}`}
+              disabled={isRemoving}
               onClick={() => void handleDelete(g)}
             />
           </div>
@@ -245,16 +252,19 @@ function RoleGrants({ role, refresh }: SectionProps) {
 const HOLDER_KINDS = {
   user: {
     label: "User",
+    route: "/users",
     load: async (signal?: AbortSignal) =>
       userOptions(await fetchAllUsers(signal)),
   },
   account: {
     label: "Service account",
+    route: "/service-accounts",
     load: async (signal?: AbortSignal) =>
       nameOptions(await fetchAllServiceAccounts(signal)),
   },
   group: {
     label: "Group",
+    route: "/groups",
     load: async (signal?: AbortSignal) =>
       nameOptions(await fetchAllGroups(signal)),
   },
@@ -264,37 +274,47 @@ type HolderKind = keyof typeof HOLDER_KINDS;
 function RoleHolders({ role, refresh }: SectionProps) {
   const { showToast } = useToast();
   const [adding, setAdding] = useState<HolderKind | null>(null);
+  const [isRemoving, setIsRemoving] = useState(false);
+  // The role names both as users. Until the list is there, or without it, they show as users.
+  const { allServiceAccounts } = useAllServiceAccounts();
+  const accounts = new Set(allServiceAccounts);
   const rows = [
-    ...role.groups.map((name) => ({ id: `group:${name}`, name, group: true })),
-    ...role.users.map((name) => ({ id: `user:${name}`, name, group: false })),
-  ];
+    ...role.groups.map((name) => ({ name, kind: "group" as HolderKind })),
+    ...role.users.map((name) => ({
+      name,
+      kind: (accounts.has(name) ? "account" : "user") as HolderKind,
+    })),
+  ].map((row) => ({ ...row, id: `${row.kind}:${row.name}` }));
   type Row = (typeof rows)[number];
-  const toHolder = (name: string, group: boolean): RoleHolder =>
-    group ? { group_name: name } : { username: name };
+  const toHolder = (name: string, kind: HolderKind): RoleHolder =>
+    kind === "group" ? { group_name: name } : { username: name };
 
-  const handleTake = async ({ name, group }: Row) => {
+  const handleTake = async ({ name, kind }: Row) => {
+    setIsRemoving(true);
     try {
-      await takeRole(role.id, toHolder(name, group));
+      await takeRole(role.id, toHolder(name, kind));
       showToast(`Role removed from ${name}`, "success");
       refresh();
     } catch (err) {
       showToast(extractErrorMessage(err, "Failed to remove the role"), "error");
+    } finally {
+      setIsRemoving(false);
     }
   };
 
   const columns: ColumnConfig<Row>[] = [
     {
       header: "Name",
-      render: ({ name, group }) => (
+      render: ({ name, kind }) => (
         <EntityNameLink
-          to={buildEntityRoute(group ? "/groups" : "/users", name, "/roles")}
+          to={buildEntityRoute(HOLDER_KINDS[kind].route, name, "/roles")}
           title={name}
         >
           {name}
         </EntityNameLink>
       ),
     },
-    { header: "Kind", render: ({ group }) => (group ? "Group" : "User") },
+    { header: "Kind", render: ({ kind }) => HOLDER_KINDS[kind].label },
     {
       header: "Actions",
       className: "w-24",
@@ -302,6 +322,7 @@ function RoleHolders({ role, refresh }: SectionProps) {
         <IconButton
           icon={faTrash}
           title={`Remove role from ${row.name}`}
+          disabled={isRemoving}
           onClick={() => void handleTake(row)}
         />
       ),
@@ -334,9 +355,7 @@ function RoleHolders({ role, refresh }: SectionProps) {
           label={HOLDER_KINDS[adding].label}
           loadOptions={HOLDER_KINDS[adding].load}
           taken={adding === "group" ? role.groups : role.users}
-          onGive={(name) =>
-            giveRole(role.id, toHolder(name, adding === "group"))
-          }
+          onGive={(name) => giveRole(role.id, toHolder(name, adding))}
           onClose={() => setAdding(null)}
           onSaved={() => {
             setAdding(null);

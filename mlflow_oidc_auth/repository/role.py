@@ -211,7 +211,10 @@ class RoleRepository:
             row = self._grant(session, role_id, grant_id)
             before = _grant_entity(row)
             wanted = {name: fields.get(name, getattr(before, name)) for name in _GRANT_FIELDS}
-            _validate_grant(wanted["resource_type"], wanted["regex"], wanted["permission"], wanted["traces_permission"])
+            # A stored limit may stay when the level is raised to MANAGE, as on any other pattern: it does
+            # not hold a manager, and applies again when the level is lowered. It cannot be set then.
+            keeps_limit = "traces_permission" not in fields and wanted["resource_type"] == permission_kinds.EXPERIMENT.name
+            _validate_grant(wanted["resource_type"], wanted["regex"], wanted["permission"], TRACES_INHERIT if keeps_limit else wanted["traces_permission"])
             try:
                 with session.begin_nested():
                     for name, value in wanted.items():

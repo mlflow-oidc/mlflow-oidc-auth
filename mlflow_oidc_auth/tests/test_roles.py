@@ -134,6 +134,18 @@ def test_a_role_applies_in_its_workspace_only(store, monkeypatch):  # noqa: F811
             assert permissions.effective_gateway_endpoint_permission("chat", ALICE).permission.name == expected
 
 
+@pytest.mark.parametrize("scope, expected", [("ws-a", "EDIT"), ("ws-b", "NO_PERMISSIONS"), ("*", "EDIT")])
+def test_an_experiment_is_judged_by_its_own_workspace(store, monkeypatch, scope, expected):  # noqa: F811
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(config, "MLFLOW_ENABLE_WORKSPACES", True)
+    found = SimpleNamespace(name="churn", workspace="ws-a")
+    monkeypatch.setattr(permissions, "_get_tracking_store", lambda: SimpleNamespace(get_experiment=lambda _id: found))
+    make_role(store, workspace=scope, users=[ALICE], grants=[("experiment", "^churn", "EDIT")])
+    with as_request(ALICE, "ws-a"):
+        assert experiment()[0] == expected
+
+
 def test_wiping_a_workspace_deletes_its_roles(store):  # noqa: F811
     make_role(store, "a", workspace="ws-a", users=[ALICE], grants=[("experiment", ANY, "EDIT")])
     kept = make_role(store, "a", users=[ALICE], grants=[("experiment", ANY, "READ")])
@@ -247,6 +259,8 @@ def test_the_effective_permission_names_the_role_to_administrators(store, admin,
     make_role(store, "ml-engineer", groups=["team"], grants=[("experiment", ANY, "READ")])
     answer = ask(admin, "experiment", EXPERIMENT_ID, username=ALICE)
     assert (answer["source"], answer["groups"], answer["role"], answer["pattern"]) == ("group-regex", ["team"], "ml-engineer", ANY)
+    answer = ask(alice, "experiment", EXPERIMENT_ID)
+    assert (answer["source"], answer["groups"], answer["role"], answer["pattern"]) == ("group-regex", ["team"], None, None)
     make_role(store, "analyst", users=[ALICE], grants=[("experiment", ANY, "EDIT")])
     answer = ask(alice, "experiment", EXPERIMENT_ID)
     # A role is written for all its holders: its name and pattern may name other tenants.
@@ -289,6 +303,15 @@ def test_values_a_role_may_not_hold_are_refused(store):  # noqa: F811
             store.create_role_grant(role_id, **{**good, **bad})
         assert refused.value.error_code == "INVALID_PARAMETER_VALUE", bad
     grant = store.create_role_grant(role_id, **good, traces_permission="READ")
-    with pytest.raises(MlflowException):  # the limit would not hold a manager
-        store.update_role_grant(role_id, grant.id, {"permission": "MANAGE"})
+    for bad in ({"resource_type": "prompt"}, {"permission": "MANAGE", "traces_permission": "READ"}):
+        with pytest.raises(MlflowException):
+            store.update_role_grant(role_id, grant.id, bad)
     assert store.get_role(role_id).grants == [grant]
+
+
+def test_a_stored_trace_limit_waits_while_the_level_is_manage(store):  # noqa: F811
+    role_id = make_role(store, users=[ALICE])
+    grant = store.create_role_grant(role_id, resource_type="experiment", regex=ANY, priority=1, permission="EDIT", traces_permission="READ")
+    for level, traces in (("MANAGE", "MANAGE"), ("EDIT", "READ")):
+        store.update_role_grant(role_id, grant.id, {"permission": level})
+        assert permissions.effective_experiment_permission(EXPERIMENT_ID, ALICE).trace_permission.name == traces

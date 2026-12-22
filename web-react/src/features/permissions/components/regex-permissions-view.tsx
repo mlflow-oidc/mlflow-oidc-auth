@@ -340,6 +340,7 @@ export const RegexPermissionsView = ({
           />
           <RolePatterns
             type={type}
+            searchTerm={submittedTerm}
             entityKind={entityKind}
             entityName={entityName}
           />

@@ -24,6 +24,10 @@ import {
 } from "../../../shared/utils/trace-limit";
 import { ROLE_TYPES } from "../role-utils";
 
+/** What the server stores; larger values are refused. */
+const MAX_PATTERN_LENGTH = 255;
+const MAX_PRIORITY = 2 ** 31 - 1;
+
 interface RoleGrantModalProps {
   roleId: number;
   /** The grant to change, or null to add one. */
@@ -63,12 +67,12 @@ export const RoleGrantModal = ({
     {},
   );
   const [isSaving, setIsSaving] = useState(false);
-  const { levels } = ROLE_TYPES[type];
+  const levels = ROLE_TYPES[type]?.levels;
 
   const changeType = (next: RoleResourceType) => {
     setType(next);
     // USE exists only for AI Gateway resources.
-    if (permission === "USE" && !ROLE_TYPES[next].levels.startsWith("ai-"))
+    if (permission === "USE" && !ROLE_TYPES[next]?.levels.startsWith("ai-"))
       setPermission("READ");
   };
 
@@ -77,9 +81,10 @@ export const RoleGrantModal = ({
     if (permission === "") return;
     const found = {
       regex: regex.trim() ? undefined : "A pattern is required.",
-      priority: /^\d+$/.test(priority.trim())
-        ? undefined
-        : "Priority must be a non-negative integer.",
+      priority:
+        /^\d+$/.test(priority.trim()) && Number(priority) <= MAX_PRIORITY
+          ? undefined
+          : `Priority must be a whole number from 0 to ${MAX_PRIORITY}.`,
     };
     setErrors(found);
     if (found.regex || found.priority) return;
@@ -135,6 +140,7 @@ export const RoleGrantModal = ({
           id="role-grant-regex"
           label="Pattern"
           required
+          maxLength={MAX_PATTERN_LENGTH}
           value={regex}
           onChange={(e) => {
             setRegex(e.target.value);

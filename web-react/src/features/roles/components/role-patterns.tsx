@@ -12,6 +12,8 @@ interface RolePatternsProps {
   type: RegexPermissionType;
   entityKind: "user" | "group";
   entityName: string;
+  /** Only patterns containing this are listed. */
+  searchTerm?: string;
 }
 
 /**
@@ -22,19 +24,24 @@ export const RolePatterns = ({
   type,
   entityKind,
   entityName,
+  searchTerm = "",
 }: RolePatternsProps) => {
   const isUser = entityKind === "user";
-  const { roles, isLoading, error, refresh } = useRoles(
+  const { roles, error, refresh } = useRoles(
     isUser ? entityName : undefined,
     isUser ? undefined : entityName,
   );
   if (error)
     return <PageStatus isLoading={false} error={error} onRetry={refresh} />;
-  if (isLoading || !roles) return null;
+  if (!roles) return null;
 
   const rows = roles.flatMap((role) =>
     role.grants
-      .filter(({ resource_type }) => ROLE_TYPES[resource_type]?.tab === type)
+      .filter(
+        ({ resource_type, regex }) =>
+          ROLE_TYPES[resource_type]?.tab === type &&
+          regex.toLowerCase().includes(searchTerm.toLowerCase()),
+      )
       .map((grant) => ({ role, grant })),
   );
   if (rows.length === 0) return null;

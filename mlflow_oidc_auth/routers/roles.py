@@ -78,8 +78,10 @@ def _scope(workspace: Optional[str]) -> str:
         except workspace_rules.WorkspaceStoreUnavailable as exc:
             raise HTTPException(status_code=503, detail="MLflow's workspace store is unavailable; try again") from exc
         # A database that ignores case finds "Team-A" as "team-a", but grants are matched exactly.
-        if stored != workspace:
+        if stored is None:
             raise HTTPException(status_code=400, detail="The workspace does not exist")
+        if stored != workspace:
+            raise HTTPException(status_code=400, detail=f"The workspace is called {stored!r}; use that spelling")
     return workspace
 
 
