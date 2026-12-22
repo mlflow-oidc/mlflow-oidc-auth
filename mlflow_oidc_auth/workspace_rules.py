@@ -23,6 +23,8 @@ When rules run:
 * on a group's arrival — SCIM create, admin create, and a login that brings new groups — only for
   those groups (:func:`apply_rules_for_groups`). With ``WORKSPACE_RULES_AUTO_CREATE`` an arrival also
   creates the missing workspace a rule is about to grant on;
+* on a login's workspace claim or detection plugin creating a workspace — for every group the rules
+  map to that workspace, and no other (:func:`apply_rules_for_workspace`);
 * on rule create, update or enable — a backfill over every group (:func:`backfill`);
 * on rule delete or disable — only that rule's grants are removed (:func:`remove`).
 
@@ -653,9 +655,67 @@ def apply_rules_for_groups(group_names: Iterable[str], *, source: str, create_wo
         exists: _WorkspaceExists = _WorkspaceProvisioner(source, config.WORKSPACE_RULES_AUTO_CREATE_LIMIT)
     else:
         exists = _WorkspaceExists()
+    return _apply_enforcing(rules, lambda rule: names, exists, source)
+
+
+def apply_rules_for_workspace(workspace: str, *, source: str) -> List[RuleGrantChange]:
+    """Apply the enforcing rules to the groups they map to ``workspace``, just created by a login. Never raises.
+
+    Those groups were skipped when they arrived, because the workspace was missing, and they do not
+    arrive again. Only a new workspace is safe to do this for: on one that already existed it would
+    bring back a grant an administrator removed. A rule's grants on other workspaces are not touched
+    for any group it does not map here, and no workspace is created.
+
+    Parameters:
+        workspace: The workspace, by the name it was created with.
+        source: Whose login created it, ``<method>:<provider id>``. The actor of the audit events.
+
+    Returns:
+        Every line from every enforcing rule; empty when workspaces are off or no group maps to it.
+    """
+    if not config.MLFLOW_ENABLE_WORKSPACES:
+        return []
+    try:
+        rules = _enforcing_rules()
+        names = store.list_rule_eligible_group_names() if rules else []
+    except Exception as exc:
+        _report_failure(None, [], source, exc, workspace=workspace)
+        return []
+    return _apply_enforcing(rules, lambda rule: [g for g in names if _match(rule, g) == workspace], _WorkspaceExists(), source, workspace=workspace)
+
+
+def rule_covers(workspace: str, group_names: Iterable[str]) -> bool:
+    """Whether an enforcing rule maps one of the groups to ``workspace``, granted or not.
+
+    A login asks this before writing its default permission: where a rule should have granted and no
+    grant is there, the rule failed, is being applied by another request, or had its grant removed.
+    A default written then would override the rule's grant once it is there (#543).
+
+    Raises:
+        Exception: the rules or groups cannot be read; the caller must not take that for "no".
+    """
+    if workspace == DEFAULT_WORKSPACE:
+        return False
+    rules = [r for r in _enforcing_rules() if _within_ceiling(r)]
+    names = sorted({g for g in group_names if g})
+    if not rules or not names:
+        return False
+    return any(_match(rule, group) == workspace for group in store.list_rule_eligible_group_names(names) for rule in rules)
+
+
+def _apply_enforcing(
+    rules: List[WorkspaceGroupRule],
+    groups_for: Callable[[WorkspaceGroupRule], List[str]],
+    exists: "_WorkspaceExists",
+    source: str,
+    workspace: Optional[str] = None,
+) -> List[RuleGrantChange]:
+    """Run each enforcing rule over the groups ``groups_for`` gives it, one failing rule not stopping the rest."""
     changes: List[RuleGrantChange] = []
     for rule in rules:
+        names: List[str] = []
         try:
+            names = groups_for(rule)
             plan = evaluate(rule, names, competitors=rules, workspace_exists=exists)
             if not plan.desired and not plan.items:
                 continue
@@ -665,7 +725,7 @@ def apply_rules_for_groups(group_names: Iterable[str], *, source: str, create_wo
             _audit(rule, rule_changes, source)
             changes.extend(rule_changes)
         except Exception as exc:
-            _report_failure(rule, names, source, exc)
+            _report_failure(rule, names, source, exc, workspace=workspace)
     return changes
 
 
@@ -702,13 +762,19 @@ def enforce_ceiling() -> List[RuleGrantChange]:
     return removed + reapply_after_removal(removed, actor=CEILING_ACTOR)
 
 
-def _report_failure(rule: Optional[WorkspaceGroupRule], group_names: List[str], source: str, exc: Exception) -> None:
-    logger.error("Workspace group rule %s failed for %d arrived group(s): %s", rule.id if rule else "lookup", len(group_names), exc)
-    emit_audit_event(
-        "workspace_rule.failed",
-        source,
-        resource_type="workspace_rule",
-        resource_id=str(rule.id) if rule else None,
-        detail={"groups": group_names, "error": type(exc).__name__},
-        status="denied",
-    )
+def _report_failure(rule: Optional[WorkspaceGroupRule], group_names: List[str], source: str, exc: Exception, workspace: Optional[str] = None) -> None:
+    """Log and audit a failed rule. ``workspace`` is the one a login created, when that is why the rule ran."""
+    where = "" if workspace is None else f" on new workspace {workspace!r}"
+    logger.error("Workspace group rule %s failed for %d group(s)%s: %s", rule.id if rule else "lookup", len(group_names), where, exc)
+    try:
+        emit_audit_event(
+            "workspace_rule.failed",
+            source,
+            resource_type="workspace_rule",
+            resource_id=str(rule.id) if rule else None,
+            detail={"groups": group_names, "error": type(exc).__name__, **({} if workspace is None else {"workspace": workspace})},
+            status="denied",
+        )
+    except Exception as audit_exc:
+        # Its callers never raise: a broken audit sink must not fail the login or request behind them.
+        logger.error("Could not audit the failed workspace group rule: %s", type(audit_exc).__name__)

@@ -1135,7 +1135,9 @@ def match_workspace_pattern(regexes: Sequence[Any], workspace: str) -> Optional[
     return get_permission(rule.permission) if rule is not None else None
 
 
-def resolve_workspace_permission(username: str, workspace: str, source_order: Optional[Sequence[str]] = None) -> Tuple[Optional[Permission], bool]:
+def resolve_workspace_permission(
+    username: str, workspace: str, source_order: Optional[Sequence[str]] = None, *, warn_when_missing: bool = True
+) -> Tuple[Optional[Permission], bool]:
     """The user's permission on a workspace, walking ``PERMISSION_SOURCE_ORDER``; reports failures.
 
     Sources are read lazily in order and the first grant wins. A source that errors before a match
@@ -1146,6 +1148,7 @@ def resolve_workspace_permission(username: str, workspace: str, source_order: Op
         username: The user.
         workspace: The workspace name.
         source_order: The configured source order; ``config.PERMISSION_SOURCE_ORDER`` when omitted.
+        warn_when_missing: Whether holding nothing is logged as a warning; False where it is expected.
 
     Returns:
         ``(permission, errored)``. ``errored`` True means the result must not be cached; the
@@ -1199,5 +1202,6 @@ def resolve_workspace_permission(username: str, workspace: str, source_order: Op
                 permission.name,
             )
             return permission, False
-    logger.warning("No workspace permission found for %s@%s after checking all sources", sanitize_log_value(username), sanitize_log_value(workspace))
+    log = logger.warning if warn_when_missing else logger.debug
+    log("No workspace permission found for %s@%s after checking all sources", sanitize_log_value(username), sanitize_log_value(workspace))
     return None, False

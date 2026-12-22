@@ -1304,10 +1304,12 @@ MAX_LOGIN_WORKSPACES = 200
 
 
 class ClaimedWorkspace(enum.Enum):
-    """What :func:`_ensure_claimed_workspace` found. Only ``EXISTS`` and ``CREATED`` may be granted on."""
+    """What :func:`_ensure_claimed_workspace` found. Only ``EXISTS``, ``CREATED`` and ``CREATED_CONCURRENTLY`` may be granted on."""
 
     EXISTS = "exists"
     CREATED = "created"
+    #: Missing when looked up, but another login or arrival created it first. Counts against the limit.
+    CREATED_CONCURRENTLY = "created concurrently"
     #: Missing, and no creation was tried.
     MISSING = "missing"
     #: Missing after a creation was tried and failed: counts against the limit like a creation.
@@ -1336,8 +1338,8 @@ def _ensure_claimed_workspace(
     Returns:
         What was found, and the workspace's name as the store gives it — the one to grant on, which a
         store matching names case-insensitively may spell differently from the claim. The status is
-        ``EXISTS`` when it already exists (or a concurrent login created it first), ``CREATED`` when this
-        call created it, ``MISSING_AFTER_ATTEMPT`` when creating it failed — MLflow refused it, the
+        ``EXISTS`` when it already exists, ``CREATED_CONCURRENTLY`` when another login created it first,
+        ``CREATED`` when this call created it, ``MISSING_AFTER_ATTEMPT`` when creating it failed — MLflow refused it, the
         provider cannot create workspaces, or the store failed — and ``MISSING`` when it is missing and
         no creation was tried: the name is not looked up or not created, the limit is reached, or the
         lookup failed.
@@ -1372,7 +1374,7 @@ def _ensure_claimed_workspace(
         create_workspace(name, "", store=ws_store)
     except MlflowException as exc:
         if exc.error_code == ErrorCode.Name(RESOURCE_ALREADY_EXISTS):
-            return ClaimedWorkspace.EXISTS, name
+            return ClaimedWorkspace.CREATED_CONCURRENTLY, name
         # The code says which kind of refusal; the message may echo configuration and is not logged.
         logger.warning("Failed to auto-create workspace %r from the %s: %s", name, source, exc.error_code)
         return ClaimedWorkspace.MISSING_AFTER_ATTEMPT, name
@@ -1488,9 +1490,16 @@ def _assign_login_workspaces(userinfo: dict, detected_workspaces: Optional[list[
     The names come from ``OIDC_WORKSPACE_DETECTION_PLUGIN`` when one is configured — and only from it,
     through ``detected_workspaces`` (:func:`_detect_login_workspaces`, run before this): a login it was
     not run for (SAML, which has no access token) gets none — else from the workspace claim
-    (``OIDC_WORKSPACE_CLAIM_NAME``, or the SAML attribute of that name). The user is granted
-    ``OIDC_WORKSPACE_DEFAULT_PERMISSION`` on each that exists or that this login creates, and nothing
-    on any other: a grant on a missing name would take effect for whoever creates that workspace later.
+    (``OIDC_WORKSPACE_CLAIM_NAME``, or the SAML attribute of that name). The user gets nothing on a
+    workspace that neither exists nor is created by this login: a grant on a missing name would take
+    effect for whoever creates that workspace later.
+
+    On the others the user is granted ``OIDC_WORKSPACE_DEFAULT_PERMISSION``, unless they already have a
+    permission there from any source (#543): the grant is a user-level one, which would override a
+    group's. The workspace group rules run first for a workspace this login created, so a rule's grant
+    counts; where a rule covers the user on a workspace this login created and its grant is not there yet,
+    the default is not written. ``NO_PERMISSIONS`` is never written: holding nothing already denies, and
+    the row would only override a group grant made later. A permission that cannot be read is not taken for none: nothing is written.
 
     Parameters:
         userinfo: The login's claims or attributes.
@@ -1501,7 +1510,10 @@ def _assign_login_workspaces(userinfo: dict, detected_workspaces: Optional[list[
     from mlflow.exceptions import MlflowException
     from mlflow.protos.databricks_pb2 import RESOURCE_ALREADY_EXISTS, ErrorCode
 
+    from mlflow_oidc_auth.permissions import NO_PERMISSIONS
     from mlflow_oidc_auth.store import store as ws_store
+    from mlflow_oidc_auth.utils.grant_context import resolve_workspace_permission
+    from mlflow_oidc_auth.workspace_rules import apply_rules_for_workspace, rule_covers
 
     if config.OIDC_WORKSPACE_DETECTION_PLUGIN:
         source = "workspace detection plugin"
@@ -1542,10 +1554,34 @@ def _assign_login_workspaces(userinfo: dict, detected_workspaces: Optional[list[
         if found in (ClaimedWorkspace.MISSING, ClaimedWorkspace.MISSING_AFTER_ATTEMPT):
             skipped += 1
             continue
-        if found is ClaimedWorkspace.CREATED:
+        is_new = found in (ClaimedWorkspace.CREATED, ClaimedWorkspace.CREATED_CONCURRENTLY)
+        if is_new:
             attempts += 1
 
         try:
+            if is_new:
+                apply_rules_for_workspace(granted_name, source=actor)
+            if str(config.OIDC_WORKSPACE_DEFAULT_PERMISSION).strip().upper() == NO_PERMISSIONS.name:
+                # Having no grant already denies. Storing this one would only override a later group grant.
+                logger.debug("The default permission is NO_PERMISSIONS; nothing to assign to %s on workspace %r", username, granted_name)
+                continue
+            held, unreadable = resolve_workspace_permission(username, granted_name, warn_when_missing=False)
+            if unreadable:
+                logger.warning("Could not read what %s holds on workspace %r; the default permission was not assigned", username, granted_name)
+                continue
+            if held is not None:
+                logger.debug("%s already has a permission on workspace %r; the default was not assigned", username, granted_name)
+                continue
+            if is_new and rule_covers(granted_name, ws_store.get_groups_for_user(username)):
+                # The rule failed, or another request is still applying it: a default written now would
+                # override its grant once it is there. On an existing workspace the default is written,
+                # as it may be the only access the user has.
+                logger.warning(
+                    "A workspace group rule covers %s on workspace %r but its grant is not there; the default permission was not assigned",
+                    username,
+                    granted_name,
+                )
+                continue
             ws_store.create_workspace_permission(granted_name, username, config.OIDC_WORKSPACE_DEFAULT_PERMISSION)
             logger.info("Auto-assigned user %s to workspace %r with the configured default permission", username, granted_name)
         except MlflowException as perm_err:

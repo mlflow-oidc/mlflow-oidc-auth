@@ -284,6 +284,10 @@ OIDC_WORKSPACE_DEFAULT_PERMISSION=EDIT
 
 In practice, both result in denial. The distinction matters for auditing — `NO_PERMISSIONS` is an intentional block, while no record means the user was never granted access.
 
+Signing in never creates a `NO_PERMISSIONS` record, even with `OIDC_WORKSPACE_DEFAULT_PERMISSION=NO_PERMISSIONS`
+(the default). Earlier versions did, for every workspace a login named, so an old record is not
+necessarily a block someone chose. It also overrides a group's grant: remove it if it was not intended.
+
 ## Enforcement Points
 
 | Context | Enforcement |
@@ -330,17 +334,41 @@ When a user logs in via OIDC, the plugin can automatically detect and provision 
 
 1. **Plugin detection**: If `OIDC_WORKSPACE_DETECTION_PLUGIN` is configured, the plugin extracts workspace assignments from the access token
 2. **Claim-based detection**: Falls back to reading the `OIDC_WORKSPACE_CLAIM_NAME` claim from the OIDC token (default claim: `workspace`)
-3. **Auto-provisioning**: Detected workspaces are created if they don't exist, and the user is assigned `OIDC_WORKSPACE_DEFAULT_PERMISSION` (default: `NO_PERMISSIONS`)
+3. **Auto-provisioning**: Detected workspaces are created if they don't exist, and a user with no other permission there is assigned `OIDC_WORKSPACE_DEFAULT_PERMISSION` (default: `NO_PERMISSIONS`, which assigns nothing)
 
 A name is created only if it is made of lowercase letters, digits and hyphens (MLflow's own check
 lets a trailing newline through, so `default\n` would otherwise list like `default`) and passes the
 checks MLflow's own create endpoint runs, including an available artifact root. One login creates at
 most `OIDC_WORKSPACE_AUTO_CREATE_LIMIT` workspaces (default `10`); the rest are created at later logins. Creation
-attempts that fail count too. A name is joined as the workspace store spells it, and one login
+attempts that fail count too, including one another login wins by creating the same workspace first. A name is joined as the workspace store spells it, and one login
 considers at most 200 names; a name holding whitespace or a control character is never looked up. The user is assigned only to a workspace that exists or that the login has just created:
 a name that is refused, a workspace provider that cannot create workspaces, or a workspace store
 that fails gets no assignment, and the login still succeeds. Each creation is audited as
 `workspace.provisioned` with `detail.source: workspace claim` and `detail.user`.
+
+**The default never replaces another permission.** `OIDC_WORKSPACE_DEFAULT_PERMISSION` is written as a
+user-level grant, which by default takes precedence over a group's. So a login writes it only when the
+user has no permission on the workspace from any source in `PERMISSION_SOURCE_ORDER`: their own grant,
+a group's, or a pattern.
+
+- `NO_PERMISSIONS` is never stored. Having no grant already denies access, and a stored one would keep
+  overriding a group grant made later. Such a user does not appear in the workspace's member list
+  until someone grants them access.
+- The default is not a minimum: with `EDIT` as the default, a member whose group holds `READ` gets `READ`.
+- If the user's permission cannot be read, nothing is written and the next login tries again.
+- When a login creates a workspace, the enforcing [group rules](#group-rules) that map a group to it
+  are applied first, to all such groups, so the first member gets the rule's permission. This also
+  happens when a login recreates a workspace you deleted: remove it from the claim, or narrow the
+  rule, before deleting it.
+- An enforcing rule may map one of the user's groups to the workspace without its grant being there:
+  the rule failed (`workspace_rule.failed` in the audit log), another request is still applying it, it
+  skipped the group while the workspace was missing, or an administrator removed the grant. The default
+  is then not written on a workspace this login created, and a warning is logged. It is written on an
+  existing workspace, as it may be the user's only access. Save the rule again to grant it, before those users sign in.
+- Removing a group's grant lets the default apply to its members at their next login. To deny a group, set it to `NO_PERMISSIONS` instead.
+- A default that was already written stays, including a `NO_PERMISSIONS` written by an earlier version.
+  It still overrides a group grant made later. Nothing marks it as a default, so remove the
+  user's own permission on the workspace by hand to let the group's apply.
 
 ### Configuration
 
@@ -417,7 +445,8 @@ With this rule, the group `team-acme-ds` gets `EDIT` on the workspace `acme`, an
 - A group created by a provider other than `default` is only ever matched under its prefixed name.
 - The workspace must already exist. A group whose workspace does not exist is skipped and reported —
   unless `WORKSPACE_RULES_AUTO_CREATE` is on, in which case an arriving group creates it
-  ([below](#creating-workspaces-from-groups)).
+  ([below](#creating-workspaces-from-groups)). If a login's workspace claim or detection plugin
+  creates that workspace later, the rule is applied to the skipped group then.
 - The shared `default` workspace is never granted by a rule, whatever the pattern matches. Grant it
   by hand.
 
@@ -462,7 +491,8 @@ the same way.
 
 | Event | What happens |
 |---|---|
-| A group arrives — SCIM `POST /Groups`, admin `POST .../permissions/groups`, or a login that creates groups | Every enabled `enforce` rule is applied to the groups that arrived, and only those. With `WORKSPACE_RULES_AUTO_CREATE`, this is also the only event that creates a missing workspace; a new user's first bearer-token request, with `OIDC_PROVISION_ON_BEARER_AUTH` on, counts as an arrival. |
+| A group arrives — SCIM `POST /Groups`, admin `POST .../permissions/groups`, or a login that creates groups | Every enabled `enforce` rule is applied to the groups that arrived, and only those. With `WORKSPACE_RULES_AUTO_CREATE`, this is also the only event on which a rule creates a missing workspace; a new user's first bearer-token request, with `OIDC_PROVISION_ON_BEARER_AUTH` on, counts as an arrival. |
+| A login's workspace claim or detection plugin creates a workspace | Every enabled `enforce` rule is applied to all the groups it maps to that workspace, and to no other group. |
 | A rule is created, updated or enabled | The rule is backfilled over every existing group: it grants what it matches and removes the grants it holds that it no longer matches. |
 | A rule is deleted, disabled or switched to `report` | Only that rule's grants are removed; the other enforcing rules are then applied to the groups that lost one. |
 | A rule is only renamed | Nothing: no grant changes. |
@@ -504,8 +534,8 @@ the group `workspace-newco` arriving over SCIM creates the workspace `newco` and
   creates none). A failed creation counts too. Rules run in id order and groups in name order, so a
   login whose groups claim names more new workspaces creates those first in that order and reports the rest as
   `skip: WORKSPACE_RULES_AUTO_CREATE_LIMIT reached for this arrival`, with a warning in the log.
-  Those groups do not arrive again, so nothing retries them: create their workspaces and save the
-  rule again to grant them. The same goes for a name that was refused.
+  Those groups do not arrive again, so nothing retries them unless a login's workspace claim creates
+  the workspace: create their workspaces and save the rule again to grant them. The same goes for a name that was refused.
 - **Only where the rule would grant.** A shadowed rule, a rule above `WORKSPACE_RULES_MAX_PERMISSION`,
   a `report`-mode or disabled rule, and the `default` workspace create nothing.
 - **Only plain names are created.** A name must be lowercase letters, digits and hyphens before it reaches
@@ -538,13 +568,10 @@ the group `workspace-newco` arriving over SCIM creates the workspace `newco` and
 The workspace claim (`OIDC_WORKSPACE_CLAIM_NAME`) can also create a workspace at login; this setting
 does not govern it.
 
-> **Workspace claim and group grants.** Until
-> [#543](https://github.com/mlflow-oidc/mlflow-oidc-auth/issues/543) is fixed, a login whose
-> workspace claim (or detection plugin) also names a workspace gives the member
-> `OIDC_WORKSPACE_DEFAULT_PERMISSION` there as a user-level grant, and a user-level grant takes
-> precedence over the group's. With the default (`NO_PERMISSIONS`) the member then has no access to
-> the workspace the rule just created. Leave rule-created workspaces out of the claim, or set the
-> default no lower than the rule's permission.
+When a login's claim (or detection plugin) creates a workspace, the enforcing rules are applied to the
+groups they map to it, whether or not this setting is on. See
+[Workspace Detection During Login](#workspace-detection-during-login) for how that combines with
+`OIDC_WORKSPACE_DEFAULT_PERMISSION`.
 
 ### Report mode
 

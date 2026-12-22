@@ -72,6 +72,7 @@ class TestOidcWorkspaceAutoCreate:
         request, session = self._make_request_and_session()
         with (
             patch("mlflow_oidc_auth.store.store") as mock_plugin_store,
+            patch("mlflow_oidc_auth.utils.grant_context.resolve_workspace_permission", return_value=(None, False)),
             patch("mlflow_oidc_auth.user.create_user"),
             patch("mlflow_oidc_auth.user.populate_groups"),
             patch("mlflow_oidc_auth.user.update_user"),
