@@ -4,11 +4,11 @@ import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import mlflow.server.otel_api  # noqa: F401  (patched by name below)
 import pytest
 from flask import Flask
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import RESOURCE_DOES_NOT_EXIST
+from mlflow.server import otel_api
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
 from mlflow_oidc_auth.middleware.fastapi_permission_middleware import _otlp_tags_permitted
@@ -213,7 +213,7 @@ def test_start_trace(monkeypatch, allowed, tags, expected, mlflow_drops):
 
 
 @pytest.mark.parametrize("mlflow_drops", [True, False])
-def test_otlp_export(mlflow_drops):
+def test_otlp_export(monkeypatch, mlflow_drops):
     def export(span_key=None, resource_key=None):
         request = ExportTraceServiceRequest()
         resource = request.resource_spans.add()
@@ -223,13 +223,14 @@ def test_otlp_export(mlflow_drops):
                 holder.attributes.add(key=key).value.string_value = OTHER
         return request
 
-    module = SimpleNamespace(**({"_HANDLER_BLOCKED_TRACE_TAGS": ()} if mlflow_drops else {}))
-    with patch("mlflow.server.otel_api", module):
-        assert _otlp_tags_permitted(export("mlflow.traceTag.team", "service.name"))
-        assert _otlp_tags_permitted(export("mlflow.traceTag." + ARTIFACT_LOCATION)) is mlflow_drops
-        assert not _otlp_tags_permitted(export("mlflow.traceTag.MLFLOW.artifactLocation"))
-        assert _otlp_tags_permitted(export(None, ARTIFACT_LOCATION))  # MLflow skips mlflow.* here
-        assert not _otlp_tags_permitted(export(None, "MLFLOW.artifactLocation"))
+    monkeypatch.delattr(otel_api, "_HANDLER_BLOCKED_TRACE_TAGS", raising=False)
+    if mlflow_drops:
+        monkeypatch.setattr(otel_api, "_HANDLER_BLOCKED_TRACE_TAGS", (), raising=False)
+    assert _otlp_tags_permitted(export("mlflow.traceTag.team", "service.name"))
+    assert _otlp_tags_permitted(export("mlflow.traceTag." + ARTIFACT_LOCATION)) is mlflow_drops
+    assert not _otlp_tags_permitted(export("mlflow.traceTag.MLFLOW.artifactLocation"))
+    assert _otlp_tags_permitted(export(None, ARTIFACT_LOCATION))  # MLflow skips mlflow.* here
+    assert not _otlp_tags_permitted(export(None, "MLFLOW.artifactLocation"))
 
 
 def test_a_long_key_is_judged_quickly():
