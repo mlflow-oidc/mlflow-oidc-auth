@@ -203,7 +203,7 @@ class TestTheResponse:
         run = bridge._ThreadPoolWsgiToAsgiInstance.__dict__["_run_on_thread"]
 
         async def cancelled(self, request_body):
-            assert await run.__get__(self)(request_body)
+            assert await run.__get__(self, type(self))(request_body)
             raise asyncio.CancelledError
 
         monkeypatch.setattr(bridge._ThreadPoolWsgiToAsgiInstance, "_run_on_thread", cancelled)
