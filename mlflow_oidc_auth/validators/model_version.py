@@ -122,7 +122,7 @@ def _classify_sources(sources: list, username: str, is_prompt: bool) -> Optional
             return None
         proxied = _proxied_artifact_path(source)
         if proxied is not None:
-            if not artifact_path_permission(proxied, username).can_read:
+            if not artifact_path_permission(proxied, username, whole_tree=True).can_read:
                 return None
             continue
         refs.storage_uris.append(source)
@@ -205,7 +205,7 @@ def validate_can_create_model_version(username: str) -> bool:
     - ``models:/<model_id>``: READ on that logged model.
     - ``runs:/<run_id>/...``: READ on that run.
     - ``mlflow-artifacts:/...`` or an http(s) URL on the artifact proxy route: READ on the
-      experiment, or its traces, the artifact path names (``<experiment_id>/...`` or
+      experiment the artifact path names, and on its traces if the folder can hold their files (``<experiment_id>/...`` or
       ``workspaces/<ws>/<experiment_id>/...``). A path naming no existing experiment is
       denied.
     - A prompt version with MLflow's placeholder source (``dummy-source`` /

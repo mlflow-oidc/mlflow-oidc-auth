@@ -4,9 +4,8 @@ from mlflow.server.handlers import _get_tracking_store
 
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.permissions import Permission, intersect_permissions
-from mlflow_oidc_auth.utils import all_source_values, effective_scorer_permission, get_request_param_values
+from mlflow_oidc_auth.utils import all_source_values, effective_scorer_permission, get_experiment_ids, get_request_param_values
 from mlflow_oidc_auth.validators._experiment_scope import permission_on_all_experiments, trace_permission_on_all_experiments
-from mlflow_oidc_auth.validators.experiment import validate_can_update_experiment
 
 logger = get_logger()
 
@@ -64,7 +63,10 @@ def _can_register(experiment_id: str, name: str, username: str) -> bool:
 
 
 def validate_can_register_scorer(username: str) -> bool:
-    """Authorize ``RegisterScorer``: UPDATE on the experiment, and a scorer grant decides.
+    """Authorize ``RegisterScorer``: UPDATE on the experiment's traces, and a scorer grant decides.
+
+    MLflow scores traces with the latest version of a scorer, on its own once online scoring is on, so a
+    new version changes what reads them and writes on them.
 
     ``RegisterScorer`` on an existing (experiment_id, name) appends a version that becomes
     the scorer's current definition. A grant on the scorer itself — user, group, regex or
@@ -79,7 +81,7 @@ def validate_can_register_scorer(username: str) -> bool:
     Returns:
         True if the request may proceed.
     """
-    if not validate_can_update_experiment(username):
+    if not trace_permission_on_all_experiments(get_experiment_ids(), username).can_update:
         return False
     return all(_can_register(e, n, username) for e in all_source_values("experiment_id") for n in all_source_values("name"))
 

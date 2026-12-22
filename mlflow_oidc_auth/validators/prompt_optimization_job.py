@@ -21,12 +21,12 @@ from mlflow_oidc_auth.utils import (
     all_source_values,
     effective_experiment_permission,
     effective_prompt_permission,
+    get_experiment_ids,
     get_url_param,
     request_body_dict,
 )
-from mlflow_oidc_auth.validators._experiment_scope import permission_on_all_experiments
+from mlflow_oidc_auth.validators._experiment_scope import permission_on_all_experiments, trace_permission_on_all_experiments
 from mlflow_oidc_auth.validators.dataset import dataset_experiment_ids
-from mlflow_oidc_auth.validators.experiment import validate_can_update_experiment
 
 logger = get_logger()
 
@@ -137,14 +137,16 @@ def _config_dataset_ids() -> list | None:
 
 
 def validate_can_create_prompt_optimization_job(username: str) -> bool:
-    """UPDATE on the experiment, UPDATE on the source prompt, READ on the dataset's experiments.
+    """UPDATE on the experiment's traces and the source prompt, READ on the dataset's experiments.
+
+    The job logs a trace of each prompt it tries.
 
     MLflow reads ``source_prompt_uri`` and ``config.dataset_id`` from the JSON body. Every
     source prompt URI the request carries, in any source, is authorized; a request naming
     none, or one that is not a ``prompts:/`` URI, is refused. A dataset that cannot be
     resolved is refused.
     """
-    if not validate_can_update_experiment(username):
+    if not trace_permission_on_all_experiments(get_experiment_ids(), username).can_update:
         return False
     prompt_uris = all_source_values("source_prompt_uri")
     if not prompt_uris or not all(can_update_prompt_uri(uri, username) for uri in prompt_uris):

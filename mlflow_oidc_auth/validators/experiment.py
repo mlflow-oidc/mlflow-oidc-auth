@@ -1,4 +1,5 @@
 import posixpath
+import re
 import urllib.parse
 import urllib.request
 from typing import Optional
@@ -203,16 +204,34 @@ def _names_trace_files(artifact_path: str) -> bool:
     return False
 
 
-def artifact_path_permission(artifact_path: Optional[str], username: str) -> Permission:
+def _may_contain_trace_files(artifact_path: str) -> bool:
+    """Whether the tree below an artifact path can hold trace files.
+
+    Any folder can, the experiment's own above all, but those inside the ``artifacts`` folder of a run
+    (32 hexadecimal digits) or a logged model (``m-`` and the same).
+    """
+    segments = _artifact_path_segments(artifact_path)
+    inside = any(s == "artifacts" and re.fullmatch(r"(m-)?[0-9a-f]{32}", before) for before, s in zip(segments, segments[1:]))
+    return not inside or _names_trace_files(artifact_path)
+
+
+def artifact_path_permission(artifact_path: Optional[str], username: str, *, whole_tree: bool = False) -> Permission:
     """The caller's permission on an artifact-proxy path: its experiment's, or that of its traces.
 
-    ``NO_PERMISSIONS`` for a path that names no existing experiment.
+    Parameters:
+        artifact_path: The path as the request gives it.
+        username: The authenticated user.
+        whole_tree: The request gives access to everything below the path, so trace files there count.
+
+    Returns:
+        The permission; ``NO_PERMISSIONS`` for a path that names no existing experiment.
     """
     experiment_id = _experiment_id_from_artifact_path(artifact_path) if artifact_path else None
     if experiment_id is None or get_artifact_experiment(experiment_id) is None:
         return NO_PERMISSIONS
     result = effective_experiment_permission(experiment_id, username)
-    return result.trace_permission if _names_trace_files(artifact_path) else result.permission
+    reaches_traces = _may_contain_trace_files if whole_tree else _names_trace_files
+    return result.trace_permission if reaches_traces(artifact_path) else result.permission
 
 
 def _strip_file_scheme(artifact_path: str) -> str:

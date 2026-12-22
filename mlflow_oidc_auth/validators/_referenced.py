@@ -72,17 +72,18 @@ def referenced_logged_model(model_id: str):
         raise
 
 
-def referenced_run_permission(run_id: str, username: str) -> Permission:
-    """The permission ``username`` holds on the experiment of a referenced run.
+def referenced_run_permission(run_id: str, username: str, *, traces: bool = False) -> Permission:
+    """The permission ``username`` holds on the experiment of a referenced run, or on its traces.
 
     Reads only the run's experiment id, not the whole run (``get_run_experiment_id``).
 
     Parameters:
         run_id: The run the request references.
         username: The authenticated user.
+        traces: Whether the request acts on the traces of the run's experiment.
 
     Returns:
-        The experiment permission, or ``NO_PERMISSIONS`` when the run does not exist.
+        The permission on the experiment or its traces, or ``NO_PERMISSIONS`` when the run does not exist.
 
     Raises:
         MlflowException: For any tracking-store error other than "does not exist".
@@ -94,7 +95,8 @@ def referenced_run_permission(run_id: str, username: str) -> Permission:
             logger.debug("Referenced run could not be resolved; denying")
             return NO_PERMISSIONS
         raise
-    return effective_experiment_permission(experiment_id, username).permission
+    result = effective_experiment_permission(experiment_id, username)
+    return result.trace_permission if traces else result.permission
 
 
 def referenced_logged_model_permission(model_id: str, username: str) -> Permission:

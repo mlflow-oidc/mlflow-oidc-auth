@@ -250,15 +250,9 @@ def _experiments_of_existing_traces(body: bytes, media_type: str | None, encodin
     """The experiments of the traces in an OTLP export that already exist."""
     from mlflow.server.handlers import _get_tracking_store
 
-    from mlflow_oidc_auth.validators._trace_storage import stored_in_own_folder
+    from mlflow_oidc_auth.validators._trace_storage import experiments_of_existing_traces
 
-    trace_ids = _otlp_trace_ids(body, media_type, encoding)
-    store = _get_tracking_store()
-    chunks = (trace_ids[i : i + _TRACE_LOOKUP_CHUNK] for i in range(0, len(trace_ids), _TRACE_LOOKUP_CHUNK))
-    infos = [info for chunk in chunks for info in store.batch_get_trace_infos(chunk)]
-    if not all(stored_in_own_folder(info, info.trace_id) for info in infos):
-        raise ValueError("a trace whose files are not in a folder of its own")
-    return {str(info.experiment_id) for info in infos}
+    return experiments_of_existing_traces(_get_tracking_store(), _otlp_trace_ids(body, media_type, encoding))
 
 
 def _get_otel_validator(path: str) -> Callable[[str, Request], Awaitable[bool]] | None:
@@ -286,7 +280,7 @@ def _get_otel_validator(path: str) -> Callable[[str, Request], Awaitable[bool]] 
         # An empty header names no run: MLflow links nothing then.
         run_ids = {run_id for run_id in request.headers.getlist("x-mlflow-run-id") if run_id}
         try:
-            if not all(referenced_run_permission(run_id, username).can_update for run_id in run_ids):
+            if not all(referenced_run_permission(run_id, username, traces=True).can_update for run_id in run_ids):
                 return False
             media_type = (request.headers.get("content-type") or "").split(";")[0].strip()
             if media_type not in _OTLP_MEDIA_TYPES:
@@ -367,6 +361,17 @@ def _job_id_from_path(path: str) -> str | None:
     return tail
 
 
+def _job_entity(job_id: str) -> Any:
+    """MLflow's record of a job, or None if it cannot be read."""
+    try:
+        from mlflow.server.jobs import get_job
+
+        return get_job(job_id)
+    except Exception:
+        logger.debug("Could not resolve job for authorization")
+        return None
+
+
 def _job_creator(job_id: str) -> str | None:
     """Return the username recorded as the creator of a job, or None if it cannot be resolved.
 
@@ -377,14 +382,19 @@ def _job_creator(job_id: str) -> str | None:
         The creator's username; None if the job does not exist, has no recorded creator, or the
         lookup fails.
     """
-    try:
-        from mlflow.server.jobs import get_job
-
-        creator = getattr(get_job(job_id), "creator", None)
-    except Exception:
-        logger.debug("Could not resolve job creator for authorization")
-        return None
+    creator = getattr(_job_entity(job_id), "creator", None)
     return creator if isinstance(creator, str) and creator else None
+
+
+def _may_see_job(job_name: Any, params: Any, username: str) -> bool:
+    """Whether a job's result may be shown to its creator: not once its traces are out of their reach."""
+    from mlflow_oidc_auth.validators.job import can_read_traces_of_job
+
+    try:
+        return can_read_traces_of_job(job_name, params, username)
+    except Exception as e:
+        logger.warning("Could not check the traces of a job (%s); denying", type(e).__name__)
+        return False
 
 
 def _is_job_search(path: str, request: Request) -> bool:
@@ -397,7 +407,8 @@ def _get_job_validator(path: str) -> Callable[[str, Request], Awaitable[bool]]:
 
     Jobs carry no experiment scope on this API, so the recorded creator is the boundary, as in
     MLflow's own auth plugin: fetching or cancelling a job by id requires being its creator
-    (admins never reach the validator). A job that does not exist or has no recorded creator is
+    (admins never reach the validator), and for a job that works on traces still being allowed to
+    read them. A job that does not exist or has no recorded creator is
     denied. Searching jobs needs only authentication; the results are narrowed to the caller's
     own jobs after the handler runs. Submitting a job (``POST`` on the prefix) is authorized
     against the resources its params name (see ``validators.job_submission``). Any other method
@@ -417,7 +428,10 @@ def _get_job_validator(path: str) -> Callable[[str, Request], Awaitable[bool]]:
                 return False
             return can_submit_job(payload, username)
         creator = _job_creator(job_id)
-        return creator is not None and creator == username
+        if creator is None or creator != username:
+            return False
+        job = _job_entity(job_id)
+        return _may_see_job(getattr(job, "job_name", None), getattr(job, "params", None), username)
 
     return validator
 
@@ -451,7 +465,7 @@ def _filter_job_search_response(username: str, body: bytes) -> bytes:
         else:
             job_id = job.get("job_id")
             creator = _job_creator(str(job_id)) if job_id else None
-        if creator is not None and creator == username:
+        if creator is not None and creator == username and _may_see_job(job.get("job_name"), job.get("params"), username):
             kept.append(job)
     data["jobs"] = kept
     return json.dumps(data).encode()
@@ -688,7 +702,6 @@ def _dispatches_to_flask_mount(request: Request) -> bool:
 _PLUGIN_PACKAGE = "mlflow_oidc_auth"
 _AUTHORIZATION_HEADER_METHODS = (AUTH_METHOD_BASIC, AUTH_METHOD_BEARER, AUTH_METHOD_WORKLOAD)
 _OTLP_MEDIA_TYPES = ("application/x-protobuf", "application/json")
-_TRACE_LOOKUP_CHUNK = 500
 _CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
 _MATCH_ANYTHING = re.compile(r"^.*$", re.DOTALL)
 _STANDARD_MATCHES = (APIRoute.matches, Route.matches, Mount.matches)

@@ -79,6 +79,11 @@ WRITES = [
     ("POST", f"{AJAX3}scorer/invoke", {"experiment_id": EXPERIMENT, "serialized_scorer": "{}", "trace_ids": [TRACE], "log_assessments": True}),
     ("POST", f"{AJAX3}genai/evaluate/invoke", {"experiment_id": EXPERIMENT, "trace_ids": [TRACE]}),
     ("PUT", f"{AJAX3}scorers/online-config", SCORER),
+    ("POST", f"{V3}scorers/register", {**SCORER, "serialized_scorer": "{}"}),
+    ("POST", f"{V2}experiments/delete-experiment-tag", {"experiment_id": EXPERIMENT, "key": "mlflow.latestOnlineScoring.trace.checkpoint"}),
+    ("POST", f"{V2}experiments/set-experiment-tag", {"experiment_id": EXPERIMENT, "key": "mlflow.latestOnlineScoring.trace.checkpoint", "value": "{}"}),
+    ("POST", f"{PROXY}mpu/complete/{FOLDER}", {"path": "traces.json"}),
+    ("POST", f"{PROXY}mpu/abort/{FOLDER}", {"path": "traces.json"}),
     ("POST", f"{V2}experiments/set-experiment-tag", {"experiment_id": EXPERIMENT, "key": "mlflow.trace.archiveNow", "value": "1"}),
     ("POST", f"{V2}experiments/set-experiment-tag", {"experiment_id": EXPERIMENT, "key": "MLFLOW.trace.archivalRetention", "value": "1d"}),
 ]
@@ -118,7 +123,7 @@ def allowed(monkeypatch):
     store.get_trace_info.side_effect = lambda trace_id: SimpleNamespace(
         trace_id=trace_id, experiment_id=EXPERIMENT, tags={"mlflow.artifactLocation": f"mlflow-artifacts:/{EXPERIMENT}/traces/{trace_id}/artifacts"}
     )
-    store.batch_get_trace_infos.return_value = []
+    store.batch_get_trace_infos.side_effect = lambda ids: [store.get_trace_info(t) for t in ids if t == TRACE]
     store.get_run.return_value = SimpleNamespace(info=SimpleNamespace(experiment_id=EXPERIMENT))
     store.get_experiment.return_value = SimpleNamespace(experiment_id=EXPERIMENT)
     from mlflow.exceptions import MlflowException
@@ -207,13 +212,15 @@ JOBS = [
     ("run_online_session_scorer", {"experiment_id": EXPERIMENT, "online_scorers": []}),
     ("invoke_issue_detection", {"experiment_id": EXPERIMENT, "trace_ids": [], "run_id": RUN}),
     ("invoke_issue_detection", {"experiment_id": EXPERIMENT, "filter_string": "x", "run_id": RUN}),
+    ("optimize_prompts", {"experiment_id": EXPERIMENT, "run_id": RUN, "prompt_uri": "prompts:/p/1"}),
     ("invoke_genai_evaluate", {"run_id": RUN, "trace_ids": [TRACE]}),
     ("invoke_genai_evaluate", {"run_id": RUN, "trace_ids": [], "experiment_id": EXPERIMENT}),
 ]
 
 
 @pytest.mark.parametrize("name, params", JOBS)
-def test_jobs_on_traces_need_update_on_them(allowed, name, params):
+def test_jobs_on_traces_need_update_on_them(allowed, monkeypatch, name, params):
+    monkeypatch.setattr("mlflow_oidc_auth.validators.job_submission.can_update_prompt_uri", lambda uri, username: True)
     submitted = []
     for traces in (None, READ, NO_PERMISSIONS):
         allowed.level["traces"] = traces
@@ -227,21 +234,25 @@ def test_the_result_of_a_prompt_optimization_job_is_not_about_traces(allowed, mo
     assert allowed(("GET", f"{AJAX3}jobs/j-1", None), NO_PERMISSIONS)
 
 
-@pytest.mark.parametrize("traces, expected", [(None, True), (READ, False), (NO_PERMISSIONS, False)])
-def test_ingestion_needs_update_on_the_traces(allowed, traces, expected):
+def _ingest(more_headers=()):
     from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
     from starlette.requests import Request
 
     export = ExportTraceServiceRequest()
     export.resource_spans.add().scope_spans.add().spans.add(trace_id=b"\x01" * 16, span_id=b"\x01" * 8, name="s")
-    allowed.level["traces"] = traces
 
     async def receive():
         return {"type": "http.request", "body": export.SerializeToString(), "more_body": False}
 
-    headers = [(b"x-mlflow-experiment-id", EXPERIMENT.encode()), (b"content-type", b"application/x-protobuf")]
+    headers = [(b"x-mlflow-experiment-id", EXPERIMENT.encode()), (b"content-type", b"application/x-protobuf"), *more_headers]
     scope = {"type": "http", "method": "POST", "path": "/v1/traces", "query_string": b"", "headers": headers}
-    assert asyncio.run(_get_otel_validator("/v1/traces")("alice@example.com", Request(scope, receive))) is expected
+    return asyncio.run(_get_otel_validator("/v1/traces")("alice@example.com", Request(scope, receive)))
+
+
+@pytest.mark.parametrize("traces, expected", [(None, True), (READ, False), (NO_PERMISSIONS, False)])
+def test_ingestion_needs_update_on_the_traces(allowed, traces, expected):
+    allowed.level["traces"] = traces
+    assert _ingest() is expected
 
 
 @pytest.mark.parametrize("traces, expected", [(None, True), (READ, False), (NO_PERMISSIONS, False)])
@@ -254,9 +265,48 @@ def test_a_gateway_endpoint_may_not_log_usage_to_limited_traces(allowed, traces,
 @pytest.mark.parametrize("traces, expected", [(None, True), (READ, True), (NO_PERMISSIONS, False)])
 def test_a_model_version_may_not_be_made_from_hidden_trace_files(allowed, traces, expected):
     allowed.level["traces"] = traces
+    containing = [FOLDER, EXPERIMENT, f"{EXPERIMENT}/", f"{EXPERIMENT}/deeper", f"{EXPERIMENT}/x/artifacts", f"workspaces/w/{EXPERIMENT}"]
+    containing += [f"{EXPERIMENT}/{RUN}", f"{EXPERIMENT}/%2e", f"{EXPERIMENT}/{RUN}/artifacts/traces/{TRACE}/artifacts"]
+    harmless = [
+        f"{EXPERIMENT}/{RUN}/artifacts/m",
+        f"{EXPERIMENT}/{RUN}/artifacts",
+        f"{EXPERIMENT}/models/m-{RUN}/artifacts",
+        f"workspaces/w/{EXPERIMENT}/{RUN}/artifacts/m",
+    ]
     with mlflow_app.test_request_context("/"):
-        assert (_classify_sources([f"mlflow-artifacts:/{FOLDER}"], "alice@example.com", False) is not None) is expected
-        assert _classify_sources([f"mlflow-artifacts:/{EXPERIMENT}/{RUN}/artifacts/m"], "alice@example.com", False) is not None
+        for path in containing:
+            assert (_classify_sources([f"mlflow-artifacts:/{path}"], "alice@example.com", False) is not None) is expected, path
+        for path in harmless:
+            assert _classify_sources([f"mlflow-artifacts:/{path}"], "alice@example.com", False) is not None, path
+
+
+def test_a_link_to_more_traces_than_mlflow_takes_is_refused_unread(allowed):
+    assert not allowed(("POST", f"{V2}traces/link-to-run", {"run_id": RUN, "trace_ids": [f"tr-{i}" for i in range(101)]}), None)
+
+
+@pytest.mark.parametrize("own, other, expected", [(None, None, True), (None, READ, False), (READ, None, False)])
+def test_ingestion_checks_the_experiment_of_the_run_it_links_to(allowed, monkeypatch, own, other, expected):
+    levels = {EXPERIMENT: own, "8": other}
+    for module in ("mlflow_oidc_auth.utils", "mlflow_oidc_auth.validators._referenced"):
+        monkeypatch.setattr(f"{module}.effective_experiment_permission", lambda e, u: PermissionResult(EDIT, "user", levels[str(e)]))
+    monkeypatch.setattr("mlflow_oidc_auth.validators._referenced.get_run_experiment_id", lambda store, run_id: "8")
+    assert _ingest([(b"x-mlflow-run-id", RUN.encode())]) is expected
+
+
+@pytest.mark.parametrize(
+    "name, traces, expected",
+    [("invoke_scorer", None, 1), ("invoke_scorer", READ, 1), ("invoke_scorer", NO_PERMISSIONS, 0), ("optimize_prompts", NO_PERMISSIONS, 1)],
+)
+def test_a_job_creator_loses_results_about_hidden_traces(allowed, monkeypatch, name, traces, expected):
+    from mlflow_oidc_auth.middleware import fastapi_permission_middleware as middleware
+
+    allowed.level["traces"] = traces
+    params = {"experiment_id": EXPERIMENT}
+    job = SimpleNamespace(creator="alice@example.com", job_name=name, params=json.dumps(params))
+    monkeypatch.setattr("mlflow.server.jobs.get_job", lambda job_id: job)
+    assert asyncio.run(middleware._get_job_validator("/ajax-api/3.0/jobs/j-1")("alice@example.com", None)) is bool(expected)
+    body = json.dumps({"jobs": [{"job_id": "j-1", "creator": "alice@example.com", "job_name": name, "params": params}]}).encode()
+    assert len(json.loads(middleware._filter_job_search_response("alice@example.com", body))["jobs"]) == expected
 
 
 def test_a_trace_that_does_not_exist_can_be_linked(allowed):

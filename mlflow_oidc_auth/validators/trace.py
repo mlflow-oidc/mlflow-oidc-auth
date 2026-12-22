@@ -5,6 +5,7 @@ from mlflow.server.handlers import _get_tracking_store
 
 from mlflow_oidc_auth.utils import all_source_values, effective_experiment_permission, get_run_experiment_id, request_body_dict
 from mlflow_oidc_auth.validators._trace_storage import (
+    experiments_of_existing_traces,
     is_one_segment,
     mlflow_drops_storage_tags,
     names_storage_tag,
@@ -213,21 +214,22 @@ def validate_can_update_trace_from_run_id(username: str) -> bool:
 
 
 def _named_traces_readable(username: str) -> bool:
-    """READ on every trace a LinkTracesToRun names. One that does not exist has nothing to protect."""
-    from mlflow.exceptions import MlflowException
+    """READ on every trace a LinkTracesToRun names. One that does not exist has nothing to protect.
 
-    for trace_id in _all_trace_ids_from_batch():
-        try:
-            experiment_id = _experiment_for_trace(trace_id)
-        except MlflowException as e:
-            if e.error_code == "RESOURCE_DOES_NOT_EXIST":
-                continue
-            return False
-        except Exception:
-            return False
-        if not effective_experiment_permission(experiment_id, username).trace_permission.can_read:
-            return False
-    return True
+    More traces than MLflow links in one request are refused before they are looked up.
+    """
+    from mlflow.store.tracking import MAX_TRACE_LINKS_PER_REQUEST
+
+    trace_ids = list(dict.fromkeys(_all_trace_ids_from_batch()))
+    if not trace_ids:
+        return True
+    if len(trace_ids) > MAX_TRACE_LINKS_PER_REQUEST or not all(isinstance(t, str) for t in trace_ids):
+        return False
+    try:
+        experiment_ids = experiments_of_existing_traces(_get_tracking_store(), trace_ids)
+    except Exception:
+        return False
+    return all(effective_experiment_permission(e, username).trace_permission.can_read for e in experiment_ids)
 
 
 def _start_trace_v3_trace_infos() -> list:

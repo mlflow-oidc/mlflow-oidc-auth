@@ -7,7 +7,7 @@ params name, so a non-admin submission is authorized against them, per job funct
 * every experiment the job writes to, directly or through a run or trace it names, needs
   UPDATE, as does a prompt the job registers a new version of; an evaluation dataset the job
   only reads needs READ on its experiments;
-* a job that scores or analyzes traces needs that UPDATE on the experiment's traces, which a grant
+* a job that scores, analyzes or logs traces needs that UPDATE on the experiment's traces, which a grant
   can limit (#553);
 * a trace, run or dataset that cannot be resolved denies;
 * a gateway endpoint named as the model needs USE;
@@ -60,12 +60,6 @@ def _id(value: Any) -> str:
 def _ids(value: Any) -> list[str]:
     _require(isinstance(value, list))
     return [_id(v) for v in value]
-
-
-def _update_on_experiment(experiment_id: Any, username: str) -> str:
-    experiment_id = _id(experiment_id)
-    _require(permission_on_all_experiments([experiment_id], username).can_update)
-    return experiment_id
 
 
 def _update_on_experiment_traces(experiment_id: Any, username: str) -> str:
@@ -158,7 +152,8 @@ def _check_genai_evaluate(params: dict[str, Any], username: str) -> None:
 
 
 def _check_optimize_prompts(params: dict[str, Any], username: str) -> None:
-    _update_on_experiment(params.get("experiment_id"), username)
+    # The job logs a trace of each prompt it tries.
+    _update_on_experiment_traces(params.get("experiment_id"), username)
     _update_on_run(params.get("run_id"), username)
     # The job registers the optimized template as a new version of this prompt.
     _require(can_update_prompt_uri(params.get("prompt_uri"), username))

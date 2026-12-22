@@ -24,14 +24,14 @@ from mlflow_oidc_auth.validators._experiment_scope import permission_on_all_expe
 logger = get_logger()
 
 
-def _experiment_of_job(job: Any) -> str | None:
+def _experiment_of_job(params: Any) -> str | None:
     """The experiment a job runs in, or None if it cannot be resolved.
 
     Taken from ``params["experiment_id"]``, else from the run in ``params["run_id"]``: on
     MLflow 3.14 an evaluation job records only its run, not its experiment.
     """
     try:
-        params = json.loads(job.params or "{}")
+        params = json.loads(params or "{}") if not isinstance(params, dict) else params
     except Exception:
         logger.debug("Could not resolve job for authorization")
         return None
@@ -47,10 +47,37 @@ def _experiment_of_job(job: Any) -> str | None:
     return None
 
 
+#: MLflow's job functions whose result can quote the traces they work on.
+_TRACE_JOBS = frozenset(
+    {
+        "invoke_scorer",
+        "run_online_trace_scorer",
+        "run_online_session_scorer",
+        "invoke_issue_detection",
+        "scheduled_issue_detection",
+        "invoke_genai_evaluate",
+    }
+)
+
+
+def can_read_traces_of_job(job_name: Any, params: Any, username: str) -> bool:
+    """Whether ``username`` may read the traces a job works on; True for a job that works on none.
+
+    Parameters:
+        job_name: The job function.
+        params: Its parameters, as an object or as the JSON text MLflow stores.
+        username: The authenticated user.
+    """
+    if job_name not in _TRACE_JOBS:
+        return True
+    experiment_id = _experiment_of_job(params)
+    return experiment_id is not None and trace_permission_on_all_experiments([experiment_id], username).can_read
+
+
 def _job_permission(username: str, *, result: bool) -> Permission:
     """The permission on every job named; with ``result``, on the traces its result can quote.
 
-    Only a prompt optimization job works on no trace.
+    The result of a prompt optimization job only names a prompt.
     """
     # The path parameter MLflow dispatches on, plus any job_id in the query string or body.
     permissions = []
@@ -60,7 +87,7 @@ def _job_permission(username: str, *, result: bool) -> Permission:
         except Exception:
             logger.debug("Could not resolve job for authorization")
             return NO_PERMISSIONS
-        experiment_id = _experiment_of_job(job)
+        experiment_id = _experiment_of_job(job.params)
         if experiment_id is None:
             return NO_PERMISSIONS
         quotes_traces = result and getattr(job, "job_name", None) != "optimize_prompts"
