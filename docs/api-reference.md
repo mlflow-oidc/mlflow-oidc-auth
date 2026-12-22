@@ -322,6 +322,7 @@ without one, would get.
   "resource_id": "churn",
   "scorer_name": null,
   "permission": "EDIT",
+  "traces_permission": null,
   "source": "group-regex",
   "groups": ["data-science"],
   "pattern": "^churn",
@@ -331,6 +332,8 @@ without one, would get.
 }
 ```
 
+- `traces_permission` is what the user may do with an experiment's traces, after any
+  [trace limit](permissions#limiting-access-to-traces). It is `null` for every other resource.
 - `source` is `user`, `group`, `regex`, `group-regex`, `workspace` (no grant on the resource itself, so
   the user's permission on `workspace` applies), `default` (`DEFAULT_MLFLOW_PERMISSION`), `admin`
   (administrators are not restricted by grants) or `deactivated` (the user cannot sign in).
@@ -508,6 +511,8 @@ For each resource type, regex pattern permissions are also available:
   "priority": 1
 }
 ```
+
+**Trace limit:** experiment grants and experiment patterns also take an optional `traces_permission`: `INHERIT`, `READ` or `NO_PERMISSIONS`. Left out, a new grant gets `INHERIT` and an existing one keeps its value. A limit together with `MANAGE` is refused with `400`. See [Limiting access to traces](permissions#limiting-access-to-traces).
 
 **Pattern path segments:** `experiment-patterns`, `registered-models-patterns`, `prompts-patterns`, `scorer-patterns`, `gateways/endpoints-patterns`, `gateways/secrets-patterns`, `gateways/model-definitions-patterns`
 

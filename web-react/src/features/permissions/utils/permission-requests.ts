@@ -16,6 +16,7 @@ import type {
   PermissionLevel,
   PermissionType,
   RegexPermissionType,
+  TracesPermission,
 } from "../../../shared/types/entity";
 
 export type EntityKind = "user" | "group";
@@ -23,6 +24,8 @@ export type EntityKind = "user" | "group";
 /** The body of a grant on a resource. */
 export interface GrantBody {
   permission: PermissionLevel;
+  /** Experiments only. Left out, a grant keeps the trace limit it has. */
+  traces_permission?: TracesPermission;
 }
 
 /** The body of a regex (pattern) permission, to create one or to change one. */
@@ -30,6 +33,8 @@ export interface PatternBody {
   regex: string;
   priority: number;
   permission: PermissionLevel;
+  /** Experiments only. Left out, a pattern keeps the trace limit it has. */
+  traces_permission?: TracesPermission;
 }
 
 /**

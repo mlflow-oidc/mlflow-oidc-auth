@@ -36,6 +36,7 @@ import type {
   PermissionItem,
   PermissionLevel,
   ExperimentPermission,
+  TracesPermission,
 } from "../../../shared/types/entity";
 import type { ColumnConfig } from "../../../shared/types/table";
 import { useSearch } from "../../../core/hooks/use-search";
@@ -43,6 +44,7 @@ import { useAllExperiments } from "../../../core/hooks/use-all-experiments";
 import { useAllModels } from "../../../core/hooks/use-all-models";
 import { useAllPrompts } from "../../../core/hooks/use-all-prompts";
 import { GrantPermissionModal } from "./grant-permission-modal";
+import { traceLimitOf, tracesText } from "../../../shared/utils/trace-limit";
 import { Button } from "../../../shared/components/button";
 
 interface NormalPermissionsViewProps {
@@ -222,7 +224,12 @@ export const NormalPermissionsView = ({
     setEditingItem(null);
   };
 
-  const handleSavePermission = async (newPermission: PermissionLevel) => {
+  const handleSavePermission = async (
+    newPermission: PermissionLevel,
+    _regex?: string,
+    _priority?: number,
+    traces?: TracesPermission,
+  ) => {
     if (!entityName || !editingItem) return;
 
     setIsSaving(true);
@@ -240,7 +247,10 @@ export const NormalPermissionsView = ({
       const isCreate = !isTargetType;
       const method = isCreate ? "post" : "patch";
 
-      await requestPermission(target, method, { permission: newPermission });
+      await requestPermission(target, method, {
+        permission: newPermission,
+        traces_permission: traces,
+      });
 
       showToast(
         `Permission for ${editingItem.name} has been updated`,
@@ -258,6 +268,7 @@ export const NormalPermissionsView = ({
   const handleGrantPermission = async (
     identifier: string,
     permission: PermissionLevel,
+    traces?: TracesPermission,
   ) => {
     if (!entityName) return;
 
@@ -266,7 +277,7 @@ export const NormalPermissionsView = ({
       await requestPermission(
         { entityKind: "group", entityName, type, identifier },
         "post",
-        { permission },
+        { permission, traces_permission: traces },
       );
 
       const entityDisplayName =
@@ -314,6 +325,18 @@ export const NormalPermissionsView = ({
       ),
     },
     { header: "Permission", render: (item) => item.permission },
+    ...(type === "experiments"
+      ? [
+          {
+            header: "Traces",
+            render: (item: PermissionItem) =>
+              tracesText(
+                item.permission,
+                traceLimitOf(item, entityKind === "user"),
+              ),
+          },
+        ]
+      : []),
     { header: "Kind", render: (item) => item.kind },
     {
       header: "Actions",
@@ -422,6 +445,7 @@ export const NormalPermissionsView = ({
           username={entityName}
           type={type}
           isLoading={isSaving}
+          isEffective={entityKind === "user"}
           key={"id" in editingItem ? String(editingItem.id) : editingItem.name}
         />
       )}
@@ -429,9 +453,7 @@ export const NormalPermissionsView = ({
       <GrantPermissionModal
         isOpen={isGrantModalOpen}
         onClose={() => setIsGrantModalOpen(false)}
-        onSave={(identifier, permission) =>
-          handleGrantPermission(identifier, permission)
-        }
+        onSave={handleGrantPermission}
         title={`Grant ${
           type === "experiments"
             ? "experiment"

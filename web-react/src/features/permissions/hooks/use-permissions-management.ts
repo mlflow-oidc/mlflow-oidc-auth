@@ -6,6 +6,7 @@ import type {
   PermissionLevel,
   PermissionItem,
   PermissionType,
+  TracesPermission,
 } from "../../../shared/types/entity";
 
 interface UsePermissionsManagementProps {
@@ -29,12 +30,18 @@ export function usePermissionsManagement({
       name: item.name,
       permission: item.permission,
       kind: item.kind,
+      traces_permission: item.traces_permission,
     });
     setIsModalOpen(true);
   }, []);
 
   const handleSavePermission = useCallback(
-    async (newPermission: PermissionLevel) => {
+    async (
+      newPermission: PermissionLevel,
+      _regex?: string,
+      _priority?: number,
+      traces?: TracesPermission,
+    ) => {
       if (!editingItem) return;
 
       setIsSaving(true);
@@ -47,7 +54,7 @@ export function usePermissionsManagement({
             identifier: resourceId,
           },
           "patch",
-          { permission: newPermission },
+          { permission: newPermission, traces_permission: traces },
         );
 
         showToast(
@@ -98,6 +105,7 @@ export function usePermissionsManagement({
       name: string,
       permission: PermissionLevel,
       kind: "user" | "group" = "user",
+      traces?: TracesPermission,
     ) => {
       setIsSaving(true);
       try {
@@ -109,7 +117,7 @@ export function usePermissionsManagement({
             identifier: resourceId,
           },
           "post",
-          { permission },
+          { permission, traces_permission: traces },
         );
 
         showToast(`Permission for ${name} has been granted`, "success");

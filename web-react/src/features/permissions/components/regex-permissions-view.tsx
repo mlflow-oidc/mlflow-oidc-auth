@@ -23,12 +23,14 @@ import { EntityListTable } from "../../../shared/components/entity-list-table";
 import PageStatus from "../../../shared/components/page/page-status";
 import { SearchInput } from "../../../shared/components/search-input";
 import { IconButton } from "../../../shared/components/icon-button";
+import { traceLimitOf, tracesText } from "../../../shared/utils/trace-limit";
 import { Button } from "../../../shared/components/button";
 import { faEdit, faTrash, faPlus } from "@fortawesome/free-solid-svg-icons";
 import type {
   RegexPermissionType,
   PatternPermissionItem,
   PermissionLevel,
+  TracesPermission,
 } from "../../../shared/types/entity";
 import type { ColumnConfig } from "../../../shared/types/table";
 import { useSearch } from "../../../core/hooks/use-search";
@@ -142,6 +144,7 @@ export const RegexPermissionsView = ({
     newPermission: PermissionLevel,
     regex?: string,
     priority?: number,
+    traces?: TracesPermission,
   ) => {
     if (!entityName || !editingItem) return;
 
@@ -162,6 +165,7 @@ export const RegexPermissionsView = ({
           regex: regex ?? editingItem.regex,
           priority: priority ?? editingItem.priority,
           permission: newPermission,
+          traces_permission: traces,
         },
       );
 
@@ -185,6 +189,7 @@ export const RegexPermissionsView = ({
     regex: string,
     permission: PermissionLevel,
     priority: number,
+    traces?: TracesPermission,
   ) => {
     if (!entityName) return;
 
@@ -193,7 +198,7 @@ export const RegexPermissionsView = ({
       await requestPermission(
         { entityKind, entityName, type, isPattern: true },
         "post",
-        { regex, permission, priority },
+        { regex, permission, priority, traces_permission: traces },
       );
 
       showToast(`Regex rule "${regex}" has been added`, "success");
@@ -255,6 +260,15 @@ export const RegexPermissionsView = ({
         ]
       : []),
     { header: "Permission", render: (item) => item.permission },
+    ...(type === "experiments"
+      ? [
+          {
+            header: "Traces",
+            render: (item: PatternPermissionItem) =>
+              tracesText(item.permission, traceLimitOf(item)),
+          },
+        ]
+      : []),
     { header: "Priority", render: (item) => item.priority },
     {
       header: "Actions",

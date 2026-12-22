@@ -383,6 +383,34 @@ describe("RegexPermissionsView", () => {
     });
   });
 
+  it("sends the trace limit with a new experiment pattern", async () => {
+    vi.spyOn(httpModule, "http").mockResolvedValue({} as Response);
+    render(
+      <RegexPermissionsView
+        type="experiments"
+        entityKind="group"
+        entityName="readers"
+      />,
+    );
+    fireEvent.click(screen.getByText("Add Regex"));
+    fireEvent.change(screen.getByLabelText(/^Regex/), {
+      target: { value: ".*" },
+    });
+    fireEvent.change(screen.getByLabelText("Traces"), {
+      target: { value: "NO_PERMISSIONS" },
+    });
+    fireEvent.click(screen.getByText("Save"));
+
+    await waitFor(() => expect(httpModule.http).toHaveBeenCalled());
+    const [, request] = vi.mocked(httpModule.http).mock.calls[0];
+    expect(JSON.parse(request?.body as string)).toEqual({
+      regex: ".*",
+      permission: "READ",
+      priority: 100,
+      traces_permission: "NO_PERMISSIONS",
+    });
+  });
+
   it("with workspaces enabled, shows the workspace each pattern applies in", () => {
     render(
       <RegexPermissionsView

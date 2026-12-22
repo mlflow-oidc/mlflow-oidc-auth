@@ -90,9 +90,27 @@ describe("NormalPermissionsView", () => {
   };
 
   const mockExpPermissions: ExperimentPermission[] = [
-    { name: "item1", permission: "READ", kind: "user", id: "id1" },
-    { name: "item2", permission: "MANAGE", kind: "service-account", id: "id2" },
-    { name: "fallback", permission: "READ", kind: "fallback", id: "f1" },
+    {
+      name: "item1",
+      permission: "READ",
+      kind: "user",
+      id: "id1",
+      traces_permission: "READ",
+    },
+    {
+      name: "item2",
+      permission: "MANAGE",
+      kind: "service-account",
+      id: "id2",
+      traces_permission: "MANAGE",
+    },
+    {
+      name: "fallback",
+      permission: "READ",
+      kind: "fallback",
+      id: "f1",
+      traces_permission: "NO_PERMISSIONS",
+    },
   ];
 
   const mockModelPermissions: ModelPermission[] = [
@@ -495,6 +513,43 @@ describe("NormalPermissionsView", () => {
         expect.stringContaining("Failed"),
         "error",
       );
+    });
+  });
+
+  it("sends the trace limit with an experiment's grant", async () => {
+    vi.spyOn(httpModule, "http").mockResolvedValue({} as Response);
+    render(
+      <NormalPermissionsView
+        type="experiments"
+        entityKind="user"
+        entityName="user1"
+      />,
+    );
+    // The grants shown are what the user ends up with: READ with traces READ has no limit.
+    const traces = screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => row.children[2].textContent);
+    expect(traces).toEqual([
+      "Follows experiment",
+      "Follows experiment",
+      "No access",
+    ]);
+
+    fireEvent.click(screen.getAllByTitle("Edit permission")[0]);
+    fireEvent.change(screen.getByLabelText("Permission Level*"), {
+      target: { value: "EDIT" },
+    });
+    fireEvent.change(screen.getByLabelText("Traces"), {
+      target: { value: "READ" },
+    });
+    fireEvent.click(screen.getByText("Ok"));
+
+    await waitFor(() => expect(httpModule.http).toHaveBeenCalled());
+    const [, request] = vi.mocked(httpModule.http).mock.calls[0];
+    expect(JSON.parse(request?.body as string)).toEqual({
+      permission: "EDIT",
+      traces_permission: "READ",
     });
   });
 

@@ -373,6 +373,39 @@ A conversation can only be continued by the user who started it on an MLflow tha
 MLflow itself refuses its assistant's routes to callers that are not on localhost unless
 `MLFLOW_ENABLE_REMOTE_ASSISTANT` is set and the selected provider allows remote use.
 
+## Limiting access to traces
+
+Traces often hold prompts, answers and user data. An experiment grant can give people the experiment
+without its traces. Each of the four kinds of experiment grant (user, group, user pattern, group
+pattern) carries a **Traces** setting, `traces_permission` in the API:
+
+| Value | In the admin UI | What the grant allows on traces |
+|---|---|---|
+| `INHERIT` (default) | Follows experiment | The same as on the experiment |
+| `READ` | Read only | At most `READ`, even with `EDIT` on the experiment |
+| `NO_PERMISSIONS` | No access | Nothing: they can neither open nor log traces |
+
+- **It only narrows.** Nobody gets the traces of an experiment they cannot read.
+- **`MANAGE` cannot be limited**, because a manager could remove the limit. The API refuses a limit on
+  a `MANAGE` grant. Administrators are never limited either.
+- **An update that leaves the setting out keeps it**, so a client that does not know it cannot reopen
+  traces. A limit kept this way on a grant raised to `MANAGE` has no effect until it is lowered again.
+- **The limit comes from the [source](#permission-sources) that decides the experiment.** If several
+  groups or equal-priority patterns decide together, the trace level follows the same rule as the
+  permission: `NO_PERMISSIONS` wins, otherwise the most capable. With `EDIT` limited to `READ` through
+  one group and unlimited `EDIT` through another, a user can edit traces.
+- **To limit someone whose access comes from the workspace**, give their group a pattern grant on `.*`
+  in that workspace. It replaces the workspace permission on those experiments, so give it the
+  experiment level they should keep.
+
+> **What it does not hide.** Text copied out of traces follows the experiment: evaluation result files
+> saved with a run, evaluation dataset records, and issues found in traces. A model version made from
+> trace files before the limit was set stays readable too.
+
+> **Finish an upgrade before setting the first limit.** A server still on an older version ignores
+> limits. Downgrading the database below the release that added them turns every limited grant into
+> `NO_PERMISSIONS` on the whole experiment, rather than reopening its traces.
+
 ## Experiment-scoped GenAI routes
 
 These MLflow routes have no permission record of their own. They take their permission from
@@ -831,7 +864,8 @@ workspace. `RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS=true` (default `false`) closes 
   a missing grantee. So a deny grant for an outsider can only be created by an admin.
 - An update (`PATCH`) that does not raise a grant (lowering it, keeping its level, or setting
   `NO_PERMISSIONS`) is allowed even for a grantee outside the workspace, so an owner can narrow a grant
-  that already reaches beyond it. Raising it stays refused. This only reveals principals that already hold a
+  that already reaches beyond it. Raising it, or loosening its [trace limit](#limiting-access-to-traces), stays
+  refused. This only reveals principals that already hold a
   grant on that resource, which the `MANAGE` holder can list anyway.
 - It covers experiments, scorers, registered models, prompts, MCP servers and skills, for users and
   groups, on both create (`POST`) and update (`PATCH`). Admins are not restricted, deletes are never
