@@ -727,6 +727,7 @@ class UserRepository:
                 SqlMCPServerPermission,
                 SqlRegisteredModelPermission,
                 SqlRegisteredModelRegexPermission,
+                SqlRoleAssignment,
                 SqlScorerPermission,
                 SqlScorerRegexPermission,
                 SqlSkillPermission,
@@ -785,6 +786,9 @@ class UserRepository:
             # Workspace permissions
             session.query(SqlWorkspacePermission).filter(SqlWorkspacePermission.user_id == user_id).delete(synchronize_session=False)
             session.query(SqlWorkspaceRegexPermission).filter(SqlWorkspaceRegexPermission.user_id == user_id).delete(synchronize_session=False)
+
+            # Roles given to the user (the roles stay)
+            session.query(SqlRoleAssignment).filter(SqlRoleAssignment.user_id == user_id).delete(synchronize_session=False)
 
             # Group memberships
             session.query(SqlUserGroup).filter(SqlUserGroup.user_id == user_id).delete(synchronize_session=False)

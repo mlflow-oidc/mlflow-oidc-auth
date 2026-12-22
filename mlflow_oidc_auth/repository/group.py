@@ -35,7 +35,7 @@ from sqlalchemy.exc import IntegrityError, MultipleResultsFound, NoResultFound
 from sqlalchemy.orm import Session
 
 from mlflow_oidc_auth.config import config
-from mlflow_oidc_auth.db.models import SqlGroup, SqlUser, SqlUserGroup
+from mlflow_oidc_auth.db.models import SqlGroup, SqlRoleAssignment, SqlUser, SqlUserGroup
 from mlflow_oidc_auth.entities import User
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.permission_kinds import GrantKind
@@ -319,6 +319,7 @@ class GroupRepository:
         with self._Session(read_only=False) as session:
             try:
                 grp = session.query(SqlGroup).filter(SqlGroup.group_name == group_name).one()
+                session.query(SqlRoleAssignment).filter(SqlRoleAssignment.group_id == grp.id).delete(synchronize_session=False)
                 session.delete(grp)
                 session.flush()
             except NoResultFound:
@@ -914,6 +915,7 @@ class GroupRepository:
                     SqlSkillGroupPermission,
                     SqlWorkspaceGroupPermission,
                     SqlWorkspaceGroupRegexPermission,
+                    SqlRoleAssignment,
                 ):
                     count = session.query(model).filter(model.group_id == group_id).delete(synchronize_session=False)
                     if count:

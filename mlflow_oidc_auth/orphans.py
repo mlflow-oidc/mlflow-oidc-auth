@@ -582,9 +582,27 @@ def _more_permissive(a: Optional[str], b: str) -> str:
     return b if get_permission(b).priority > get_permission(a).priority else a
 
 
+def _role_patterns(ctx: _Context, spec: GrantKind) -> List[Tuple[bool, Any]]:
+    """``[(is a prompt pattern, pattern), ...]`` of every role held by a group or another active user."""
+    from sqlalchemy import and_, or_, select
+
+    from mlflow_oidc_auth.db.models import SqlRoleAssignment, SqlUser
+    from mlflow_oidc_auth.repository.role import ROLE_RESOURCE_TYPES, RoleRepository
+
+    others = select(SqlUser.id).where(and_(SqlUser.active == true(), SqlUser.id != ctx.user_id))
+    holders = or_(SqlRoleAssignment.group_id.isnot(None), SqlRoleAssignment.user_id.in_(others))
+    kinds = [kind for kind in permission_kinds.resource_kinds() if kind.name in ROLE_RESOURCE_TYPES and spec.name in (kind.name, kind.shares_tables_of)]
+    return [
+        (kind.name == permission_kinds.PROMPT.name, pattern)
+        for kind in kinds
+        for pattern in RoleRepository.patterns_in_session(ctx.session, kind.name, holders)
+    ]
+
+
 def _holders(ctx: _Context, spec: GrantKind, mine: Set[Tuple[str, ...]]) -> List[_Holder]:
     """Other active users who might resolve to ``MANAGE`` on something in ``mine``, with every grant
-    that could decide their permission. Six statements plus the shared membership read.
+    that could decide their permission. Seven statements plus the shared membership read; eight for
+    registered models, whose prompts are a type of their own in a role.
 
     Candidates hold a direct ``MANAGE`` grant on one of ``mine``, belong to a group that does, or
     have a ``MANAGE`` pattern of their own or through a group. Anyone else cannot reach ``MANAGE``
@@ -630,6 +648,12 @@ def _holders(ctx: _Context, spec: GrantKind, mine: Set[Tuple[str, ...]]) -> List
         for row in ctx.session.query(spec.group_regex_model.group_id, *_rule_columns(spec.group_regex_model)).all():
             if row.group_id in managed:
                 per_group[row.group_id][_prompt_flag(row)].append(row)
+
+    for prompt, pattern in _role_patterns(ctx, spec):
+        if pattern.user_id is not None:
+            own[pattern.user_id][prompt].append(pattern)
+        elif pattern.group_id in managed:
+            per_group[pattern.group_id][prompt].append(pattern)
 
     def has_manage(rules_by_flag) -> bool:
         return any(r.permission == MANAGE for rules in rules_by_flag.values() for r in rules)

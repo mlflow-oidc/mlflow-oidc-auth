@@ -1,7 +1,7 @@
 import functools
 import os
 from datetime import datetime
-from typing import Dict, Iterable, List, Optional, Tuple, Union
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 import sqlalchemy
 from sqlalchemy.engine import make_url
@@ -36,6 +36,7 @@ from mlflow_oidc_auth.entities.gateway_model_definition import (
     GatewayModelDefinitionGroupRegexPermission,
 )
 from mlflow_oidc_auth.entities.gateway_secret import GatewaySecretGroupRegexPermission
+from mlflow_oidc_auth.entities.role import Role, RoleGrant, RolePattern
 from mlflow_oidc_auth.entities.workspace_rule import RuleGrantChange, WorkspaceGroupRule
 from mlflow_oidc_auth.permission_kinds import GrantKind
 from mlflow_oidc_auth.repository import (
@@ -87,6 +88,7 @@ from mlflow_oidc_auth.repository.workspace_regex_permission import (
 from mlflow_oidc_auth.repository.workspace_group_regex_permission import (
     WorkspaceGroupRegexPermissionRepository,
 )
+from mlflow_oidc_auth.repository.role import RoleRepository
 from mlflow_oidc_auth.repository.workspace_rule import WorkspaceGroupRuleRepository
 from mlflow_oidc_auth.repository.user_token import TokenCandidate, TokenCheck
 
@@ -179,6 +181,7 @@ class SqlAlchemyStore:
         self.workspace_regex_permission_repo = WorkspaceRegexPermissionRepository(self.ManagedSessionMaker)
         self.workspace_group_regex_permission_repo = WorkspaceGroupRegexPermissionRepository(self.ManagedSessionMaker)
         self.workspace_group_rule_repo = WorkspaceGroupRuleRepository(self.ManagedSessionMaker)
+        self.role_repo = RoleRepository(self.ManagedSessionMaker)
 
         # Outside any request: the failed-credential path then finds the answer already cached.
         self.user_token_repo.warm_legacy_flag()
@@ -1731,8 +1734,8 @@ class SqlAlchemyStore:
         """Delete every permission recorded for a workspace.
 
         Used for cascade-delete when a workspace is removed: the user and group workspace grants,
-        and the grants on the workspace's registered models, prompts, gateway resources, MCP servers and skills — which
-        would otherwise come back to life on a same-named resource in a workspace later created
+        the grants on the workspace's registered models, prompts, gateway resources, MCP servers and skills, and the
+        roles defined in it — which would otherwise come back to life on a same-named resource in a workspace later created
         under the same name.
 
         Parameters:
@@ -1743,6 +1746,7 @@ class SqlAlchemyStore:
         """
         # One transaction: a failure part way must not leave grants behind that a workspace later
         # created under the same name would bring back to life.
+        from mlflow_oidc_auth.db.models import SqlRole
         from mlflow_oidc_auth.permission_kinds import table_owning_kinds
         from mlflow_oidc_auth.utils.grant_workspace import workspace_scoped_grant_tables, workspace_scoped_pattern_tables
 
@@ -1751,7 +1755,55 @@ class SqlAlchemyStore:
         models = [model for kind in table_owning_kinds() if kind.workspace_level for model in (kind.user_model, kind.group_model)]
         models += [model for model, *_ in workspace_scoped_grant_tables()] + list(workspace_scoped_pattern_tables())
         with self.ManagedSessionMaker(read_only=False) as session:
-            return sum(session.query(model).filter(model.workspace == workspace).delete(synchronize_session=False) for model in models)
+            deleted = sum(session.query(model).filter(model.workspace == workspace).delete(synchronize_session=False) for model in models)
+            roles = [role_id for (role_id,) in session.query(SqlRole.id).filter(SqlRole.workspace == workspace)]
+            return deleted + self.role_repo.delete_rows(session, roles)
+
+    # -- Named roles (issue #553) --
+
+    def create_role(self, *, name: str, description: Optional[str], workspace: str, created_by: Optional[str]) -> Role:
+        """Create a role without grants. See :meth:`RoleRepository.create`."""
+        return self.role_repo.create(name=name, description=description, workspace=workspace, created_by=created_by)
+
+    def get_role(self, role_id: int) -> Role:
+        """One role with its grants and holders; ``RESOURCE_DOES_NOT_EXIST`` for an unknown id."""
+        return self.role_repo.get(role_id)
+
+    def list_roles(self, *, username: Optional[str] = None, group_name: Optional[str] = None) -> List[Role]:
+        """Every role, or those given to one user or one group directly."""
+        return self.role_repo.list(username=username, group_name=group_name)
+
+    def update_role(self, role_id: int, fields: dict) -> Role:
+        """Change a role's name or description, neither of which grants anything."""
+        return self.role_repo.update(role_id, fields)
+
+    def delete_role(self, role_id: int) -> Role:
+        """Delete a role, its grants and its assignments; returns what it was."""
+        return self.role_repo.delete(role_id)
+
+    def create_role_grant(self, role_id: int, **fields) -> RoleGrant:
+        """Add a pattern grant to a role. See :meth:`RoleRepository.add_grant`."""
+        return self.role_repo.add_grant(role_id, **fields)
+
+    def update_role_grant(self, role_id: int, grant_id: int, fields: dict) -> Tuple[RoleGrant, RoleGrant]:
+        """Change a role's grant; returns it as it was and as it is."""
+        return self.role_repo.update_grant(role_id, grant_id, fields)
+
+    def delete_role_grant(self, role_id: int, grant_id: int) -> RoleGrant:
+        """Remove a grant from a role; returns what it was."""
+        return self.role_repo.delete_grant(role_id, grant_id)
+
+    def assign_role(self, role_id: int, *, username: Optional[str] = None, group_name: Optional[str] = None) -> None:
+        """Give a role to one user or one group."""
+        self.role_repo.assign(role_id, username=username, group_name=group_name)
+
+    def unassign_role(self, role_id: int, *, username: Optional[str] = None, group_name: Optional[str] = None) -> None:
+        """Take a role from one user or one group."""
+        self.role_repo.unassign(role_id, username=username, group_name=group_name)
+
+    def list_role_patterns(self, resource_type: str, *, username: Optional[str] = None, group_ids: Sequence[int] = ()) -> List[RolePattern]:
+        """The role grants on one type held by a user directly and by groups: one statement."""
+        return self.role_repo.list_patterns(resource_type, username=username, group_ids=group_ids)
 
     # -- Workspace group rules (issue #418) --
     # The engine in mlflow_oidc_auth/workspace_rules.py decides; these store and apply. Grants a
@@ -2394,6 +2446,13 @@ _PERMISSION_CUD_METHODS = [
     "create_workspace_group_regex_permission",
     "update_workspace_group_regex_permission",
     "delete_workspace_group_regex_permission",
+    # Named roles: their grants are pattern grants of whoever holds them.
+    "delete_role",
+    "create_role_grant",
+    "update_role_grant",
+    "delete_role_grant",
+    "assign_role",
+    "unassign_role",
     # The DeleteWorkspace cascade calls this one (hooks/after_request.py). Without this
     # entry the permission cache kept serving grants whose kind was "workspace" after
     # the wipe.

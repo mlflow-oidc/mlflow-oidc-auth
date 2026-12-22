@@ -241,6 +241,15 @@ class _WorkspaceExists:
             raise WorkspaceStoreUnavailable(f"MLflow's workspace store failed: {type(exc).__name__}") from exc
 
 
+def workspace_exists(name: str) -> bool:
+    """Whether MLflow has a workspace called ``name``.
+
+    Raises:
+        WorkspaceStoreUnavailable: MLflow's workspace store could not answer.
+    """
+    return _WorkspaceExists()(name)
+
+
 class WorkspaceCheck(Protocol):
     """What :func:`evaluate` asks about a workspace. A plain ``Callable[[str], bool]`` also works; its
     misses are then all reported as :data:`REASON_MISSING_WORKSPACE`."""

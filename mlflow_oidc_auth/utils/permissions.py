@@ -53,8 +53,8 @@ _permission_cache: CacheBackend | None = None
 def _get_permission_cache() -> CacheBackend:
     """Get or create the permission resolution cache (lazy init).
 
-    "_v3": a decision on an experiment holds its trace permission since issue #553, so a replica
-    still on the old format never reads one, nor this one an old entry.
+    "_v4": a decision counts the user's roles since issue #553, so a replica that does not know them
+    never leaves this one a decision made without them.
     """
     global _permission_cache
     if _permission_cache is None:
@@ -62,7 +62,7 @@ def _get_permission_cache() -> CacheBackend:
             if _permission_cache is None:
                 ttl = getattr(config, "PERMISSION_CACHE_TTL_SECONDS", _PERMISSION_CACHE_DEFAULT_TTL)
                 # Validated once in config.py (positive int, default 10000).
-                _permission_cache = get_cache_backend("permissions_v3", maxsize=config.PERMISSION_CACHE_MAX_SIZE, ttl=ttl)
+                _permission_cache = get_cache_backend("permissions_v4", maxsize=config.PERMISSION_CACHE_MAX_SIZE, ttl=ttl)
     return _permission_cache
 
 
@@ -185,11 +185,13 @@ from mlflow_oidc_auth.utils.grant_context import (  # noqa: E402
     PERMISSION_REGISTRY,
     best_matching_regex,
     flush_grant_contexts,
+    group_patterns,
     invalidate_user_grant_contexts,
     load_grant_context,
     permission_cache_ttl,
     resolve,
     resolve_scorer,
+    user_patterns,
     walk_sources,
     workspace_fallback,
 )
@@ -466,40 +468,13 @@ def effective_registered_model_permission(model_name: str, user: str) -> Permiss
 # ---------------------------------------------------------------------------
 
 
-def _permission_new_experiment_sources_config(experiment_name: str, username: str) -> Dict[str, Callable[[], str]]:
+def _new_resource_sources_config(resource_type: str, name: str, username: str) -> Dict[str, Callable[[], str]]:
+    """The pattern sources of a resource about to be created, the patterns of the user's roles included."""
+    spec = PERMISSION_REGISTRY[resource_type]
+    label = f"new {resource_type} name"
     return {
-        "regex": lambda experiment_name=experiment_name, user=username: _match_regex_permission(
-            store.list_experiment_regex_permissions(user), experiment_name, "experiment name"
-        ),
-        "group-regex": lambda experiment_name=experiment_name, user=username: _match_regex_permission(
-            store.list_group_experiment_regex_permissions_for_groups_ids(store.get_groups_ids_for_user(user)),
-            experiment_name,
-            "experiment name",
-        ),
-    }
-
-
-def _permission_new_registered_model_sources_config(model_name: str, username: str) -> Dict[str, Callable[[], str]]:
-    return {
-        "regex": lambda model_name=model_name, user=username: _match_regex_permission(
-            store.list_registered_model_regex_permissions(user), model_name, "model name"
-        ),
-        "group-regex": lambda model_name=model_name, user=username: _match_regex_permission(
-            store.list_group_registered_model_regex_permissions_for_groups_ids(store.get_groups_ids_for_user(user)),
-            model_name,
-            "model name",
-        ),
-    }
-
-
-def _permission_new_prompt_sources_config(prompt_name: str, username: str) -> Dict[str, Callable[[], str]]:
-    return {
-        "regex": lambda prompt_name=prompt_name, user=username: _match_regex_permission(store.list_prompt_regex_permissions(user), prompt_name, "prompt name"),
-        "group-regex": lambda prompt_name=prompt_name, user=username: _match_regex_permission(
-            store.list_group_prompt_regex_permissions_for_groups_ids(store.get_groups_ids_for_user(user)),
-            prompt_name,
-            "prompt name",
-        ),
+        "regex": lambda: _match_regex_permission(user_patterns(store, spec, username), name, label),
+        "group-regex": lambda: _match_regex_permission(group_patterns(store, spec, store.get_groups_ids_for_user(username)), name, label),
     }
 
 
@@ -509,7 +484,7 @@ def effective_new_experiment_permission(experiment_name: str, user: str) -> Perm
     Name-based regex/group-regex only; a miss falls back to the workspace
     permission (workspaces on) or the global default (workspaces off).
     """
-    result = get_permission_from_store_or_default(_permission_new_experiment_sources_config(experiment_name, user))
+    result = get_permission_from_store_or_default(_new_resource_sources_config(EXPERIMENT, experiment_name, user))
     return _apply_workspace_fallback(result, user)
 
 
@@ -519,7 +494,7 @@ def effective_new_registered_model_permission(model_name: str, user: str) -> Per
     Name-based regex/group-regex only; a miss falls back to the workspace
     permission (workspaces on) or the global default (workspaces off).
     """
-    result = get_permission_from_store_or_default(_permission_new_registered_model_sources_config(model_name, user))
+    result = get_permission_from_store_or_default(_new_resource_sources_config(REGISTERED_MODEL, model_name, user))
     return _apply_workspace_fallback(result, user)
 
 
@@ -537,7 +512,7 @@ def effective_new_prompt_permission(prompt_name: str, user: str) -> PermissionRe
     Returns:
         The permission the user would hold on the new prompt.
     """
-    result = get_permission_from_store_or_default(_permission_new_prompt_sources_config(prompt_name, user))
+    result = get_permission_from_store_or_default(_new_resource_sources_config(PROMPT, prompt_name, user))
     return _apply_workspace_fallback(result, user)
 
 
