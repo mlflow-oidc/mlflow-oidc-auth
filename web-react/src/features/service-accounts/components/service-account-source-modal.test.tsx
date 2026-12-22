@@ -3,7 +3,6 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { ServiceAccountSourceModal } from "./service-account-source-modal";
 import * as service from "../services/service-account-source-service";
 import * as useToastModule from "../../../shared/components/toast/use-toast";
-import type { ToastContextType } from "../../../shared/components/toast/toast-context-val";
 
 vi.mock("../../../shared/components/toast/use-toast");
 vi.mock(
@@ -32,7 +31,7 @@ describe("ServiceAccountSourceModal", () => {
     vi.spyOn(useToastModule, "useToast").mockReturnValue({
       showToast: vi.fn(),
       removeToast: vi.fn(),
-    } as unknown as ToastContextType);
+    });
     vi.mocked(service.setServiceAccountSource).mockResolvedValue({
       username: "ci-bot",
       service_account_source: "ci",

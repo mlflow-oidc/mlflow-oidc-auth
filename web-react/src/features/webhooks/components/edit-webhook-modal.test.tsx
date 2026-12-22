@@ -27,7 +27,7 @@ describe("EditWebhookModal", () => {
     vi.spyOn(useToastModule, "useToast").mockReturnValue({
       showToast: mockShowToast,
       removeToast: vi.fn(),
-    } as unknown as ReturnType<typeof useToastModule.useToast>);
+    });
   });
 
   it("renders correctly with webhook data when open", async () => {

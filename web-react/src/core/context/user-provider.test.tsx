@@ -2,7 +2,6 @@ import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { UserProvider } from "./user-provider";
 import * as useCurrentUserModule from "../hooks/use-current-user";
-import type { CurrentUser } from "../../shared/types/user";
 
 vi.mock("../hooks/use-current-user");
 
@@ -17,7 +16,7 @@ describe("UserProvider", () => {
         id: 1,
         is_service_account: false,
         can_create_workspaces: false,
-      } as CurrentUser,
+      },
       isLoading: false,
       error: null,
       refresh: vi.fn(),

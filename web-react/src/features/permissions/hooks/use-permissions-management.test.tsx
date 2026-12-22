@@ -4,7 +4,6 @@ import { usePermissionsManagement } from "./use-permissions-management";
 import * as httpModule from "../../../core/services/http";
 import * as useToastModule from "../../../shared/components/toast/use-toast";
 import type { PermissionType } from "../../../shared/types/entity";
-import type { ToastContextType } from "../../../shared/components/toast/toast-context-val";
 import { getRuntimeConfig } from "../../../shared/services/runtime-config";
 
 vi.mock("../../../core/services/http");
@@ -30,7 +29,7 @@ describe("usePermissionsManagement", () => {
     vi.spyOn(useToastModule, "useToast").mockReturnValue({
       showToast: mockShowToast,
       removeToast: vi.fn(),
-    } as ToastContextType);
+    });
   });
 
   it("initializes with default state", () => {
@@ -153,7 +152,7 @@ describe("usePermissionsManagement", () => {
     combinations.forEach(({ type, kind, expectedUrl }) => {
       describe(`${type} - ${kind}`, () => {
         it(`successfully updates permission for ${type} ${kind}`, async () => {
-          vi.spyOn(httpModule, "http").mockResolvedValue({} as Response);
+          vi.spyOn(httpModule, "http").mockResolvedValue({});
           const { result } = renderHook(() =>
             usePermissionsManagement({
               resourceId: "id1",
@@ -181,7 +180,7 @@ describe("usePermissionsManagement", () => {
         });
 
         it(`successfully removes permission for ${type} ${kind}`, async () => {
-          vi.spyOn(httpModule, "http").mockResolvedValue({} as Response);
+          vi.spyOn(httpModule, "http").mockResolvedValue({});
           const { result } = renderHook(() =>
             usePermissionsManagement({
               resourceId: "id1",
@@ -205,7 +204,7 @@ describe("usePermissionsManagement", () => {
         });
 
         it(`successfully grants permission for ${type} ${kind}`, async () => {
-          vi.spyOn(httpModule, "http").mockResolvedValue({} as Response);
+          vi.spyOn(httpModule, "http").mockResolvedValue({});
           const { result } = renderHook(() =>
             usePermissionsManagement({
               resourceId: "id1",
@@ -262,7 +261,7 @@ describe("usePermissionsManagement", () => {
       gen_ai_gateway_enabled: false,
       workspaces_enabled: false,
     });
-    vi.spyOn(httpModule, "http").mockResolvedValue({} as Response);
+    vi.spyOn(httpModule, "http").mockResolvedValue({});
     const { result } = renderHook(() =>
       usePermissionsManagement({
         resourceId: "id1",

@@ -3,7 +3,6 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { useUserTokens } from "./use-user-tokens";
 import * as service from "../services/user-token-service";
 import * as useAuthModule from "../../../core/hooks/use-auth";
-import type { UseAuthResult } from "../../../core/hooks/use-auth";
 import * as workspaceContext from "../../../shared/context/use-workspace";
 import type { UserToken } from "../../../shared/types/user";
 import { _resetPageSizeForTests } from "../../../core/hooks/use-page-size";
@@ -29,7 +28,7 @@ describe("useUserTokens", () => {
     _resetPageSizeForTests();
     vi.spyOn(useAuthModule, "useAuth").mockReturnValue({
       isAuthenticated: true,
-    } as UseAuthResult);
+    });
     vi.spyOn(workspaceContext, "useSelectedWorkspace").mockReturnValue(null);
   });
 

@@ -3,7 +3,6 @@ import { renderHook, waitFor, act } from "@testing-library/react";
 import { useWebhooks } from "./use-webhooks";
 import * as webhookService from "../services/webhook-service";
 import * as useAuthModule from "./use-auth";
-import type { UseAuthResult } from "./use-auth";
 import * as workspaceContext from "../../shared/context/use-workspace";
 import type { Webhook } from "../../shared/types/entity";
 import { _resetPageSizeForTests } from "./use-page-size";
@@ -18,7 +17,7 @@ describe("useWebhooks", () => {
     _resetPageSizeForTests();
     vi.spyOn(useAuthModule, "useAuth").mockReturnValue({
       isAuthenticated: true,
-    } as UseAuthResult);
+    });
     vi.spyOn(workspaceContext, "useSelectedWorkspace").mockReturnValue(
       "default",
     );

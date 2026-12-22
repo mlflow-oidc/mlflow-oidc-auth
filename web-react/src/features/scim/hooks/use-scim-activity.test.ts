@@ -3,7 +3,6 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { useScimActivity, SCIM_ACTIVITY_PAGE_SIZE } from "./use-scim-activity";
 import * as service from "../services/scim-activity-service";
 import * as useAuthModule from "../../../core/hooks/use-auth";
-import type { UseAuthResult } from "../../../core/hooks/use-auth";
 import type {
   ScimActivityEntry,
   ScimActivityOutcome,
@@ -36,7 +35,7 @@ describe("useScimActivity", () => {
     vi.clearAllMocks();
     vi.spyOn(useAuthModule, "useAuth").mockReturnValue({
       isAuthenticated: true,
-    } as UseAuthResult);
+    });
   });
 
   it("loads the first page and then appends the next one", async () => {
@@ -167,7 +166,7 @@ describe("useScimActivity", () => {
   it("does not fetch when unauthenticated", () => {
     vi.spyOn(useAuthModule, "useAuth").mockReturnValue({
       isAuthenticated: false,
-    } as UseAuthResult);
+    });
     const fetchSpy = vi.spyOn(service, "fetchScimActivity");
     renderHook(() => useScimActivity(null));
     expect(fetchSpy).not.toHaveBeenCalled();

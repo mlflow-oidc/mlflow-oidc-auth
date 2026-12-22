@@ -4,7 +4,6 @@ import { useScimTokens } from "./use-scim-tokens";
 import * as scimTokenService from "../services/scim-token-service";
 import type { ScimToken } from "../../../shared/types/scim";
 import * as useAuthModule from "../../../core/hooks/use-auth";
-import type { UseAuthResult } from "../../../core/hooks/use-auth";
 import * as workspaceContext from "../../../shared/context/use-workspace";
 import { _resetPageSizeForTests } from "../../../core/hooks/use-page-size";
 
@@ -30,7 +29,7 @@ describe("useScimTokens", () => {
     _resetPageSizeForTests();
     vi.spyOn(useAuthModule, "useAuth").mockReturnValue({
       isAuthenticated: true,
-    } as UseAuthResult);
+    });
     vi.spyOn(workspaceContext, "useSelectedWorkspace").mockReturnValue(
       "default",
     );

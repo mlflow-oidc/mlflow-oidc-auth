@@ -75,7 +75,7 @@ describe("WebhooksPage", () => {
     vi.spyOn(useToastModule, "useToast").mockReturnValue({
       showToast: mockShowToast,
       removeToast: vi.fn(),
-    } as unknown as ReturnType<typeof useToastModule.useToast>);
+    });
   });
 
   it("renders the page title, webhooks table, and add button", () => {

@@ -64,10 +64,8 @@ describe("TrashPage", () => {
     vi.spyOn(useToastModule, "useToast").mockReturnValue({
       showToast: mockShowToast,
       removeToast: vi.fn(),
-    } as unknown as ReturnType<typeof useToastModule.useToast>);
-    vi.spyOn(useSearchModule, "useSearch").mockReturnValue(
-      defaultSearch as unknown as ReturnType<typeof useSearchModule.useSearch>,
-    );
+    });
+    vi.spyOn(useSearchModule, "useSearch").mockReturnValue(defaultSearch);
 
     vi.spyOn(
       useDeletedExperimentsModule,
@@ -144,7 +142,7 @@ describe("TrashPage", () => {
       ...defaultSearch,
       searchTerm: "Exp 1",
       submittedTerm: "Exp 1",
-    } as unknown as ReturnType<typeof useSearchModule.useSearch>);
+    });
 
     renderWithRouter();
     expect(

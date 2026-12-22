@@ -2,10 +2,12 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { McpConnectCard } from "./mcp-connect-card";
 
-const config = vi.hoisted(() => ({
-  mcp_path: "/ml/mcp" as string | null | undefined,
-  workspaces_enabled: false,
-}));
+const config = vi.hoisted(
+  (): {
+    mcp_path: string | null | undefined;
+    workspaces_enabled: boolean;
+  } => ({ mcp_path: "/ml/mcp", workspaces_enabled: false }),
+);
 vi.mock("../../../shared/context/use-runtime-config", () => ({
   useRuntimeConfig: () => config,
 }));

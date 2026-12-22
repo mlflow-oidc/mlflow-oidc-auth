@@ -326,15 +326,8 @@ export const RegexPermissionsView = ({
             </Button>
           </div>
           <EntityListTable
-            data={
-              filteredData as (PatternPermissionItem &
-                Record<string, unknown>)[]
-            }
-            columns={
-              permissionColumns as ColumnConfig<
-                PatternPermissionItem & Record<string, unknown>
-              >[]
-            }
+            data={filteredData}
+            columns={permissionColumns}
             searchTerm={submittedTerm}
           />
         </>

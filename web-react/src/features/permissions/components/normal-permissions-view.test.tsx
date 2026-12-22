@@ -32,9 +32,7 @@ import type {
   PermissionType,
   ExperimentPermission,
   ModelPermission,
-  ExperimentListItem,
 } from "../../../shared/types/entity";
-import type { ToastContextType } from "../../../shared/components/toast/toast-context-val";
 import { getRuntimeConfig } from "../../../shared/services/runtime-config";
 import { CHOOSE_WORKSPACE_TITLE } from "../hooks/use-grant-workspace-scope";
 import { workspaceScopeWrapper } from "../../../tests/workspace-scope-wrapper";
@@ -127,7 +125,7 @@ describe("NormalPermissionsView", () => {
     vi.spyOn(useToastModule, "useToast").mockReturnValue({
       showToast: mockShowToast,
       removeToast: vi.fn(),
-    } as ToastContextType);
+    });
     vi.spyOn(useSearchModule, "useSearch").mockReturnValue(defaultSearch);
 
     // Default mock implementation for all hooks
@@ -177,7 +175,7 @@ describe("NormalPermissionsView", () => {
     });
 
     vi.spyOn(useAllExpHooks, "useAllExperiments").mockReturnValue({
-      allExperiments: [{ id: "new1", name: "New Exp" } as ExperimentListItem],
+      allExperiments: [{ id: "new1", name: "New Exp" }],
       isLoading: false,
       error: null,
       refresh: vi.fn(),
@@ -395,7 +393,7 @@ describe("NormalPermissionsView", () => {
       });
 
       it(`opens grant modal and saves for ${type} (group)`, async () => {
-        vi.spyOn(httpModule, "http").mockResolvedValue({} as Response);
+        vi.spyOn(httpModule, "http").mockResolvedValue({});
         render(
           <NormalPermissionsView
             type={type}
@@ -455,7 +453,7 @@ describe("NormalPermissionsView", () => {
       });
 
       it(`handles removing for ${type} (user)`, async () => {
-        vi.spyOn(httpModule, "http").mockResolvedValue({} as Response);
+        vi.spyOn(httpModule, "http").mockResolvedValue({});
         render(
           <NormalPermissionsView
             type={type}
@@ -520,7 +518,7 @@ describe("NormalPermissionsView", () => {
   });
 
   it("sends the trace limit with an experiment's grant", async () => {
-    vi.spyOn(httpModule, "http").mockResolvedValue({} as Response);
+    vi.spyOn(httpModule, "http").mockResolvedValue({});
     render(
       <NormalPermissionsView
         type="experiments"
@@ -578,7 +576,7 @@ describe("NormalPermissionsView", () => {
           },
         ],
       });
-      vi.spyOn(httpModule, "http").mockResolvedValue({} as Response);
+      vi.spyOn(httpModule, "http").mockResolvedValue({});
       render(
         <NormalPermissionsView
           type="experiments"
@@ -608,7 +606,7 @@ describe("NormalPermissionsView", () => {
       authenticated: true,
       workspaces_enabled: false,
     });
-    vi.spyOn(httpModule, "http").mockResolvedValue({} as Response);
+    vi.spyOn(httpModule, "http").mockResolvedValue({});
     render(
       <NormalPermissionsView
         type="experiments"

@@ -21,7 +21,6 @@ import type {
   ExperimentPatternPermission,
   ModelPatternPermission,
 } from "../../../shared/types/entity";
-import type { ToastContextType } from "../../../shared/components/toast/toast-context-val";
 import { getRuntimeConfig } from "../../../shared/services/runtime-config";
 import { workspaceScopeWrapper } from "../../../tests/workspace-scope-wrapper";
 
@@ -96,7 +95,7 @@ describe("RegexPermissionsView", () => {
     vi.spyOn(useToastModule, "useToast").mockReturnValue({
       showToast: mockShowToast,
       removeToast: vi.fn(),
-    } as ToastContextType);
+    });
     vi.spyOn(useSearchModule, "useSearch").mockReturnValue(defaultSearch);
 
     vi.spyOn(
@@ -254,7 +253,7 @@ describe("RegexPermissionsView", () => {
       });
 
       it(`opens add modal and saves for ${type} (user)`, async () => {
-        vi.spyOn(httpModule, "http").mockResolvedValue({} as Response);
+        vi.spyOn(httpModule, "http").mockResolvedValue({});
         render(
           <RegexPermissionsView
             type={type}
@@ -280,7 +279,7 @@ describe("RegexPermissionsView", () => {
       });
 
       it(`opens add modal and saves for ${type} (group)`, async () => {
-        vi.spyOn(httpModule, "http").mockResolvedValue({} as Response);
+        vi.spyOn(httpModule, "http").mockResolvedValue({});
         render(
           <RegexPermissionsView
             type={type}
@@ -306,7 +305,7 @@ describe("RegexPermissionsView", () => {
       });
 
       it(`opens edit modal and saves for ${type}`, async () => {
-        vi.spyOn(httpModule, "http").mockResolvedValue({} as Response);
+        vi.spyOn(httpModule, "http").mockResolvedValue({});
         render(
           <RegexPermissionsView
             type={type}
@@ -330,7 +329,7 @@ describe("RegexPermissionsView", () => {
       });
 
       it(`handles removing for ${type}`, async () => {
-        vi.spyOn(httpModule, "http").mockResolvedValue({} as Response);
+        vi.spyOn(httpModule, "http").mockResolvedValue({});
         render(
           <RegexPermissionsView
             type={type}
@@ -363,7 +362,7 @@ describe("RegexPermissionsView", () => {
       authenticated: true,
       workspaces_enabled: false,
     });
-    vi.spyOn(httpModule, "http").mockResolvedValue({} as Response);
+    vi.spyOn(httpModule, "http").mockResolvedValue({});
     render(
       <RegexPermissionsView
         type="experiments"
@@ -384,7 +383,7 @@ describe("RegexPermissionsView", () => {
   });
 
   it("sends the trace limit with a new experiment pattern", async () => {
-    vi.spyOn(httpModule, "http").mockResolvedValue({} as Response);
+    vi.spyOn(httpModule, "http").mockResolvedValue({});
     render(
       <RegexPermissionsView
         type="experiments"

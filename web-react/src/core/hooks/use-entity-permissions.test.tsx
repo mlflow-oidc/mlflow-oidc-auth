@@ -26,8 +26,6 @@ import { useGroupPromptPatternPermissions } from "./use-group-prompt-pattern-per
 // Import fetchers to mock
 import * as entityService from "../services/entity-service";
 
-import type { UseAuthResult } from "./use-auth";
-
 vi.mock("./use-auth");
 vi.mock("../services/entity-service");
 
@@ -38,7 +36,7 @@ describe("Entity and Pattern Permission Hooks", () => {
     vi.clearAllMocks();
     vi.spyOn(useAuthModule, "useAuth").mockReturnValue({
       isAuthenticated: true,
-    } as UseAuthResult);
+    });
   });
 
   const testHook = <

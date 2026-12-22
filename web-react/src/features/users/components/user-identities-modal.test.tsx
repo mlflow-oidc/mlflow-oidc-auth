@@ -3,7 +3,6 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { UserIdentitiesModal } from "./user-identities-modal";
 import * as service from "../services/user-identity-service";
 import * as useToastModule from "../../../shared/components/toast/use-toast";
-import type { ToastContextType } from "../../../shared/components/toast/toast-context-val";
 
 vi.mock("../services/user-identity-service");
 vi.mock("../../../shared/components/toast/use-toast");
@@ -21,7 +20,7 @@ describe("UserIdentitiesModal", () => {
     vi.spyOn(useToastModule, "useToast").mockReturnValue({
       showToast,
       removeToast: vi.fn(),
-    } as unknown as ToastContextType);
+    });
     vi.mocked(service.listUserIdentities).mockResolvedValue([GITHUB]);
     vi.mocked(service.unbindUserIdentity).mockResolvedValue({ deleted: 1 });
   });

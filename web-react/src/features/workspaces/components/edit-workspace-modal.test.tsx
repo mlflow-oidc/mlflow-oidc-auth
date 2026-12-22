@@ -22,7 +22,7 @@ describe("EditWorkspaceModal", () => {
     vi.spyOn(useToastModule, "useToast").mockReturnValue({
       showToast: mockShowToast,
       removeToast: vi.fn(),
-    } as unknown as ReturnType<typeof useToastModule.useToast>);
+    });
   });
 
   it("returns null when workspace is null", () => {
