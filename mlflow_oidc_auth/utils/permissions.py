@@ -53,8 +53,8 @@ _permission_cache: CacheBackend | None = None
 def _get_permission_cache() -> CacheBackend:
     """Get or create the permission resolution cache (lazy init).
 
-    "_v2": entries are :class:`_CachedDecision` since issue #460, so a replica still on the old
-    format never reads one, nor this one an old entry.
+    "_v3": a decision on an experiment holds its trace permission since issue #553, so a replica
+    still on the old format never reads one, nor this one an old entry.
     """
     global _permission_cache
     if _permission_cache is None:
@@ -62,7 +62,7 @@ def _get_permission_cache() -> CacheBackend:
             if _permission_cache is None:
                 ttl = getattr(config, "PERMISSION_CACHE_TTL_SECONDS", _PERMISSION_CACHE_DEFAULT_TTL)
                 # Validated once in config.py (positive int, default 10000).
-                _permission_cache = get_cache_backend("permissions_v2", maxsize=config.PERMISSION_CACHE_MAX_SIZE, ttl=ttl)
+                _permission_cache = get_cache_backend("permissions_v3", maxsize=config.PERMISSION_CACHE_MAX_SIZE, ttl=ttl)
     return _permission_cache
 
 

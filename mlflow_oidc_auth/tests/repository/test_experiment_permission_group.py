@@ -7,6 +7,7 @@ from mlflow_oidc_auth.repository.experiment_permission_group import (
     ExperimentPermissionGroupRepository,
 )
 from mlflow_oidc_auth.db.models import SqlExperimentGroupPermission, SqlGroup
+from mlflow_oidc_auth.entities import ExperimentPermission
 
 
 @pytest.fixture
@@ -158,6 +159,8 @@ def test_get_group_permission_for_user_experiment_best_permission(mock_compare_p
     repo._Session.return_value.__enter__.return_value = session
     perm1 = make_permission("exp1", 1, "READ")
     perm2 = make_permission("exp1", 2, "EDIT")
+    for perm in (perm1, perm2):
+        perm.to_mlflow_entity.return_value = ExperimentPermission("exp1", perm.permission, group_id=perm.group_id)
     session.query().join().join().filter().order_by().all.return_value = [perm1, perm2]
     # compare_permissions returns True, so perm2 is "better"
     mock_compare_permissions.return_value = True
@@ -182,7 +185,9 @@ def test_get_group_permission_for_user_experiment_compare_permissions_attribute_
     repo._Session.return_value.__enter__.return_value = session
 
     perm1 = make_permission(permission="READ")
-    perm2 = make_permission(permission="WRITE")
+    perm2 = make_permission(permission="EDIT")
+    for perm in (perm1, perm2):
+        perm.to_mlflow_entity.return_value = ExperimentPermission("exp1", perm.permission, group_id=perm.group_id)
     session.query().join().join().filter().order_by().all.return_value = [perm1, perm2]
     mock_compare_permissions.side_effect = AttributeError("test error")
 

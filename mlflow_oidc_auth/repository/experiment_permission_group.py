@@ -5,6 +5,7 @@ from typing import List
 from mlflow_oidc_auth import permission_kinds
 from mlflow_oidc_auth.db.models import SqlExperimentGroupPermission
 from mlflow_oidc_auth.entities import ExperimentPermission
+from mlflow_oidc_auth.permissions import strongest_permission
 from mlflow_oidc_auth.repository._base import BaseGroupPermissionRepository
 
 
@@ -14,6 +15,12 @@ class ExperimentPermissionGroupRepository(BaseGroupPermissionRepository[SqlExper
 
     # -- Backward-compatible alias for the private helper ---------------------
     _get_experiment_group_permission = BaseGroupPermissionRepository._get_group_permission_or_none
+
+    def _folded(self, strongest: SqlExperimentGroupPermission, candidates: List[SqlExperimentGroupPermission]) -> ExperimentPermission:
+        """The deciding grant, with the trace level of all the groups' grants folded like the permission."""
+        entity = strongest.to_mlflow_entity()
+        entity.folded_trace_level = strongest_permission(grant.to_mlflow_entity().trace_level for grant in candidates)
+        return entity
 
     # -- Alias matching original method name ----------------------------------
 
