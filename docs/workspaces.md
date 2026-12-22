@@ -284,6 +284,10 @@ OIDC_WORKSPACE_DEFAULT_PERMISSION=EDIT
 
 In practice, both result in denial. The distinction matters for auditing — `NO_PERMISSIONS` is an intentional block, while no record means the user was never granted access.
 
+Signing in never creates a `NO_PERMISSIONS` record, even with `OIDC_WORKSPACE_DEFAULT_PERMISSION=NO_PERMISSIONS`
+(the default). Earlier versions did, for every workspace a login named, so an old record is not
+necessarily a block someone chose. It also overrides a group's grant: remove it if it was not intended.
+
 ## Enforcement Points
 
 | Context | Enforcement |

@@ -1497,8 +1497,8 @@ def _assign_login_workspaces(userinfo: dict, detected_workspaces: Optional[list[
     On the others the user is granted ``OIDC_WORKSPACE_DEFAULT_PERMISSION``, unless they already have a
     permission there from any source (#543): the grant is a user-level one, which would override a
     group's. The workspace group rules run first for a workspace this login created, so a rule's grant
-    counts; where a rule covers the user and its grant is not there yet, the default is not written
-    either on a new workspace. ``NO_PERMISSIONS`` is never written: holding nothing already denies, and
+    counts; where a rule covers the user on a workspace this login created and its grant is not there yet,
+    the default is not written. ``NO_PERMISSIONS`` is never written: holding nothing already denies, and
     the row would only override a group grant made later. A permission that cannot be read is not taken for none: nothing is written.
 
     Parameters:
@@ -1561,8 +1561,9 @@ def _assign_login_workspaces(userinfo: dict, detected_workspaces: Optional[list[
         try:
             if is_new:
                 apply_rules_for_workspace(granted_name, source=actor)
-            if config.OIDC_WORKSPACE_DEFAULT_PERMISSION == NO_PERMISSIONS.name:
+            if str(config.OIDC_WORKSPACE_DEFAULT_PERMISSION).strip().upper() == NO_PERMISSIONS.name:
                 # Having no grant already denies. Storing this one would only override a later group grant.
+                logger.debug("The default permission is NO_PERMISSIONS; nothing to assign to %s on workspace %r", username, granted_name)
                 continue
             held, unreadable = resolve_workspace_permission(username, granted_name, warn_when_missing=False)
             if unreadable:

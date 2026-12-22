@@ -14,8 +14,8 @@ asks the resolver the workspace fallback uses, not a copy of it:
 
 * a user: :func:`~mlflow_oidc_auth.utils.grant_context.resolve_workspace_permission`, which walks
   ``PERMISSION_SOURCE_ORDER`` (user grant, group grants, user regex, group regex). The workspace
-  default permission (``OIDC_WORKSPACE_DEFAULT_PERMISSION``) is written as a workspace grant at
-  sign-in, so it is part of those sources and needs no case of its own;
+  default permission (``OIDC_WORKSPACE_DEFAULT_PERMISSION``), when above ``NO_PERMISSIONS``, is written
+  as a workspace grant at the sign-in of a user with no other, so it is part of those sources and needs no case of its own;
 * a group: the same walk restricted to the sources that belong to a group (``group``: the group's own
   workspace grant; ``group-regex``: the group's workspace patterns), in ``PERMISSION_SOURCE_ORDER``;
 * an admin grantee reaches every workspace and always passes.

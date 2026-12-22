@@ -835,8 +835,8 @@ workspace. `RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS=true` (default `false`) closes 
 
 "Holds `READ` on the workspace" is what actually gives access, read through the same resolution the
 workspace fallback uses, in `PERMISSION_SOURCE_ORDER`: for a user, its own workspace grant, its groups'
-grants, its workspace patterns and its groups' patterns (`OIDC_WORKSPACE_DEFAULT_PERMISSION` is written
-as a workspace grant at sign-in when the user has no other, so it counts); for a group, the group's own workspace grant and
+grants, its workspace patterns and its groups' patterns (`OIDC_WORKSPACE_DEFAULT_PERMISSION`, when above
+`NO_PERMISSIONS`, is written as a workspace grant at sign-in when the user has no other, so it counts); for a group, the group's own workspace grant and
 its workspace patterns (`group` and `group-regex`). An admin grantee always passes, and an explicit
 `NO_PERMISSIONS` does not. The resource's workspace is the workspace the grant is written in
 (`X-MLFLOW-WORKSPACE`, else the default workspace) for registered models, prompts, MCP servers and

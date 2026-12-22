@@ -1358,12 +1358,14 @@ class TestLoginDefaultPermission:
         store.create_workspace_group_permission("newco", "team-newco", "EDIT")
         assert effective("newco") == "EDIT"
 
-    def test_no_permissions_is_never_stored_so_a_later_group_grant_applies(self, store, mlflow_workspaces, monkeypatch):
-        monkeypatch.setattr(config, "OIDC_WORKSPACE_DEFAULT_PERMISSION", "NO_PERMISSIONS")
+    @pytest.mark.parametrize("spelling", ["NO_PERMISSIONS", " no_permissions "])
+    def test_no_permissions_is_never_stored_so_a_later_group_grant_applies(self, store, mlflow_workspaces, monkeypatch, caplog, spelling):
+        monkeypatch.setattr(config, "OIDC_WORKSPACE_DEFAULT_PERMISSION", spelling)
 
         login(ALICE, ["mlflow-users", "team-acme"], workspaces=["acme", "newco"])
 
         assert mlflow_workspaces.create_calls == ["newco"]
+        assert not [r for r in caplog.records if "Could not assign" in r.getMessage()]
         for workspace in ("acme", "newco"):
             assert user_grant(store, workspace) is None
             assert effective(workspace) is None  # denied all the same
