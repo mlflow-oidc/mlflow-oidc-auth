@@ -97,6 +97,14 @@ def tracking(monkeypatch):
     fake = MagicMock()
     fake.get_experiment.side_effect = get_experiment
     monkeypatch.setattr(handlers, "_get_tracking_store", lambda: fake)
+
+    # MLflow's own registry store is one per process: whatever an earlier test left there would answer.
+    def get_registered_model(name):
+        raise MlflowException("no such model", error_code=RESOURCE_DOES_NOT_EXIST)
+
+    registry = MagicMock()
+    registry.get_registered_model.side_effect = get_registered_model
+    monkeypatch.setattr(handlers, "_get_model_registry_store", lambda: registry)
     import mlflow_oidc_auth.orphans as orphans
 
     monkeypatch.setattr(orphans, "_experiment_locations", lambda ids: {i: ("exp", WS) for i in ids if str(i) == "7"})
