@@ -60,4 +60,20 @@ describe("sidebar-data", () => {
       "Check my access",
     ]);
   });
+
+  it.each([
+    [true, true, true, ["AI Endpoints", "Workspaces", "Trash"]],
+    [true, false, false, ["Trash"]],
+    [false, false, true, ["Workspaces"]],
+    [false, false, false, []],
+  ])(
+    "starts a group with each section shown (admin %s, gateway %s, workspaces %s)",
+    (isAdmin, gateway, workspaces, starts) => {
+      expect(
+        getSidebarData(isAdmin, gateway, workspaces)
+          .filter((item) => item.startsGroup)
+          .map((item) => item.label),
+      ).toEqual(starts);
+    },
+  );
 });

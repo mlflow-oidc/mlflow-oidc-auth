@@ -40,6 +40,12 @@ export const getSidebarData = (
       icon: faUserGroup,
     },
     {
+      label: isAdmin ? "Check access" : "Check my access",
+      href: "/check-access",
+      isInternalLink: true,
+      icon: faUserCheck,
+    },
+    {
       label: "Experiments",
       href: "/experiments",
       isInternalLink: true,
@@ -82,6 +88,7 @@ export const getSidebarData = (
         href: "/ai-gateway/ai-endpoints",
         isInternalLink: true,
         icon: faLink,
+        startsGroup: true,
       },
       {
         label: "AI Secrets",
@@ -107,23 +114,20 @@ export const getSidebarData = (
         href: "/workspaces",
         isInternalLink: true,
         icon: faBuilding,
+        startsGroup: true,
       },
     ];
   }
 
-  sidebarContent = [
-    ...sidebarContent,
-    {
-      label: isAdmin ? "Check access" : "Check my access",
-      href: "/check-access",
-      isInternalLink: true,
-      icon: faUserCheck,
-    },
-  ];
-
   if (isAdmin) {
     const adminLinks: NavLinkData[] = [
-      { label: "Trash", href: "/trash", isInternalLink: true, icon: faTrash },
+      {
+        label: "Trash",
+        href: "/trash",
+        isInternalLink: true,
+        icon: faTrash,
+        startsGroup: true,
+      },
       {
         label: "Webhooks",
         href: "/webhooks",

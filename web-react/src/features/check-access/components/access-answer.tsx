@@ -57,7 +57,7 @@ export function AccessAnswer({ question, self, isAdmin }: AccessAnswerProps) {
 
   const facts: [string, string][] = [
     [
-      "Decided by",
+      reason ? "Decided by" : "Why",
       reason ??
         (isAdmin
           ? "The deciding permission could not be determined."
