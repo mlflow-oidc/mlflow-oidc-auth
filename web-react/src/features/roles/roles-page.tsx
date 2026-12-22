@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { useNavigate } from "react-router";
+import { useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router";
 import { faPlus, faTrash } from "@fortawesome/free-solid-svg-icons";
 import { Button } from "../../shared/components/button";
 import { EntityListTable } from "../../shared/components/entity-list-table";
@@ -23,6 +23,13 @@ export default function RolesPage() {
   const { roles, isLoading, error, refresh } = useRoles();
   const navigate = useNavigate();
   const headingRef = useRef<HTMLHeadingElement>(null);
+  // A delete takes away the button that had the focus, here or on the role's own page. An effect,
+  // because a closing dialog gives the focus back to that button first.
+  const { state } = useLocation() as { state: { deleted?: boolean } | null };
+  const [deletions, setDeletions] = useState(state?.deleted ? 1 : 0);
+  useEffect(() => {
+    if (deletions > 0) headingRef.current?.focus();
+  }, [deletions]);
   const [isCreating, setIsCreating] = useState(false);
   const [deleting, setDeleting] = useState<Role | null>(null);
   const {
@@ -89,7 +96,7 @@ export default function RolesPage() {
         </div>
       ) : (
         <>
-          <div className="mb-3 flex items-center justify-between gap-6">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
             <SearchInput
               value={searchTerm}
               onInputChange={handleInputChange}
@@ -122,9 +129,8 @@ export default function RolesPage() {
           onClose={() => setDeleting(null)}
           onDeleted={() => {
             setDeleting(null);
+            setDeletions((n) => n + 1);
             refresh();
-            // The button that had the focus is gone with its row.
-            headingRef.current?.focus();
           }}
         />
       )}

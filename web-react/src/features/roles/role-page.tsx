@@ -133,7 +133,9 @@ function RoleDetails({ roleId, tab }: { roleId: number; tab: string }) {
         <DeleteRoleModal
           role={role}
           onClose={() => setOpen(null)}
-          onDeleted={() => void navigate("/roles", { replace: true })}
+          onDeleted={() =>
+            void navigate("/roles", { replace: true, state: { deleted: true } })
+          }
         />
       )}
     </PageContainer>

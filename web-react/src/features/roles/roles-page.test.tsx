@@ -219,6 +219,16 @@ describe("RolesPage", () => {
 });
 
 describe("RolePage", () => {
+  it("returns to the list after a delete, with the focus on its heading", async () => {
+    open("/roles/7");
+    await screen.findByText("^shared-.*");
+    click("Delete");
+    click("Delete role");
+    const heading = await screen.findByRole("heading", { name: "Roles" });
+    expect(api.deleteRole).toHaveBeenCalledWith(7);
+    await waitFor(() => expect(heading).toHaveFocus());
+  });
+
   it("adds a grant", async () => {
     open("/roles/7");
     expect(await screen.findByText("^shared-.*")).toBeInTheDocument();
