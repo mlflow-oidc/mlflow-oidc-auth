@@ -36,6 +36,7 @@ class TestUser(unittest.TestCase):
                     "permission": "read",
                     "user_id": None,
                     "group_id": None,
+                    "traces_permission": "INHERIT",
                 }
             ],
             "registered_model_permissions": [
@@ -394,6 +395,7 @@ class TestExperimentGroupRegexPermission(unittest.TestCase):
             "priority": 5,
             "group_id": 1,
             "permission": "READ",
+            "traces_permission": "INHERIT",
         }
         self.assertEqual(json_data, expected)
 
@@ -531,6 +533,7 @@ class TestExperimentRegexPermission(unittest.TestCase):
             "priority": 5,
             "user_id": 1,
             "permission": "READ",
+            "traces_permission": "INHERIT",
         }
         self.assertEqual(json_data, expected)
 
