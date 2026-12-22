@@ -344,7 +344,28 @@ served by the plugin's own routes, by MLflow's Flask app (which authorizes them 
 API docs keep working, and every other non-admin request is refused. Only when the route serving a
 request cannot be determined at all does an unprotected path (login, callbacks, health probes and
 anything else under those prefixes) behave as it did before this check existed. Coverage is by path
-family: everything under `/ajax-api/3.0/mlflow/assistant` needs only a signed-in user here.
+family: a route under `/ajax-api/3.0/mlflow/assistant` needs only a signed-in user here, except
+that:
+
+- changing the assistant's settings (`PUT …/assistant/config`) and installing a skill
+  (`POST …/assistant/skills/install`) are admin-only, because both apply to the whole server, as
+  is any change other than sending a message or acting on a session;
+- reads stay open, except that naming a `base_url` when listing a provider's models is admin-only,
+  as part of setting a provider up, and
+  `GET …/assistant/config` shows a non-admin only the projects of experiments they can read,
+  without their paths on the server. The assistant's list of gateway models holds only the
+  endpoints they may USE;
+- `POST …/assistant/message` needs READ on the experiment in `experiment_id`, if given: the
+  assistant's file and shell tools work in the project directory configured for it. READ is enough
+  even though those tools can change files there, so configure a project directory only for an
+  experiment whose readers you trust with it.
+
+The permission is checked when a message names the experiment. A conversation started before READ
+was taken away keeps working in that project directory until its session expires.
+
+A conversation can only be continued by the user who started it on an MLflow that records its owner:
+3.19 does, 3.16 does not. There, whoever knows the random session id can use the session.
+
 MLflow itself refuses its assistant's routes to callers that are not on localhost unless
 `MLFLOW_ENABLE_REMOTE_ASSISTANT` is set and the selected provider allows remote use.
 
