@@ -17,6 +17,7 @@ import { EntityListTable } from "../../shared/components/entity-list-table";
 import { SearchInput } from "../../shared/components/search-input";
 import type { ColumnConfig } from "../../shared/types/table";
 import type { PermissionItem } from "../../shared/types/entity";
+import { McpConnectCard } from "../tokens/components/mcp-connect-card";
 import { UserTokensPanel } from "../tokens/components/user-tokens-panel";
 import { useRuntimeConfig } from "../../shared/context/use-runtime-config";
 import { GrantWorkspaceNotice } from "../permissions/components/grant-workspace-notice";
@@ -148,7 +149,12 @@ export const UserPage = () => {
       {!isLoading && !error && currentUser && (
         <>
           {tab === "info" && <UserDetailsCard currentUser={currentUser} />}
-          {tab === "tokens" && <UserTokensPanel />}
+          {tab === "tokens" && (
+            <>
+              <McpConnectCard />
+              <UserTokensPanel ownUsername={currentUser.username} />
+            </>
+          )}
           {activeHook && (
             <>
               <GrantWorkspaceNotice scope={grantScope} readOnly />

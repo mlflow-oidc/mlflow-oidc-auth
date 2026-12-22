@@ -3,6 +3,7 @@ import { faCopy } from "@fortawesome/free-solid-svg-icons";
 import { Modal } from "../../../shared/components/modal";
 import { Button } from "../../../shared/components/button";
 import { Input } from "../../../shared/components/input";
+import { useRuntimeConfig } from "../../../shared/context/use-runtime-config";
 import { extractErrorMessage } from "../../../core/services/http";
 import {
   createUserToken,
@@ -13,6 +14,7 @@ import {
   isWithinTokenDateBounds,
   tokenDateBounds,
 } from "../utils/token-expiration";
+import { basicCredential, mcpClientConfig } from "../utils/mcp-client-config";
 import type { UserTokenWithSecret } from "../../../shared/types/user";
 
 interface CreateUserTokenModalProps {
@@ -22,9 +24,11 @@ interface CreateUserTokenModalProps {
   onCreated: (token: UserTokenWithSecret) => void;
   /** The account to issue for, or `undefined` for the signed-in user. */
   owner: TokenOwner;
+  /** The signed-in user's name: with it, and an MCP endpoint, a new token comes with a client configuration. */
+  ownUsername?: string;
 }
 
-type CopyState = "idle" | "copied" | "failed";
+type CopyState = "idle" | "copied" | "config-copied" | "failed";
 
 /**
  * Issue a named API token, then show its secret exactly once in the same dialog.
@@ -38,7 +42,9 @@ export const CreateUserTokenModal: React.FC<CreateUserTokenModalProps> = ({
   onClose,
   onCreated,
   owner,
+  ownUsername,
 }) => {
+  const { mcp_path: mcpPath } = useRuntimeConfig();
   const [bounds, setBounds] = useState(() => tokenDateBounds());
   const [name, setName] = useState("");
   const [expirationDate, setExpirationDate] = useState(bounds.defaultValue);
@@ -113,8 +119,7 @@ export const CreateUserTokenModal: React.FC<CreateUserTokenModalProps> = ({
     }
   };
 
-  const handleCopy = () => {
-    if (!created) return;
+  const copy = (text: string, copied: CopyState) => {
     if (copyTimer.current) clearTimeout(copyTimer.current);
     const fail = () => {
       setCopyState("failed");
@@ -124,8 +129,8 @@ export const CreateUserTokenModal: React.FC<CreateUserTokenModalProps> = ({
       fail();
       return;
     }
-    navigator.clipboard.writeText(created.token).then(() => {
-      setCopyState("copied");
+    navigator.clipboard.writeText(text).then(() => {
+      setCopyState(copied);
       copyTimer.current = setTimeout(() => setCopyState("idle"), 2000);
     }, fail);
   };
@@ -156,7 +161,7 @@ export const CreateUserTokenModal: React.FC<CreateUserTokenModalProps> = ({
           >
             <div className="absolute right-1 bottom-1">
               <Button
-                onClick={handleCopy}
+                onClick={() => copy(created.token, "copied")}
                 title="Copy token"
                 aria-label="Copy token"
                 variant="ghost"
@@ -174,10 +179,29 @@ export const CreateUserTokenModal: React.FC<CreateUserTokenModalProps> = ({
             }`}
           >
             {copyState === "copied" && "Copied to clipboard."}
+            {copyState === "config-copied" &&
+              "Configuration copied. It contains the token: keep it private."}
             {copyState === "failed" &&
               "Could not copy to the clipboard. The token is selected; copy it manually."}
           </p>
-          <div className="flex justify-end">
+          <div className="flex justify-end space-x-3">
+            {mcpPath && ownUsername && owner === undefined && (
+              <Button
+                onClick={() =>
+                  copy(
+                    mcpClientConfig(
+                      mcpPath,
+                      basicCredential(ownUsername, created.token),
+                    ),
+                    "config-copied",
+                  )
+                }
+                variant="secondary"
+                icon={faCopy}
+              >
+                Copy assistant configuration
+              </Button>
+            )}
             <Button onClick={handleClose} variant="primary">
               Done
             </Button>

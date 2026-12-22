@@ -9,6 +9,7 @@ import os
 import tempfile
 import pytest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
@@ -45,7 +46,7 @@ class TestServeSPAConfig:
         ):
             mock_base_path.return_value = "http://localhost:8000"
 
-            result = await serve_spa_config(base_path="http://localhost:8000", authenticated=True)
+            result = await serve_spa_config(SimpleNamespace(app=None), base_path="http://localhost:8000", authenticated=True)
 
             assert isinstance(result, JSONResponse)
             # Parse the response content
@@ -73,7 +74,7 @@ class TestServeSPAConfig:
 
         mock_config.RESTRICT_USER_AND_GROUP_LISTING = True
         with patch("mlflow_oidc_auth.routers.ui.config", mock_config):
-            result = await serve_spa_config(base_path="", authenticated=True)
+            result = await serve_spa_config(SimpleNamespace(app=None), base_path="", authenticated=True)
         assert json.loads(bytes(result.body).decode())["restrict_user_and_group_listing"] is True
 
     @pytest.mark.asyncio
@@ -86,7 +87,7 @@ class TestServeSPAConfig:
         ):
             mock_base_path.return_value = "http://localhost:8000"
 
-            result = await serve_spa_config(base_path="http://localhost:8000", authenticated=False)
+            result = await serve_spa_config(SimpleNamespace(app=None), base_path="http://localhost:8000", authenticated=False)
 
             assert isinstance(result, JSONResponse)
             import json
@@ -451,8 +452,22 @@ class TestUIRouterIntegration:
             assert response.status_code == 200
             config_data = response.json()
             assert config_data["authenticated"] is True
+            assert config_data["mcp_path"] is None
         finally:
             app.dependency_overrides.pop(ui_module._authenticated_for_bootstrap, None)
+
+    def test_ui_config_names_the_mcp_endpoint_when_served(self, authenticated_client, monkeypatch):
+        from mlflow_oidc_auth.middleware.mcp_http import _STATE_KEY
+        from mlflow_oidc_auth.routers import ui as ui_module
+
+        app = authenticated_client._client.app
+        monkeypatch.setattr(app.state, _STATE_KEY, object(), raising=False)
+        monkeypatch.setenv("_MLFLOW_STATIC_PREFIX", "/ml")
+        app.dependency_overrides[ui_module.get_base_path] = lambda: "/proxy"
+        try:
+            assert authenticated_client.get("/oidc/ui/config.json").json()["mcp_path"] == "/proxy/ml/mcp"
+        finally:
+            app.dependency_overrides.pop(ui_module.get_base_path, None)
 
     def test_ui_endpoints_handle_path_traversal_attempts(self, client):
         """Test that UI endpoints handle path traversal attempts safely."""

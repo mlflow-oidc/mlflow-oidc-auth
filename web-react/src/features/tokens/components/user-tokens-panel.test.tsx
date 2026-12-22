@@ -74,6 +74,10 @@ function mockTokens(overrides: Partial<HookState> = {}) {
 const rowOf = (name: string) =>
   screen.getByText(name).closest('[role="row"]') as HTMLElement;
 
+vi.mock("../../../shared/context/use-runtime-config", () => ({
+  useRuntimeConfig: () => ({}),
+}));
+
 describe("UserTokensPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();

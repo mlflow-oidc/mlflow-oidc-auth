@@ -30,6 +30,8 @@ interface UserTokensPanelProps {
    * user's own tokens. Only the admin form offers "Revoke all tokens".
    */
   username?: string;
+  /** The signed-in user's name, to offer them an assistant configuration with a new token. */
+  ownUsername?: string;
 }
 
 /** Shown in place of a prefix for a secret carried over from the single-token scheme. */
@@ -112,7 +114,10 @@ const columns = (
 /**
  * A table of an account's API tokens with create, delete and (admin) revoke-all actions.
  */
-export function UserTokensPanel({ username }: UserTokensPanelProps) {
+export function UserTokensPanel({
+  username,
+  ownUsername,
+}: UserTokensPanelProps) {
   const { showToast } = useToast();
   const {
     searchTerm,
@@ -260,6 +265,7 @@ export function UserTokensPanel({ username }: UserTokensPanelProps) {
         onClose={() => setIsCreateOpen(false)}
         onCreated={handleCreated}
         owner={username}
+        ownUsername={ownUsername}
       />
 
       <DeleteUserTokenModal
