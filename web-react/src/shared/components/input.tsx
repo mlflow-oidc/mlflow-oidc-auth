@@ -36,8 +36,6 @@ export const Input = ({
       <input
         ref={ref}
         id={id}
-        aria-invalid={error ? true : undefined}
-        aria-describedby={error && id ? `${id}-error` : undefined}
         className={`w-full px-3 py-2 border rounded-md focus:outline-none
             text-ui-text dark:text-ui-text-dark
             bg-ui-bg dark:bg-ui-bg-dark
@@ -49,11 +47,18 @@ export const Input = ({
             ${error ? "border-red-500 focus:border-red-500 dark:border-red-500 dark:focus:border-red-500" : ""}
             ${className}`}
         {...props}
+        aria-invalid={error ? true : props["aria-invalid"]}
+        aria-describedby={
+          [props["aria-describedby"], error && id ? `${id}-error` : ""]
+            .filter(Boolean)
+            .join(" ") || undefined
+        }
       />
       {children}
       {errorContent && (
         <p
           id={error && id ? `${id}-error` : undefined}
+          role={error ? "alert" : undefined}
           className={`mt-1 text-sm ${error ? "text-red-500" : "invisible"}`}
         >
           {errorContent}

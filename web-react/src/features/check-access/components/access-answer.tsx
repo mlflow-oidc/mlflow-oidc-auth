@@ -58,7 +58,7 @@ export function AccessAnswer({
   // A workspace that decided without a permission of its own refused: the user has none on it, or
   // the resource belongs to another workspace.
   const refusedByWorkspace =
-    data.source === "workspace" && !data.workspace_source;
+    denied && data.source === "workspace" && !data.workspace_source;
   const reason = refusedByWorkspace
     ? `${data.workspace ? `The workspace ${data.workspace}` : "The workspace"} gives no access to this resource.`
     : explainSource(data, data.workspace);
@@ -77,9 +77,11 @@ export function AccessAnswer({
     [
       reason ? "Decided by" : "Why",
       reason ??
-        (isAdmin
-          ? "No permission that covers this resource was found."
-          : "You may not have permission to see this, or it does not exist."),
+        (!denied
+          ? "The server could not tell which permission decided this."
+          : isAdmin
+            ? "No permission that covers this resource was found."
+            : "You may not have permission to see this, or it does not exist."),
     ],
   ];
   if (workspaceReason) facts.push(["In that workspace", workspaceReason]);

@@ -1,5 +1,4 @@
-import { useState } from "react";
-import { useSearchParams } from "react-router";
+import { useLocation, useSearchParams } from "react-router";
 import PageContainer from "../../shared/components/page/page-container";
 import PageStatus from "../../shared/components/page/page-status";
 import { useApi } from "../../core/hooks/use-api";
@@ -17,6 +16,8 @@ import {
   takesExperimentId,
   type Suggestion,
 } from "./utils/resource-types";
+
+const QUESTION_KEYS = ["user", "type", "resource", "scorer"];
 
 const nothingToName = (): Promise<Suggestion[]> => Promise.resolve([]);
 
@@ -60,8 +61,10 @@ export default function CheckAccessPage() {
   const question = currentUser
     ? readQuestion(params, types, currentUser.username, isAdmin)
     : null;
-  // Asking the same question again is a new attempt: a permission may have changed meanwhile.
-  const [attempt, setAttempt] = useState(0);
+  // New for each navigation, so asking the same question again asks the server again: a permission
+  // may have changed meanwhile.
+  const { key: attempt } = useLocation();
+  const holdsQuestion = QUESTION_KEYS.some((name) => params.has(name));
   const { data: names, isStale } = useApi(
     question && takesExperimentId(question.type)
       ? RESOURCE_KINDS.experiment.suggest
@@ -69,7 +72,6 @@ export default function CheckAccessPage() {
   );
 
   const ask = ({ username, type, resource, scorer }: AccessQuestion) => {
-    setAttempt((n) => n + 1);
     setParams({
       ...(username ? { user: username } : {}),
       type,
@@ -96,8 +98,8 @@ export default function CheckAccessPage() {
             isAdmin={isAdmin}
             onAsk={ask}
           />
-          {/* Always there, so that what appears in it is announced. */}
-          <div role="status">
+          {/* Always there, so that what appears in it is announced; only what changed is read. */}
+          <div role="status" aria-atomic={false}>
             {question ? (
               <AccessAnswer
                 key={attempt}
@@ -107,7 +109,7 @@ export default function CheckAccessPage() {
                 names={isStale ? [] : (names ?? [])}
               />
             ) : (
-              params.size > 0 && (
+              holdsQuestion && (
                 <p className="mt-6 max-w-2xl text-sm text-text-primary dark:text-text-primary-dark">
                   This link holds a question that cannot be answered here: it is
                   incomplete, asks about a resource type this server does not

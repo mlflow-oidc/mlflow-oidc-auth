@@ -103,7 +103,9 @@ export function CheckAccessForm({
       type,
       resource: id,
       ...(type === "scorer" ? { scorer: scorer.trim() } : {}),
-      ...(isAdmin && account !== self ? { username: account } : {}),
+      ...(isAdmin && account.toLowerCase() !== self.toLowerCase()
+        ? { username: account }
+        : {}),
     };
     setSubmitted(JSON.stringify(asked));
     onAsk(asked);

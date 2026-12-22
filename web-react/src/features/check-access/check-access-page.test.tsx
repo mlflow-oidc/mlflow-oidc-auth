@@ -231,6 +231,50 @@ describe("CheckAccessPage", () => {
     expect(button).toHaveFocus();
   });
 
+  it("asks only the new question, and leaves the fields as they were typed", async () => {
+    open("?user=alice&type=experiment&resource=8");
+    await screen.findByText("READ");
+    ask.mockClear();
+    type(/^Experiment/, "churn");
+    submit();
+    await waitFor(() =>
+      expect(screen.getByTestId("address")).toHaveTextContent("resource=7"),
+    );
+    await screen.findByText("READ");
+    expect(ask.mock.calls.map(([question]) => question.resource)).toEqual([
+      "7",
+    ]);
+    expect(screen.getByLabelText(/^Experiment/)).toHaveValue("churn");
+  });
+
+  it("does not name a reason the server left out", async () => {
+    ask.mockResolvedValue(
+      answer({ permission: "READ", source: null, groups: [] }),
+    );
+    open("?user=alice&type=experiment&resource=7");
+    expect(await screen.findByText(/could not tell/)).toBeInTheDocument();
+  });
+
+  it("does not call a granted permission refused by the workspace", async () => {
+    ask.mockResolvedValue(
+      answer({
+        permission: "READ",
+        source: "workspace",
+        workspace: "team-a",
+        workspace_source: null,
+        groups: [],
+      }),
+    );
+    open("?user=alice&type=experiment&resource=7");
+    await screen.findByText("READ");
+    expect(screen.queryByText(/gives no access/)).not.toBeInTheDocument();
+  });
+
+  it("ignores parameters that are not part of a question", () => {
+    open("?utm=x");
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+  });
+
   it("follows Back to the previous question", async () => {
     open("?user=alice&type=experiment&resource=7");
     await screen.findByText("READ");
