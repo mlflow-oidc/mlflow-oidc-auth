@@ -126,6 +126,7 @@ class TestEveryForeignKeyToUsersIsCovered:
             "workspace_regex_permissions",
             "prompt_permissions",
             "prompt_regex_permissions",
+            "role_assignments",
         }
         unexpected = set(referencing) - known
         assert not unexpected, (
