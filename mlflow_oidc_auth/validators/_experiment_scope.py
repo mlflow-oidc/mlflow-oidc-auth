@@ -30,8 +30,24 @@ def permission_on_all_experiments(experiment_ids: Iterable, username: str) -> Pe
     return intersect_permissions(effective_experiment_permission(e, username).permission for e in distinct)
 
 
+def trace_permission_on_all_experiments(experiment_ids: Iterable, username: str) -> Permission:
+    """What ``username`` may do with the traces of EVERY experiment in ``experiment_ids``.
+
+    Never more than :func:`permission_on_all_experiments`: a grant can only limit the traces (#553).
+
+    Parameters:
+        experiment_ids: Experiment ids the request touches. Duplicates are ignored.
+        username: The authenticated user.
+
+    Returns:
+        The intersected permission; ``NO_PERMISSIONS`` when ``experiment_ids`` is empty.
+    """
+    distinct = list(dict.fromkeys(str(e) for e in experiment_ids if e is not None and str(e).strip()))
+    return intersect_permissions(effective_experiment_permission(e, username).trace_permission for e in distinct)
+
+
 def trace_ids_permission(trace_ids: Iterable, username: str) -> Permission:
-    """The capabilities ``username`` holds on the experiments of every trace in ``trace_ids``.
+    """The capabilities ``username`` holds on every trace in ``trace_ids``.
 
     A trace that cannot be resolved, or whose files are not in its own folder, yields ``NO_PERMISSIONS``.
 
@@ -49,7 +65,7 @@ def trace_ids_permission(trace_ids: Iterable, username: str) -> Permission:
             experiment_ids.append(trace_experiment_id(tracking_store, trace_id))
         except Exception:
             return NO_PERMISSIONS
-    return permission_on_all_experiments(experiment_ids, username)
+    return trace_permission_on_all_experiments(experiment_ids, username)
 
 
 def values_mlflow_also_reads(param: str) -> list:

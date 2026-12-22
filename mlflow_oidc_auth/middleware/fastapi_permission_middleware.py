@@ -264,7 +264,7 @@ def _experiments_of_existing_traces(body: bytes, media_type: str | None, encodin
 def _get_otel_validator(path: str) -> Callable[[str, Request], Awaitable[bool]] | None:
     """Return an async validator for OTel trace ingestion routes.
 
-    Requires UPDATE permission on the experiment identified by the
+    Requires UPDATE permission on the traces of the experiment identified by the
     ``X-Mlflow-Experiment-Id`` header, and on the experiment of every run named in
     ``X-Mlflow-Run-Id``, which MLflow links the ingested traces to. Linking traces to a run
     through its own route takes the same permission. A run that cannot be resolved is refused.
@@ -281,7 +281,7 @@ def _get_otel_validator(path: str) -> Callable[[str, Request], Awaitable[bool]] 
             logger.warning("OTel validator: missing X-Mlflow-Experiment-Id header")
             return False
 
-        if not effective_experiment_permission(experiment_id, username).permission.can_update:
+        if not effective_experiment_permission(experiment_id, username).trace_permission.can_update:
             return False
         # An empty header names no run: MLflow links nothing then.
         run_ids = {run_id for run_id in request.headers.getlist("x-mlflow-run-id") if run_id}
@@ -293,7 +293,7 @@ def _get_otel_validator(path: str) -> Callable[[str, Request], Awaitable[bool]] 
                 return True  # MLflow answers 400 and stores nothing.
             # Decoding a large export would hold up every other request on the event loop.
             existing = await asyncio.to_thread(_experiments_of_existing_traces, await request.body(), media_type, request.headers.get("content-encoding"))
-            return all(effective_experiment_permission(e, username).permission.can_update for e in existing - {experiment_id})
+            return all(effective_experiment_permission(e, username).trace_permission.can_update for e in existing - {experiment_id})
         except Exception as e:
             logger.warning("OTel validator: could not resolve what the export writes to (%s); denying", type(e).__name__)
             return False

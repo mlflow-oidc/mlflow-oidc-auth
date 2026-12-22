@@ -207,6 +207,15 @@ def names_server_written_tag(keys: Iterable[object]) -> bool:
     return any(_fold(key) in protected for key in keys)
 
 
+def acts_on_traces(keys: Iterable[object]) -> bool:
+    """Whether any of ``keys`` is an experiment tag MLflow acts on the experiment's traces for.
+
+    ``mlflow.trace.*`` archives them and ``mlflow.issueDetection.*`` analyzes them on a schedule. The
+    whole of both prefixes counts, so a tag a later MLflow adds is covered.
+    """
+    return any(_fold(key).startswith((_fold("mlflow.trace."), _fold("mlflow.issueDetection."))) for key in keys)
+
+
 def experiment_tag_keys(tags: object) -> list:
     """The keys of a CreateExperiment ``tags`` list."""
     return [tag.get("key") for tag in tags if isinstance(tag, dict)] if isinstance(tags, list) else []

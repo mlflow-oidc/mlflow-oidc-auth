@@ -287,7 +287,7 @@ def violation(experiment_id: str, workspace: Optional[str], raw: str, record: An
         return None
     request_workspace = workspace if config.MLFLOW_ENABLE_WORKSPACES else None
     with _in_workspace(workspace), _as_user(record.author, False, request_workspace), raise_uncertain_errors():
-        if not effective_experiment_permission(experiment_id, record.author).permission.can_update:
+        if not effective_experiment_permission(experiment_id, record.author).trace_permission.can_update:
             return REASON_NO_EXPERIMENT_UPDATE
         if config.ISSUE_DETECTION_SERVER_CREDENTIALS_ADMIN_ONLY and schedule_uses_server_credentials(raw):
             return REASON_SERVER_CREDENTIALS

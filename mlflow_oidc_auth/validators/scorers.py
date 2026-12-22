@@ -5,7 +5,7 @@ from mlflow.server.handlers import _get_tracking_store
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.permissions import Permission, intersect_permissions
 from mlflow_oidc_auth.utils import all_source_values, effective_scorer_permission, get_request_param_values
-from mlflow_oidc_auth.validators._experiment_scope import permission_on_all_experiments
+from mlflow_oidc_auth.validators._experiment_scope import permission_on_all_experiments, trace_permission_on_all_experiments
 from mlflow_oidc_auth.validators.experiment import validate_can_update_experiment
 
 logger = get_logger()
@@ -137,7 +137,7 @@ def validate_can_update_scorer_tags(username: str) -> bool:
 
 
 def validate_can_update_online_scoring_config(username: str) -> bool:
-    """UPDATE on the experiment AND on the scorer whose online configuration is written.
+    """UPDATE on the experiment's traces, which it will score, AND on the scorer whose online configuration is written.
 
     ``PUT scorers/online-config`` is a plain JSON route keyed by ``experiment_id`` + ``name``.
     Every experiment id and every scorer name the request carries, in any source, is
@@ -145,7 +145,7 @@ def validate_can_update_online_scoring_config(username: str) -> bool:
     """
     experiment_ids = all_source_values("experiment_id")
     names = all_source_values("name")
-    if not names or not permission_on_all_experiments(experiment_ids, username).can_update:
+    if not names or not trace_permission_on_all_experiments(experiment_ids, username).can_update:
         return False
     return all(
         effective_scorer_permission(experiment_id=str(e), scorer_name=str(n), user=username).permission.can_update for e in experiment_ids for n in names

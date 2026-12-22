@@ -96,7 +96,7 @@ def _require_read_on_all(username: str, experiment_ids) -> bool:
     if not experiment_ids:
         return False
     for experiment_id in experiment_ids:
-        if not effective_experiment_permission(experiment_id, username).permission.can_read:
+        if not effective_experiment_permission(experiment_id, username).trace_permission.can_read:
             return False
     return True
 
@@ -112,7 +112,7 @@ def _require_on_all_traces(username: str, attr: str) -> bool:
             experiment_id = _experiment_for_trace(trace_id)
         except Exception:
             return False
-        if not getattr(effective_experiment_permission(experiment_id, username).permission, attr):
+        if not getattr(effective_experiment_permission(experiment_id, username).trace_permission, attr):
             return False
     return True
 
@@ -182,19 +182,19 @@ def validate_can_update_trace_from_experiment_id(username: str) -> bool:
     experiment_ids = all_source_values("experiment_id")
     if not experiment_ids:
         return False
-    return all(effective_experiment_permission(e, username).permission.can_update for e in experiment_ids)
+    return all(effective_experiment_permission(e, username).trace_permission.can_update for e in experiment_ids)
 
 
 def validate_can_delete_traces_from_experiment_id(username: str) -> bool:
     experiment_ids = all_source_values("experiment_id")
     if not experiment_ids:
         return False
-    return all(effective_experiment_permission(e, username).permission.can_delete for e in experiment_ids)
+    return all(effective_experiment_permission(e, username).trace_permission.can_delete for e in experiment_ids)
 
 
 def validate_can_update_trace_from_run_id(username: str) -> bool:
-    """LinkTracesToRun carries run_id in the body. A run inherits its experiment's permission;
-    require UPDATE on every run's experiment across all run_id spellings."""
+    """LinkTracesToRun carries run_id in the body: UPDATE on the traces of every run's experiment,
+    across all run_id spellings, and READ on every trace it links."""
     # Every source, not "body or query": the former `body.get(k) or args.get(k)` skipped
     # the query string whenever the body carried the field, so a second run named there
     # was never checked (issue #285).
@@ -207,7 +207,25 @@ def validate_can_update_trace_from_run_id(username: str) -> bool:
             experiment_id = get_run_experiment_id(store, run_id)
         except Exception:
             return False
-        if not effective_experiment_permission(experiment_id, username).permission.can_update:
+        if not effective_experiment_permission(experiment_id, username).trace_permission.can_update:
+            return False
+    return _named_traces_readable(username)
+
+
+def _named_traces_readable(username: str) -> bool:
+    """READ on every trace a LinkTracesToRun names. One that does not exist has nothing to protect."""
+    from mlflow.exceptions import MlflowException
+
+    for trace_id in _all_trace_ids_from_batch():
+        try:
+            experiment_id = _experiment_for_trace(trace_id)
+        except MlflowException as e:
+            if e.error_code == "RESOURCE_DOES_NOT_EXIST":
+                continue
+            return False
+        except Exception:
+            return False
+        if not effective_experiment_permission(experiment_id, username).trace_permission.can_read:
             return False
     return True
 
@@ -323,9 +341,9 @@ def validate_can_start_trace_v3(username: str) -> bool:
             return False
 
     for experiment_id in dict.fromkeys(need_update):
-        if not effective_experiment_permission(experiment_id, username).permission.can_update:
+        if not effective_experiment_permission(experiment_id, username).trace_permission.can_update:
             return False
     for experiment_id in dict.fromkeys(need_delete):
-        if not effective_experiment_permission(experiment_id, username).permission.can_delete:
+        if not effective_experiment_permission(experiment_id, username).trace_permission.can_delete:
             return False
     return True

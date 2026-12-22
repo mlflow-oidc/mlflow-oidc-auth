@@ -7,6 +7,8 @@ params name, so a non-admin submission is authorized against them, per job funct
 * every experiment the job writes to, directly or through a run or trace it names, needs
   UPDATE, as does a prompt the job registers a new version of; an evaluation dataset the job
   only reads needs READ on its experiments;
+* a job that scores or analyzes traces needs that UPDATE on the experiment's traces, which a grant
+  can limit (#553);
 * a trace, run or dataset that cannot be resolved denies;
 * a gateway endpoint named as the model needs USE;
 * a ``username`` param, which the job uses as its identity towards the gateway, must be
@@ -31,7 +33,7 @@ from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.utils import effective_scorer_permission, get_run_experiment_id
 from mlflow_oidc_auth.utils.permissions import can_use_gateway_endpoint
 from mlflow_oidc_auth.validators._model_uri import is_gateway_provider, split_model_uri
-from mlflow_oidc_auth.validators._experiment_scope import permission_on_all_experiments, trace_ids_permission
+from mlflow_oidc_auth.validators._experiment_scope import permission_on_all_experiments, trace_ids_permission, trace_permission_on_all_experiments
 from mlflow_oidc_auth.validators.prompt_optimization_job import can_read_dataset_experiments, can_update_prompt_uri
 
 logger = get_logger()
@@ -63,6 +65,12 @@ def _ids(value: Any) -> list[str]:
 def _update_on_experiment(experiment_id: Any, username: str) -> str:
     experiment_id = _id(experiment_id)
     _require(permission_on_all_experiments([experiment_id], username).can_update)
+    return experiment_id
+
+
+def _update_on_experiment_traces(experiment_id: Any, username: str) -> str:
+    experiment_id = _id(experiment_id)
+    _require(trace_permission_on_all_experiments([experiment_id], username).can_update)
     return experiment_id
 
 
@@ -99,13 +107,13 @@ def _gateway_model(model: Any, username: str) -> None:
 
 
 def _check_invoke_scorer(params: dict[str, Any], username: str) -> None:
-    _update_on_experiment(params.get("experiment_id"), username)
+    _update_on_experiment_traces(params.get("experiment_id"), username)
     _update_on_traces(params.get("trace_ids"), username)
     _caller_or_absent(params.get("username"), username)
 
 
 def _check_online_scorer(params: dict[str, Any], username: str) -> None:
-    experiment_id = _update_on_experiment(params.get("experiment_id"), username)
+    experiment_id = _update_on_experiment_traces(params.get("experiment_id"), username)
     online_scorers = params.get("online_scorers")
     _require(isinstance(online_scorers, list))
     for scorer in online_scorers:
@@ -115,7 +123,7 @@ def _check_online_scorer(params: dict[str, Any], username: str) -> None:
 
 
 def _check_issue_detection(params: dict[str, Any], username: str) -> None:
-    _update_on_experiment(params.get("experiment_id"), username)
+    _update_on_experiment_traces(params.get("experiment_id"), username)
     # MLflow 3.19 takes a filter over the experiment's own traces instead of trace ids.
     if params.get("trace_ids") is not None or params.get("filter_string") is None:
         _update_on_traces(params.get("trace_ids"), username)
@@ -145,7 +153,7 @@ def _check_genai_evaluate(params: dict[str, Any], username: str) -> None:
     _update_on_run(params.get("run_id"), username)
     _update_on_traces(params.get("trace_ids"), username)
     if params.get("experiment_id") is not None:
-        _update_on_experiment(params.get("experiment_id"), username)
+        _update_on_experiment_traces(params.get("experiment_id"), username)
     _caller_or_absent(params.get("username"), username)
 
 

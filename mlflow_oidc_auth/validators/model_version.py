@@ -28,13 +28,12 @@ from mlflow_oidc_auth.utils import all_source_values, request_body_dict
 from mlflow_oidc_auth.utils.prompt_kind import effective_registry_permission
 from mlflow_oidc_auth.validators._referenced import (
     body_has_field,
-    referenced_experiment_permission,
     referenced_logged_model,
     referenced_logged_model_permission,
     referenced_run,
     referenced_run_permission,
 )
-from mlflow_oidc_auth.validators.experiment import _experiment_id_from_artifact_path
+from mlflow_oidc_auth.validators.experiment import artifact_path_permission
 from mlflow_oidc_auth.validators.registered_model import validate_can_update_registered_model
 
 logger = get_logger()
@@ -123,8 +122,7 @@ def _classify_sources(sources: list, username: str, is_prompt: bool) -> Optional
             return None
         proxied = _proxied_artifact_path(source)
         if proxied is not None:
-            experiment_id = _experiment_id_from_artifact_path(proxied)
-            if not referenced_experiment_permission(experiment_id, username).can_read:
+            if not artifact_path_permission(proxied, username).can_read:
                 return None
             continue
         refs.storage_uris.append(source)
@@ -207,7 +205,7 @@ def validate_can_create_model_version(username: str) -> bool:
     - ``models:/<model_id>``: READ on that logged model.
     - ``runs:/<run_id>/...``: READ on that run.
     - ``mlflow-artifacts:/...`` or an http(s) URL on the artifact proxy route: READ on the
-      experiment the artifact path names (``<experiment_id>/...`` or
+      experiment, or its traces, the artifact path names (``<experiment_id>/...`` or
       ``workspaces/<ws>/<experiment_id>/...``). A path naming no existing experiment is
       denied.
     - A prompt version with MLflow's placeholder source (``dummy-source`` /
