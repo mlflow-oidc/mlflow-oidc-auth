@@ -7,6 +7,8 @@ dependency injection system for common authorization and validation tasks.
 
 from fastapi import Depends, Request, HTTPException, Path
 
+from mlflow_oidc_auth.auth_pools import raise_503_if_not_judged
+
 from mlflow_oidc_auth.utils import (
     can_manage_experiment,
     can_manage_scorer,
@@ -45,7 +47,8 @@ async def check_admin_permission(
     try:
         username = await get_username(request=request)
         is_admin = await get_is_admin(request=request)
-    except Exception:
+    except Exception as e:
+        raise_503_if_not_judged(e)  # not judged stays a 503, never a 403
         # Keep behavior simple for callers: admin-only endpoints always respond
         # with 403 when the user cannot be identified or checked.
         raise HTTPException(
@@ -337,6 +340,37 @@ async def check_mcp_server_manage_permission(
     return current_username
 
 
+async def check_skill_manage_permission(
+    name: str = Path(..., description="Skill key: <name> or @<organization>/<name>"),
+    current_username: str = Depends(get_username),
+    is_admin: bool = Depends(get_is_admin),
+) -> str:
+    """Check that the current user may manage the grants on a skill of the request's workspace.
+
+    Admins, and users whose permission on the skill resolves to MANAGE (a grant of their own or a
+    group's, else their permission on the request's workspace), may proceed. The key is validated
+    first, for admins too: a grant under a key no skill can have would never be reached again.
+
+    Returns:
+        The current username.
+
+    Raises:
+        HTTPException: 400 for a key that names no possible skill; 403 when the user cannot
+            manage the skill.
+    """
+    from mlflow_oidc_auth.utils.permissions import can_manage_skill
+    from mlflow_oidc_auth.utils.skill_key import parse_skill_key
+
+    try:
+        parse_skill_key(name)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid skill name")
+    if not is_admin and not can_manage_skill(name, current_username):
+        raise HTTPException(status_code=403, detail=f"Insufficient permissions to manage skill {name}")
+
+    return current_username
+
+
 async def check_scorer_manage_permission(
     request: Request,
     current_username: str = Depends(get_username),
@@ -391,7 +425,8 @@ async def check_workspace_manage_permission(
     try:
         username = await get_username(request=request)
         is_admin = await get_is_admin(request=request)
-    except Exception:
+    except Exception as e:
+        raise_503_if_not_judged(e)  # not judged stays a 503, never a 403
         raise HTTPException(status_code=403, detail="Authentication required")
 
     if is_admin:
@@ -426,7 +461,8 @@ async def check_workspace_read_permission(
     try:
         username = await get_username(request=request)
         is_admin = await get_is_admin(request=request)
-    except Exception:
+    except Exception as e:
+        raise_503_if_not_judged(e)  # not judged stays a 503, never a 403
         raise HTTPException(status_code=403, detail="Authentication required")
 
     if is_admin:
@@ -445,6 +481,33 @@ async def check_workspace_read_permission(
         )
 
     return username
+
+
+async def check_workspace_member_list_permission(
+    workspace: str = Path(..., description="The workspace name"),
+    request: Request = None,
+) -> str:
+    """Verify the caller may list a workspace's members.
+
+    READ on the workspace is enough by default. With ``RESTRICT_USER_AND_GROUP_LISTING`` on, the
+    member lists name users and groups the caller could otherwise not see, so they need MANAGE,
+    the same level the "who has access" lists of every other resource need.
+
+    Parameters:
+        workspace: The workspace name.
+        request: The incoming request.
+
+    Returns:
+        The username of the authenticated user.
+
+    Raises:
+        HTTPException: 403 when the caller lacks the required permission.
+    """
+    from mlflow_oidc_auth.config import config
+
+    if config.RESTRICT_USER_AND_GROUP_LISTING:
+        return await check_workspace_manage_permission(workspace=workspace, request=request)
+    return await check_workspace_read_permission(workspace=workspace, request=request)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -564,7 +627,8 @@ async def require_scim_token(request: Request):
 
     Raises:
         HTTPException: 401 with ``WWW-Authenticate: Bearer`` when the token is missing, unknown,
-            revoked or expired; 429 when the token has exhausted its rate budget.
+            revoked or expired; 429 when the token has exhausted its rate budget; 503 with ``Retry-After`` when the
+            store could not be read (not counted as a failed authentication).
     """
     import asyncio
 
@@ -578,7 +642,10 @@ async def require_scim_token(request: Request):
         try:
             # Hash verification and a database round trip: off the event loop.
             record = await asyncio.get_running_loop().run_in_executor(None, store.authenticate_scim_token, presented.strip())
-        except Exception:
+        except Exception as e:
+            # A store that cannot answer is not a verdict on the token: a retryable 503, and not counted as a failed
+            # authentication. Raised before the limiter below.
+            raise_503_if_not_judged(e)
             # Fail closed. Nothing about the failure is returned to the caller.
             record = None
     if record is None:

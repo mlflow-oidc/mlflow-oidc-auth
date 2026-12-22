@@ -5,7 +5,6 @@ import {
   revokeUserSession,
 } from "./user-session-service";
 import * as apiUtils from "../../../core/services/api-utils";
-import { DYNAMIC_API_ENDPOINTS } from "../../../core/configs/api-endpoints";
 
 vi.mock("../../../core/services/api-utils", () => ({
   request: vi.fn(),
@@ -28,9 +27,11 @@ describe("user-session-service", () => {
       },
     ];
     vi.mocked(apiUtils.request).mockResolvedValue({ sessions });
-    await expect(listUserSessions("bob@example.com")).resolves.toEqual(sessions);
+    await expect(listUserSessions("bob@example.com")).resolves.toEqual(
+      sessions,
+    );
     expect(apiUtils.request).toHaveBeenCalledWith(
-      DYNAMIC_API_ENDPOINTS.USER_SESSIONS("bob@example.com"),
+      "/api/2.0/mlflow/users/bob%40example.com/sessions",
       expect.objectContaining({ method: "GET" }),
     );
   });
@@ -38,16 +39,16 @@ describe("user-session-service", () => {
   it("revokeUserSession DELETEs one session by pk", async () => {
     await revokeUserSession("bob@example.com", 7);
     expect(apiUtils.request).toHaveBeenCalledWith(
-      DYNAMIC_API_ENDPOINTS.USER_SESSION("bob@example.com", 7),
-      { method: "DELETE" },
+      "/api/2.0/mlflow/users/bob%40example.com/sessions/7",
+      expect.objectContaining({ method: "DELETE" }),
     );
   });
 
   it("revokeAllUserSessions DELETEs the collection", async () => {
     await revokeAllUserSessions("bob@example.com");
     expect(apiUtils.request).toHaveBeenCalledWith(
-      DYNAMIC_API_ENDPOINTS.USER_SESSIONS("bob@example.com"),
-      { method: "DELETE" },
+      "/api/2.0/mlflow/users/bob%40example.com/sessions",
+      expect.objectContaining({ method: "DELETE" }),
     );
   });
 });

@@ -7,7 +7,6 @@ import {
   testWebhook,
 } from "./webhook-service";
 import * as apiUtils from "./api-utils";
-import { STATIC_API_ENDPOINTS } from "../configs/api-endpoints";
 
 vi.mock("./api-utils", () => ({
   request: vi.fn(),
@@ -26,7 +25,7 @@ describe("webhook-service", () => {
     };
     await createWebhook(data);
     expect(apiUtils.request).toHaveBeenCalledWith(
-      STATIC_API_ENDPOINTS.WEBHOOKS_RESOURCE,
+      "/oidc/webhook",
       expect.objectContaining({
         method: "POST",
         body: JSON.stringify(data),
@@ -69,7 +68,7 @@ describe("webhook-service", () => {
 
   it("testWebhook calls request with POST and optional body", async () => {
     const webhookId = "hook-123";
-    const testData = { event: "ping" };
+    const testData = { event_type: "ping" };
     await testWebhook(webhookId, testData);
     expect(apiUtils.request).toHaveBeenCalledWith(
       expect.stringContaining(`/oidc/webhook/${webhookId}/test`),
@@ -85,10 +84,7 @@ describe("webhook-service", () => {
     await testWebhook(webhookId);
     expect(apiUtils.request).toHaveBeenCalledWith(
       expect.stringContaining(`/oidc/webhook/${webhookId}/test`),
-      expect.objectContaining({
-        method: "POST",
-        body: undefined,
-      }),
+      expect.not.objectContaining({ body: expect.anything() as unknown }),
     );
   });
 
@@ -99,7 +95,7 @@ describe("webhook-service", () => {
       events: [],
     });
     expect(apiUtils.request).toHaveBeenCalledWith(
-      STATIC_API_ENDPOINTS.WEBHOOKS_RESOURCE,
+      "/oidc/webhook",
       expect.objectContaining({
         method: "POST",
       }),

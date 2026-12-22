@@ -18,7 +18,8 @@ const AI_GATEWAY_PERMISSION_LEVELS: PermissionLevel[] = [
 ];
 
 interface PermissionLevelSelectProps {
-  value: PermissionLevel;
+  /** `""` when no level is chosen yet (e.g. the server sent a value that is not a level). */
+  value: PermissionLevel | "";
   onChange: (value: PermissionLevel) => void;
   type?: PermissionType;
   id?: string;
@@ -53,10 +54,10 @@ export const PermissionLevelSelect: React.FC<PermissionLevelSelectProps> = ({
       onChange={(e) => onChange(e.target.value as PermissionLevel)}
       required={required}
       disabled={disabled}
-      options={levels.map((level) => ({
-        label: level,
-        value: level,
-      }))}
+      options={[
+        ...(value === "" ? [{ label: "Select a level", value: "" }] : []),
+        ...levels.map((level) => ({ label: level, value: level })),
+      ]}
       className={className}
       containerClassName={containerClassName}
     />

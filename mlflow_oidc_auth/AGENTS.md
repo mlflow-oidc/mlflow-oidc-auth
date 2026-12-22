@@ -45,6 +45,15 @@ MLflow adds RPCs:
 4. If it lists resources, add search filtering — an unfiltered list leaks across tenants.
 5. Add a **negative** test: a user without permission is denied.
 
+MLflow's FastAPI routers (`/gateway`, `/v1/traces`, jobs, assistant, MCP servers, skills) bypass
+Flask: map a new route there in `_find_fastapi_validator` in
+`middleware/fastapi_permission_middleware.py`. Until it is mapped the middleware refuses it to
+non-admins, and `tests/middleware/test_fastapi_unvalidated_routes.py` fails. Coverage is by path
+family: a new route under an existing family (`/gateway/`, `/v1/traces`, jobs, assistant, MCP
+servers, skills) takes that family's validator and the test stays green, so review new MLflow
+routes in those families by hand. Websocket handshakes
+are refused outright (`_WebsocketGuard`): no layer of the stack authenticates websockets.
+
 ## Permissions
 
 Levels `READ` < `USE` < `EDIT` < `MANAGE`, plus `NO_PERMISSIONS` (explicit denial).

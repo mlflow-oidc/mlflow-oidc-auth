@@ -13,9 +13,10 @@ A spec carries everything that differs between two routes:
 * the audit ``resource_type``,
 * the store call, the response, the messages and how a failure is reported.
 
-The generated routes keep the committed ``openapi.json`` byte for byte, which is why the text
-templates below look as irregular as they do. Failures map the same way on every route: see
-:class:`Failure`.
+Summaries, descriptions, parameter texts and error messages are generated from the resource kind and
+the subject alone, in one wording for every route (#478); the only per-route data are the paths, the
+operation ids (``names``, which clients depend on) and the status codes. Failures map the same way on
+every route: see :class:`Failure`.
 
 Security: ``auth`` is the only thing between a caller and a grant change, and the factory never
 supplies a default for an exact grant. ``tests/routers/test_permission_route_auth.py`` pins the gate
@@ -39,6 +40,7 @@ from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.models import StatusMessageResponse, StatusOnlyResponse
 from mlflow_oidc_auth.repository.utils import validate_regex
 from mlflow_oidc_auth.utils import get_is_admin, get_username
+from mlflow_oidc_auth.utils.workspace_grant_guard import enforce_grantee_in_workspace
 
 from ._errors import mlflow_error_status
 
@@ -49,6 +51,9 @@ Args = SimpleNamespace
 
 Auth = Tuple[Tuple[str, Callable[..., Any]], ...]
 """``(parameter name, dependency)`` pairs: the route's authorization dependencies."""
+
+GRANT_GUARD_IS_ADMIN = "grant_guard_is_admin"
+"""Parameter of a create or update route that receives whether the caller is an admin, for the workspace grant guard."""
 
 AUDIT_ACTOR = "audit_actor"
 """Parameter of every auditing route that receives the caller's username from ``get_username``."""
@@ -68,9 +73,8 @@ _METHOD = {"list": "GET", "create": "POST", "get": "GET", "update": "PATCH", "de
 _VERB = {"list": "List", "create": "Create", "get": "Get", "update": "Update", "delete": "Delete"}
 _GERUND = {"list": "listing", "create": "creating", "get": "getting", "update": "updating", "delete": "deleting"}
 _PAST = {"create": "created", "update": "updated", "delete": "deleted"}
-_DOES = {"list": "Retrieves", "get": "Retrieves", "update": "Updates", "delete": "Deletes"}
-_PURPOSE = {"create": "set", "get": "get", "update": "update", "delete": "delete"}
-_ID_TEXT = {"get": "The pattern ID to retrieve", "update": "The pattern ID to update", "delete": "The pattern ID to delete"}
+# The verb of a 500 detail; reads say "retrieve" everywhere (lists, the hand-written routes, skills, MCP servers).
+_FAILURE_VERB = {"get": "retrieve", "list": "retrieve"}
 
 
 def pattern_fields(a: Args) -> Dict[str, Any]:
@@ -79,7 +83,9 @@ def pattern_fields(a: Args) -> Dict[str, Any]:
 
 
 def regex_names(kind: str) -> Dict[str, str]:
-    """Endpoint names of the older pattern routes, which say ``regex`` where newer ones say ``pattern``.
+    """Operation ids of the older pattern routes, which say ``regex`` where newer ones say ``pattern``.
+
+    The ids are part of the published API, so they stay as they were while the texts are uniform.
 
     Parameters:
         kind: Subject and kind, e.g. ``"user_prompt"``.
@@ -162,6 +168,13 @@ class Route:
             store call; an invalid or ReDoS-prone regex is a 400 with the validator's reason.
         restate_params: Re-declare the path parameters after ``auth``, so a gate dependency's own
             parameter text does not replace the route's in the OpenAPI document.
+        grantee: ``(kind, path parameter)`` of the principal a create or update grants to, with kind
+            ``"user"`` or ``"group"``; with ``workspace`` it makes the route subject to
+            ``RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS`` (``utils/workspace_grant_guard.py``).
+        workspace: The workspace of the resource the grant is on, from the route's arguments; called
+            only when the guard applies.
+        current: The grantee's current permission on the resource (``None`` when it has none); lets an
+            update that does not raise a grant through for a grantee outside the workspace.
     """
 
     name: str
@@ -183,6 +196,9 @@ class Route:
     parse_id: bool = False
     check_regex: bool = False
     restate_params: bool = False
+    grantee: Optional[Tuple[str, str]] = None
+    workspace: Optional[Callable[[Args], Optional[str]]] = None
+    current: Optional[Callable[[Args], Optional[str]]] = None
 
 
 def _perform(route: Route, a: Args) -> Any:
@@ -192,6 +208,28 @@ def _perform(route: Route, a: Args) -> Any:
         event = f"permission.{route.op}"
         emit_audit_event(event, actor=getattr(a, AUDIT_ACTOR), resource_type=resource_type, resource_id=resource_id(a), detail=detail(a))
     return route.respond(a, result)
+
+
+async def _guard_grant(route: Route, a: Args) -> None:
+    """Apply the workspace grant guard of a guarded create or update, off the event loop."""
+    workspace_of = route.workspace
+    if route.grantee is not None and workspace_of is not None:
+        kind, param = route.grantee
+        resource_type, resource_id = (route.audit[0], route.audit[1](a)) if route.audit is not None else (route.name, None)
+        current = route.current
+        await enforce_grantee_in_workspace(
+            kind,
+            getattr(a, param),
+            lambda: workspace_of(a),
+            is_admin=bool(getattr(a, GRANT_GUARD_IS_ADMIN)),
+            actor=getattr(a, AUDIT_ACTOR, None),
+            op=route.op,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            requested=getattr(getattr(a, "permission_data", None), "permission", None),
+            detail=route.audit[2](a) if route.audit is not None else None,
+            existing=(lambda: current(a)) if current is not None else None,
+        )
 
 
 def _execute(route: Route, a: Args) -> Any:
@@ -254,6 +292,10 @@ def add_route(router: APIRouter, route: Route) -> Callable[..., Any]:
     gates = [dependency for _, dependency in route.auth if dependency not in (get_username, get_is_admin)]
     if route.op != "list" and not gates:
         raise ValueError(f"{route.name}: a {route.op} route on one grant needs an authorization dependency")
+    guarded = route.grantee is not None and route.workspace is not None
+    if route.op in ("create", "update") and not guarded and any(dependency is not check_admin_permission for dependency in gates):
+        # A route a non-admin can reach writes a grant the grantee's workspace access has to be checked for.
+        raise ValueError(f"{route.name}: a non-admin {route.op} route needs a grantee and a workspace for the workspace grant guard")
     kind = inspect.Parameter.POSITIONAL_OR_KEYWORD
     parameters = [inspect.Parameter(name, kind, default=Path(..., description=text), annotation=type_) for name, type_, text in route.params]
     if route.body is not None:
@@ -262,6 +304,8 @@ def add_route(router: APIRouter, route: Route) -> Callable[..., Any]:
     parameters += [inspect.Parameter(name, kind, default=Depends(dependency), annotation=Any) for name, dependency in route.auth]
     if route.restate_params:
         parameters.append(inspect.Parameter("restated_path_params", kind, default=Depends(_restating(route)), annotation=Any))
+    if guarded:
+        parameters.append(inspect.Parameter(GRANT_GUARD_IS_ADMIN, kind, default=Depends(get_is_admin), annotation=Any))
     if route.audit is not None:
         # The audit actor is the signed-in caller, resolved after the gate. It is not the gate's return
         # value: the manage checks return None (#474). FastAPI caches get_username per request.
@@ -271,7 +315,10 @@ def add_route(router: APIRouter, route: Route) -> Callable[..., Any]:
     async def endpoint(*args: Any, **kwargs: Any) -> Any:
         bound = signature.bind(*args, **kwargs)
         bound.apply_defaults()
-        return _execute(route, Args(**bound.arguments))
+        args = Args(**bound.arguments)
+        # Outside _execute's try: its refusal is a 403 of its own, not a failure of the store call.
+        await _guard_grant(route, args)
+        return _execute(route, args)
 
     endpoint.__signature__ = signature  # type: ignore[attr-defined]
     endpoint.__name__ = endpoint.__qualname__ = route.name
@@ -309,10 +356,6 @@ USER = Subject("username", "username", "user", "", "{username}")
 GROUP = Subject("group_name", "group name", "group", "group ", "group {group_name}")
 
 
-def _texts(text: Optional[Mapping[str, Mapping[str, str]]], op: str) -> Mapping[str, str]:
-    return (text or {}).get(op, {})
-
-
 def exact_routes(
     router: APIRouter,
     subject: Subject,
@@ -333,7 +376,8 @@ def exact_routes(
     message_model: Any = StatusMessageResponse,
     created: Optional[int] = 201,
     restate_params: bool = False,
-    text: Optional[Mapping[str, Mapping[str, str]]] = None,
+    workspace: Optional[Callable[[Args], Optional[str]]] = None,
+    current: Optional[Callable[[Args], Optional[str]]] = None,
 ) -> None:
     """Add the routes managing exact grants of one resource kind for a user or a group.
 
@@ -344,7 +388,7 @@ def exact_routes(
         tag: OpenAPI tag.
         path: Path of one grant.
         keys: The resource's path parameters as ``(name, description)``; ``{purpose}`` in a
-            description becomes set/get/update/delete. The last one is the audit resource id.
+            description becomes create/get/update/delete. The last one is the audit resource id.
         auth: The authorization dependencies of every route. There is deliberately no default.
         call: The store call of each op.
         body: Request model of create and update.
@@ -357,33 +401,31 @@ def exact_routes(
         message_model: Model of the create, update and delete messages.
         created: Success status of create.
         restate_params: See :class:`Route`; for a gate dependency that declares a path parameter.
-        text: OpenAPI text overrides, by op and then by ``summary``, ``description``,
-            ``subject``, ``body`` or a key name.
+        workspace: The workspace of the resource a grant is on, from a route's arguments. Create and
+            update then refuse a non-admin's grant to a principal without READ on it when
+            ``RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS`` is on. Required for every route a non-admin can reach.
+        current: The grantee's current permission on the resource, from a route's arguments (``None`` when
+            it has none); an update that does not raise it is then allowed whatever the grantee's workspace access.
 
     Raises:
-        ValueError: From :func:`add_route`, if ``auth`` holds no gate dependency.
+        ValueError: From :func:`add_route`, if ``auth`` holds no gate dependency, or a create or
+            update a non-admin can reach has no ``workspace``.
     """
     who, noun, snake = subject.who, f"{subject.prefix}{label} permission", _snake(label)
     resource_key = keys[-1][0]
     on = on or "{" + resource_key + "}"
     for op in ops:
-        t = _texts(text, op)
         verb = "get" if op == "list" else op
         name = f"{verb}_{subject.word}_{snake}_permission" + ("s" if op == "list" else "")
         if op == "list":
             route_path, summary = list_path, f"List {label} permissions for {who}"
             description = f"Retrieves a list of {label} permissions for the specified {subject.word}."
-            params = ((subject.param, str, t.get("subject", f"The {subject.noun} to get {label} permissions for")),)
+            params = ((subject.param, str, f"The {subject.noun} to get {label} permissions for"),)
         else:
             route_path, summary = path, f"{_VERB[op]} {label} permission for {who}"
-            if op == "create":
-                description = f"Creates a new permission for {who} to access a specific {label}."
-                purpose_text = f"The {subject.noun} to grant {label} permission to"
-            else:
-                description = f"{_DOES[op]} the permission for {who} on a specific {label}."
-                purpose_text = f"The {subject.noun} to {op} {label} permission for"
-            params = ((subject.param, str, t.get("subject", purpose_text)),)
-            params += tuple((key, str, t.get(key, key_text.format(purpose=_PURPOSE[op]))) for key, key_text in keys)
+            description = f"{_VERB[op]}s the {label} permission for {who}."
+            params = ((subject.param, str, f"The {subject.noun} to {op} {label} permission for"),)
+            params += tuple((key, str, key_text.format(purpose=op)) for key, key_text in keys)
         audit = None
         if op in _PAST:
             extra = [key for key, _ in keys if key != resource_key]
@@ -399,7 +441,7 @@ def exact_routes(
         if op == "list":
             failure = Failure(f"Error listing {noun}s", _cap(noun), f"Failed to retrieve {noun}s")
         else:
-            failure = Failure(f"Error {_GERUND[op]} {noun}", _cap(noun), f"Failed to {op} {noun}")
+            failure = Failure(f"Error {_GERUND[op]} {noun}", _cap(noun), f"Failed to {_FAILURE_VERB.get(op, op)} {noun}")
         message = (messages or {}).get(op, f"{_cap(label)} permission {_PAST.get(op)} for {subject.message} on {on}")
         add_route(
             router,
@@ -407,8 +449,8 @@ def exact_routes(
                 name=name,
                 op=op,
                 path=route_path,
-                summary=t.get("summary", summary),
-                description=t.get("description", description),
+                summary=summary,
+                description=description,
                 tag=tag,
                 params=params,
                 auth=auth,
@@ -416,7 +458,7 @@ def exact_routes(
                 respond=(respond or {}).get(op, lambda a, _, message=message: message_model(message=message.format(**vars(a)))),
                 response_model=(models or {}).get(op, message_model),
                 body=(
-                    ("permission_data", body, t.get("body", "The permission details" if op == "create" else "Updated permission details"))
+                    ("permission_data", body, "The permission details" if op == "create" else "Updated permission details")
                     if op in ("create", "update")
                     else None
                 ),
@@ -424,6 +466,9 @@ def exact_routes(
                 audit=audit,
                 failure=failure,
                 restate_params=restate_params,
+                grantee=(subject.word, subject.param) if op in ("create", "update") and workspace is not None else None,
+                workspace=workspace if op in ("create", "update") else None,
+                current=current if op == "update" else None,
             ),
         )
 
@@ -445,12 +490,6 @@ def regex_routes(
     names: Optional[Mapping[str, str]] = None,
     models: Optional[Mapping[str, Any]] = None,
     respond: Optional[Mapping[str, Callable[[Args, Any], Any]]] = None,
-    quiet_delete: bool = False,
-    specific: Sequence[str] = (),
-    plural: str = "",
-    lab: Optional[str] = None,
-    group_failures: bool = False,
-    text: Optional[Mapping[str, Mapping[str, str]]] = None,
 ) -> None:
     """Add the admin-only routes managing regex (pattern) grants of one kind for a user or a group.
 
@@ -467,46 +506,28 @@ def regex_routes(
         item_model: Response model of get (and of each element of list).
         ops: The routes to add, in registration order.
         id_type: ``str`` ids are parsed up front, and one that is not an integer is a 400.
-        names: Endpoint name of an op, where not ``{verb}_{subject}_{kind}_pattern_permission``.
-        models: Response model of an op, where not the default.
+        names: Operation id of an op, where not ``{verb}_{subject}_{kind}_pattern_permission``.
+        models: Response model of an op, where not the default. A delete's model alone sets its
+            response: the body is that model constructed with no arguments, and one that is
+            ``StatusOnlyResponse`` answers an empty body (and omits unset fields).
         respond: Builds the response of an op, where not the default.
-        quiet_delete: delete answers an empty ``StatusOnlyResponse``.
-        specific: Ops documented in the "specific ... regex pattern permission" wording.
-        plural: The kind in the plural, for that wording of create.
-        lab: How the parameter texts in the regex-based wording name the kind ("" omits it).
-        group_failures: Word the list 500 as "Failed to get ...".
-        text: OpenAPI text overrides, by op and then by ``summary``.
 
     Raises:
         ValueError: Never for the routes this adds, which are all admin-only; see :func:`add_route`.
+        TypeError: If the delete model in ``models`` cannot be constructed with no arguments.
     """
     who, noun, snake = subject.who, f"{subject.prefix}{label} pattern permission", _snake(label)
-    lab = f"{label} " if lab is None else lab
     for op in ops:
-        t = _texts(text, op)
         name = (names or {}).get(op, f"{'get' if op == 'list' else op}_{subject.word}_{snake}_pattern_permission" + ("s" if op == "list" else ""))
-        if op in specific:
-            id_text, subject_text = "The pattern ID", f"The {subject.noun}"
-            summary = {
-                "list": f"Get {subject.word} {label} pattern permissions",
-                "get": f"Get specific {label} pattern permission for {who}",
-            }.get(op, f"{_VERB[op]} {label} pattern permission for {who}")
-            description = {
-                "list": f"Retrieves all {label} regex pattern permissions for a specific {subject.word}.",
-                "create": f"Creates a new regex pattern permission for {who} to access {plural}.",
-            }.get(op, f"{_DOES.get(op)} a specific {label} regex pattern permission for {who}.")
-            if op in ("list", "create"):
-                subject_text = f"The {subject.noun} to {'get' if op == 'list' else 'create'} {label} pattern permission{'s' if op == 'list' else ''} for"
-            body_text = "The pattern permission details"
+        plural = "s" if op == "list" else ""
+        summary = f"{_VERB[op]} {label} pattern permission{plural} for {who}"
+        if op == "list":
+            description = f"Retrieves a list of regex-based {label} permission patterns for the specified {subject.word}."
         else:
-            id_text = _ID_TEXT.get(op)
-            summary = f"{_VERB[op]} {label} pattern permission{'s' if op == 'list' else ''} for {who}"
-            description = {
-                "list": f"Retrieves a list of regex-based {label} permission patterns for the specified {subject.word}.",
-                "create": f"Creates a new regex-based permission pattern for {label} access.",
-            }.get(op, f"{_DOES.get(op)} a specific regex-based {label} permission pattern for the specified {subject.word}.")
-            subject_text = f"The {subject.noun} to {_VERB[op].lower()} {lab}pattern permission{'s' if op == 'list' else ''} for"
-            body_text = "The regex pattern permission details"
+            description = f"{_VERB[op]}s a regex-based {label} permission pattern for {who}."
+        subject_text = f"The {subject.noun} to {op if op != 'list' else 'get'} {label} pattern permission{plural} for"
+        id_text = f"The pattern ID to {op}"
+        body_text = "The regex pattern permission details"
         params: Tuple[Tuple[str, Any, str], ...] = ((subject.param, str, subject_text),)
         if op in ("get", "update", "delete"):
             params += (("id", id_type, id_text),)
@@ -521,18 +542,25 @@ def regex_routes(
                 "delete": lambda a: {"id": a.id},
             }
             audit = (f"{_snake(subject.prefix)}{snake}_regex_permission", lambda a: getattr(a, subject.param), details[op])
-        if op == "list" and group_failures:
-            failure = Failure(f"Error getting {noun}s", _cap(noun), f"Failed to get {noun}s")
-        elif op == "list":
+        if op == "list":
             failure = Failure(f"Error listing {noun}s", _cap(noun), f"Failed to retrieve {noun}s")
         else:
-            failure = Failure(f"Error {_GERUND[op]} {noun}", _cap(noun), f"Failed to {op} {noun}")
+            failure = Failure(f"Error {_GERUND[op]} {noun}", _cap(noun), f"Failed to {_FAILURE_VERB.get(op, op)} {noun}")
         if op == "list":
             default_model, default_respond = List[item_model], lambda a, r: [item(p) for p in r]
         elif op == "get":
             default_model, default_respond = item_model, lambda a, r: item(r)
-        elif op == "delete" and quiet_delete:
-            default_model, default_respond = StatusOnlyResponse, lambda a, r: StatusOnlyResponse()
+        elif op == "delete" and (models or {}).get("delete") is not None:
+            # The caller names only the model; its no-argument instance is the body (an empty one for StatusOnlyResponse).
+            default_model = (models or {})["delete"]
+            try:
+                default_model()
+            except Exception as error:
+                # Found at import, not after the store delete already ran and the body cannot be built.
+                raise TypeError(
+                    f"regex_routes: the delete model {getattr(default_model, '__name__', default_model)!r} for {name!r} must be constructible with no arguments: {error}"
+                ) from error
+            default_respond = lambda a, r, model=default_model: model()
         else:
             message = f"{_cap(label)} pattern permission {_PAST[op]} for {subject.message}"
             default_model, default_respond = StatusMessageResponse, lambda a, r, message=message: StatusMessageResponse(message=message.format(**vars(a)))
@@ -542,8 +570,8 @@ def regex_routes(
                 name=name,
                 op=op,
                 path=path if op in ("list", "create") else detail_path,
-                summary=t.get("summary", summary),
-                description=t.get("description", description),
+                summary=summary,
+                description=description,
                 tag=tag,
                 params=params,
                 auth=ADMIN,
@@ -552,7 +580,7 @@ def regex_routes(
                 response_model=(models or {}).get(op, default_model),
                 body=body_param,
                 status_code=201 if op == "create" else None,
-                exclude_none=op == "delete" and quiet_delete,
+                exclude_none=(models or {}).get(op) is StatusOnlyResponse,
                 audit=audit,
                 failure=failure,
                 parse_id=id_type is str and op in ("get", "update", "delete"),

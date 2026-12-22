@@ -226,7 +226,9 @@ describe("ToastProvider", () => {
       unmount();
       expect(disconnect).toHaveBeenCalled();
       expect(container.isConnected).toBe(false);
-      expect(document.querySelector('[data-testid="toast-container"]')).toBeNull();
+      expect(
+        document.querySelector('[data-testid="toast-container"]'),
+      ).toBeNull();
       observe.mockRestore();
       disconnect.mockRestore();
     });

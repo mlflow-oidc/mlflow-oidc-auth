@@ -5,12 +5,13 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBasic, HTTPBasicC
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE, UNAUTHENTICATED
 
-from mlflow_oidc_auth.auth import validate_token
 from mlflow_oidc_auth.logger import get_logger
+from mlflow_oidc_auth.auth_pools import AUTH_DB_POOL, PROVISION_WAIT_SECONDS, raise_503_if_not_judged
 from mlflow_oidc_auth.store import store
-from mlflow_oidc_auth.utils.oidc_field_extraction import extract_username, BEARER_TOKEN_SOURCE
 
-# Initialize security schemes
+# OpenAPI markers only: they put the Basic and Bearer schemes in the generated spec (and the /docs
+# Authorize button). ``auto_error=False`` and nothing reads the parsed values, so they
+# validate and authenticate nothing.
 basic_security = HTTPBasic(auto_error=False)
 bearer_security = HTTPBearer(auto_error=False)
 
@@ -50,7 +51,13 @@ async def get_username_from_session(request: Request) -> Optional[str]:
         from mlflow_oidc_auth.store import store
 
         session = request.session
-        resolved = store.resolve_auth_session(session.get("session_id", ""))
+        session_id = session.get("session_id", "")
+        if not session_id:
+            logger.debug("No username found in request state or session")
+            return None  # an anonymous request: no hop to the pool
+        # Off the event loop, on the pool of the other auth-path lookups; a failure is not a session (fail closed).
+        # The attribute is resolved in the worker: on a lazy store, reading it here would initialise the store on the loop.
+        resolved = await AUTH_DB_POOL.run(lambda sid: store.resolve_auth_session(sid), session_id, timeout=PROVISION_WAIT_SECONDS)
         # ``resolve`` reports the account's active flag rather than filtering on it, so the
         # middleware can tell "no session" from "deactivated user" and audit the latter. This
         # helper has no such need and must not treat a deactivated user as authenticated —
@@ -61,92 +68,30 @@ async def get_username_from_session(request: Request) -> Optional[str]:
         else:
             logger.debug("No usable session found")
     except Exception as e:
+        raise_503_if_not_judged(e)  # not judged: a retryable 503, never "no session"
         logger.debug(f"Error accessing session: {e}")
 
     logger.debug("No username found in request state or session")
     return None
 
 
-async def get_username_from_basic_auth(credentials: Optional[HTTPBasicCredentials] = Depends(basic_security)) -> Optional[str]:
-    """
-    Extract and validate username from basic authentication.
-
-    Parameters:
-    -----------
-    credentials : Optional[HTTPBasicCredentials]
-        The parsed basic auth credentials.
-
-    Returns:
-    --------
-    Optional[str]
-        The authenticated username or None if basic auth is not provided or invalid.
-    """
-    if not credentials:
-        return None
-
-    try:
-        user = store.get_user_profile(credentials.username)
-        if user and user.username:
-            logger.debug(f"Username from basic auth: {user.username}")
-            return user.username
-    except Exception as e:
-        logger.debug(f"Error validating basic auth credentials: {e}")
-
-    return None
-
-
-async def get_username_from_bearer_token(credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_security)) -> Optional[str]:
-    """
-    Extract and validate username from bearer token.
-
-    Parameters:
-    -----------
-    credentials : Optional[HTTPAuthorizationCredentials]
-        The parsed bearer token credentials.
-
-    Returns:
-    --------
-    Optional[str]
-        The authenticated username or None if token is not provided or invalid.
-    """
-    if not credentials:
-        return None
-
-    try:
-        token_data = validate_token(credentials.credentials)
-        username, error_msg = extract_username(token_data, source=BEARER_TOKEN_SOURCE)
-        if username:
-            logger.debug(f"Username from bearer token: {username}")
-            return username
-        if error_msg:
-            logger.debug(f"Error extracting username from bearer token: {error_msg}")
-    except Exception as e:
-        logger.debug(f"Error validating bearer token: {e}")
-
-    return None
-
-
 async def get_authenticated_username(
     request: Request,
-    basic_username: Optional[str] = Depends(get_username_from_basic_auth),
-    bearer_username: Optional[str] = Depends(get_username_from_bearer_token),
+    _basic: Optional[HTTPBasicCredentials] = Depends(basic_security),  # OpenAPI marker only; never read
+    _bearer: Optional[HTTPAuthorizationCredentials] = Depends(bearer_security),  # OpenAPI marker only; never read
 ) -> str:
     """
-    Get authenticated username using multiple authentication methods.
+    Get the authenticated username: the server-side session or the identity the middleware set.
 
-    This function tries to authenticate the user in the following order:
-    1. Session-based authentication
-    2. Basic authentication (username/password)
-    3. Bearer token authentication (JWT/OIDC)
+    This never authenticates anything itself. A typed username or a credential header is not an
+    identity, and an endpoint on a prefix the middleware does not protect is not a second
+    authentication path: only the identity the middleware established (after verifying the
+    credential and that the account is active) is returned.
 
     Parameters:
     -----------
     request : Request
         The FastAPI request object.
-    basic_username : Optional[str]
-        Username from basic auth (injected by dependency).
-    bearer_username : Optional[str]
-        Username from bearer token (injected by dependency).
 
     Returns:
     --------
@@ -156,18 +101,9 @@ async def get_authenticated_username(
     Raises:
     -------
     HTTPException
-        If no valid authentication is provided.
+        If no valid authentication is established.
     """
-    # Try session authentication first
-    username = await get_username_from_session(request)
-
-    # If session auth failed, try basic auth
-    if not username and basic_username:
-        username = basic_username
-
-    # If basic auth failed, try bearer token
-    if not username and bearer_username:
-        username = bearer_username
+    username = await get_username_from_session(request)  # request.state first (the middleware's verified identity), then the server-side session
 
     # If all authentication methods failed
     if not username:
@@ -203,10 +139,10 @@ async def get_username(request: Request) -> str:
         If authentication is required but not provided.
     """
     try:
-        return await get_authenticated_username(
-            request=request, basic_username=await get_username_from_basic_auth(None), bearer_username=await get_username_from_bearer_token(None)
-        )
+        return await get_authenticated_username(request=request)
     except HTTPException as e:
+        if e.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+            raise  # not judged: stays a retryable 503
         # Convert FastAPI exception to MLflow exception for backward compatibility
         if "Authentication" in e.detail or "credentials" in e.detail:
             raise MlflowException(e.detail, UNAUTHENTICATED)
@@ -221,8 +157,23 @@ async def get_is_admin(request: Request) -> bool:
     """
 
     username = await get_username(request=request)
-    getter = getattr(store, "get_user_profile", None) or getattr(store, "get_user")
-    user = getter(username)
+    # The middleware's own, freshly read answer for this request (set only after it authenticated the caller; nothing a
+    # client sends reaches it): no second lookup. Anything but a real bool, or a different user, is not it.
+    state = getattr(request, "state", None)
+    state_admin = getattr(state, "is_admin", None)
+    if isinstance(state_admin, bool) and getattr(state, "username", None) == username:
+        return state_admin
+
+    def lookup(name: str):
+        # Resolved in the worker: on a lazy store, reading the attribute on the loop would initialise the store there.
+        getter = getattr(store, "get_user_profile", None) or getattr(store, "get_user")
+        return getter(name)
+
+    try:
+        user = await AUTH_DB_POOL.run(lookup, username, timeout=PROVISION_WAIT_SECONDS)
+    except Exception as e:
+        raise_503_if_not_judged(e)  # not judged: a retryable 503, never a verdict on the account
+        raise
     return bool(getattr(user, "is_admin", False))
 
 
@@ -244,11 +195,11 @@ async def is_authenticated(request: Request) -> bool:
         True if the user is authenticated, False otherwise.
     """
     try:
-        username = await get_authenticated_username(
-            request=request, basic_username=await get_username_from_basic_auth(None), bearer_username=await get_username_from_bearer_token(None)
-        )
+        username = await get_authenticated_username(request=request)
         return bool(username)
-    except HTTPException:
+    except HTTPException as e:
+        if e.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+            raise  # not judged: a retryable 503, not "unauthenticated"
         return False
 
 

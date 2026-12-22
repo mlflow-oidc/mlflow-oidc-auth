@@ -17,6 +17,9 @@ from mlflow_oidc_auth.logger import get_logger
 
 logger = get_logger()
 
+_TRUE_VALUES = ("true", "1", "t")
+_FALSE_VALUES = ("false", "0", "f", "no", "off", "n")
+
 
 class ConfigManager:
     """Manages configuration retrieval from multiple providers.
@@ -247,7 +250,36 @@ class ConfigManager:
             return default
         if isinstance(value, bool):
             return value
-        return str(value).lower() in ("true", "1", "t")
+        return str(value).lower() in _TRUE_VALUES
+
+    def get_bool_default_on(self, key: str) -> bool:
+        """Get a boolean flag that is on unless it is explicitly switched off.
+
+        For a default-true flag a typo must not silently turn the feature off, so only a false
+        spelling disables it. The true set is the one :meth:`get_bool` recognises.
+
+        Parameters:
+            key: The configuration key.
+
+        Returns:
+            False for a false spelling (false, 0, f, no, off, n; case-insensitive, surrounding
+            whitespace ignored) or a real False. True for a true spelling (true, 1, t), a real True,
+            an unset key or an empty value. Any other value also gives True and logs one warning
+            naming only the key and the value's length, never the value, since configuration can
+            come from a secret provider.
+        """
+        value = self.get(key)
+        if value is None:
+            return True
+        if isinstance(value, bool):
+            return value
+        raw = str(value)
+        spelling = raw.strip().lower()
+        if spelling in _FALSE_VALUES:
+            return False
+        if spelling and spelling not in _TRUE_VALUES:
+            logger.warning("%s is not a recognised boolean (got %d characters, not shown); keeping the default, true.", key, len(raw))
+        return True
 
     def get_int(self, key: str, default: int = 0) -> int:
         """Get an integer configuration value.
@@ -291,6 +323,34 @@ class ConfigManager:
         if value is None or value <= 0:
             # The value is never echoed: the same lookup also serves secrets from the configured providers.
             logger.warning("%s must be a positive integer; ignoring the configured value and using %d.", key, default)
+            return default
+        return value
+
+    def get_non_negative_int(self, key: str, default: int) -> int:
+        """Get a configuration value that must be an integer of 0 or more.
+
+        As :meth:`get_positive_int`, but 0 is valid and nothing is coerced: a boolean, a fraction, any
+        other value that is not an integer, or a negative one logs a warning naming the setting and
+        returns ``default``.
+
+        Parameters:
+            key: The configuration key.
+            default: Value to return if not set or invalid.
+
+        Returns:
+            The integer value.
+        """
+        raw = self.get(key)
+        if raw is None or raw == "":
+            return default
+        value = None
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            value = raw
+        elif isinstance(raw, str) and raw.strip().isascii() and raw.strip().isdigit():
+            value = int(raw.strip())
+        if value is None or value < 0:
+            # The value is never echoed: the same lookup also serves secrets from the configured providers.
+            logger.warning("%s must be an integer of 0 or more; ignoring the configured value and using %d.", key, default)
             return default
         return value
 

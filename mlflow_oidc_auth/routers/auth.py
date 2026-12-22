@@ -5,17 +5,21 @@ This router handles OIDC authentication flows including login, logout, and callb
 """
 
 import asyncio
+import enum
+import inspect
 import time
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
-from urllib.parse import urlencode, urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
 from joserfc.errors import BadSignatureError
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from mlflow_oidc_auth.audit import emit_audit_event
+from mlflow_oidc_auth.auth import AuthUnavailable
+from mlflow_oidc_auth.auth_pools import AUTH_DB_POOL, PROVISION_WAIT_SECONDS, is_store_unavailable, raise_503_if_not_judged
+from mlflow_oidc_auth.audit import emit_audit_event, emit_audit_event_after_commit
 from mlflow_oidc_auth.authorization_response import IssuerMismatchError, validate_response_issuer
 from mlflow_oidc_auth.identity_resolution import IdentityDecision, Resolution, resolve_identity
 from mlflow_oidc_auth.provisioning_policy import admin_from_claims, apply_provisioning_policy, groups_to_apply
@@ -230,25 +234,61 @@ async def refresh_session_with_idp(session_id: Optional[str], resolved=None) -> 
         async with local_refresh_turn(session_id, REFRESH_GUARD_TIMEOUT_SECONDS):
             # The request ahead in the queue may have refreshed already. One statement, no
             # thread, and no IdP call when it has.
-            if _session_is_fresh(_read_row_tokens(session_id, vault)):
+            if _session_is_fresh(await _read_row_tokens(session_id, vault)):
                 logger.debug("Session was refreshed by a concurrent request; not exchanging again")
                 return True
             return await _refresh_holding_turn(session_id, vault, resolved)
     except TimeoutError:
         logger.warning("Timed out waiting for a concurrent refresh of a session")
         # The refresh ahead held the turn for longer than we wait. It may still have succeeded.
-        return _session_is_fresh(_read_row_tokens(session_id, vault))
+        return _session_is_fresh(await _read_row_tokens(session_id, vault))
 
 
 # Indirection so tests can observe which requests use a worker thread (only the refresher may).
 _run_blocking = asyncio.to_thread
 
 
-def _read_row_tokens(session_id: str, vault) -> Optional[SessionTokens]:
-    """The session row's tokens as stored now, or None if it is gone or unreadable."""
+async def resolve_session_row(session_id: str):
+    """``store.resolve_auth_session`` off the event loop, on the authentication lookup pool.
+
+    The store attribute is resolved in the worker (a lazy store initialises there, not on the loop). With an
+    in-memory SQLite user database the pool runs the call inline, as only that thread sees the database.
+
+    Parameters:
+        session_id: The opaque server-side session id.
+
+    Returns:
+        The resolved session, or None (also, without touching the pool, for an empty ``session_id``).
+
+    Raises:
+        AuthUnavailable: The pool is saturated or shut down, or the lookup did not finish in time.
+        Exception: Whatever the store raised.
+    """
+    if not session_id:
+        return None  # no session to look up: never a hop to the pool
+    return await AUTH_DB_POOL.run(lambda sid: store.resolve_auth_session(sid), session_id, timeout=PROVISION_WAIT_SECONDS)
+
+
+async def _read_row_tokens(session_id: str, vault) -> Optional[SessionTokens]:
+    """The session row's tokens as stored now, or None if it is gone or unreadable.
+
+    Parameters:
+        session_id: The session.
+        vault: The token vault that decrypts the row's tokens.
+
+    Returns:
+        The tokens, or None.
+
+    Raises:
+        AuthUnavailable: The authentication pool is saturated or shut down: nothing is known about the session.
+    """
     try:
-        latest = store.resolve_auth_session(session_id)
+        latest = await resolve_session_row(session_id)
+    except AuthUnavailable:
+        raise  # not judged: the caller answers 503 and keeps the session, rather than treating it as expired
     except Exception as exc:
+        if is_store_unavailable(exc):
+            raise AuthUnavailable("the session store is unavailable") from exc
         logger.warning("Could not re-read a session during refresh: %s", type(exc).__name__)
         return None
     return vault.decrypt(getattr(latest, "encrypted_tokens", None)) if latest is not None else None
@@ -267,7 +307,7 @@ async def _refresh_holding_turn(session_id: str, vault, resolved) -> bool:
         raise
     except Exception as exc:
         logger.warning("Could not acquire the refresh guard for a session: %s", type(exc).__name__)
-        return _session_is_fresh(_read_row_tokens(session_id, vault))
+        return _session_is_fresh(await _read_row_tokens(session_id, vault))
 
     wrote = False
     try:
@@ -748,7 +788,7 @@ class _RevocationRefused(Exception):
     """The IdP answered the RFC 7009 revocation request with an error status."""
 
 
-def _logout_context(request: Request, session_id: Optional[str]) -> tuple[str, Optional[SessionTokens]]:
+async def _logout_context(request: Request, session_id: Optional[str]) -> tuple[str, Optional[SessionTokens]]:
     """The provider that opened ``session_id`` and the tokens it issued, read before revocation.
 
     The provider is the one the session row records, else the one recorded with its tokens, else
@@ -756,6 +796,8 @@ def _logout_context(request: Request, session_id: Optional[str]) -> tuple[str, O
     Tokens recorded for a provider other than the one the row names are dropped: a credential is
     only ever offered back to the issuer that minted it. Best effort — logout never fails over
     this; anything unreadable yields ``("default", None)``, which is the pre-#367 behaviour.
+    The exception is a pool or store that is unavailable: that is no answer, so it raises a retryable 503
+    and the session is kept.
 
     Parameters:
         request: The logout request (its ``state`` may already hold the resolved session).
@@ -769,12 +811,15 @@ def _logout_context(request: Request, session_id: Optional[str]) -> tuple[str, O
     try:
         resolved = getattr(getattr(request, "state", None), "resolved_session", None)
         if resolved is None or getattr(resolved, "session_id", session_id) != session_id:
-            resolved = store.resolve_auth_session(session_id)
+            resolved = await resolve_session_row(session_id)
         if resolved is None:
             return DEFAULT_PROVIDER_ID, None
         tokens = get_token_vault().decrypt(getattr(resolved, "encrypted_tokens", None))
     except Exception as exc:
-        logger.debug("Could not read the session's provider and tokens for logout: %s", type(exc).__name__)
+        # Not judged: answer a retryable 503 and keep the session, so the user can retry and the IdP
+        # revocation is not silently skipped (the session is revoked only after this read).
+        raise_503_if_not_judged(exc)
+        logger.warning("Could not read the session's provider and tokens for logout: %s", type(exc).__name__)
         return DEFAULT_PROVIDER_ID, None
     row_provider = getattr(resolved, "provider_id", None)
     token_provider = tokens.provider_id if tokens is not None else None
@@ -803,6 +848,17 @@ async def _provider_metadata(client) -> dict:
     return metadata if isinstance(metadata, dict) else {}
 
 
+def _idp_session(client, metadata: dict):
+    """The HTTP session authlib's own token exchange uses for ``client``.
+
+    Up to Authlib 1.9 the factory takes the provider's metadata; from 1.10 it takes nothing and
+    reads what ``load_server_metadata`` stored on the client.
+    """
+    factory = client._get_oauth_client
+    takes_metadata = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in inspect.signature(factory).parameters.values())
+    return factory(**metadata) if takes_metadata else factory()
+
+
 async def _revoke_at_revocation_endpoint(client, refresh_token: str) -> bool:
     """Send ``refresh_token`` to the provider's RFC 7009 endpoint. False when it advertises none."""
     metadata = await _provider_metadata(client)
@@ -811,7 +867,7 @@ async def _revoke_at_revocation_endpoint(client, refresh_token: str) -> bool:
         return False
     # The same authlib session factory the client's own token exchange uses, so the request
     # carries this provider's client credentials, auth method and TLS settings — and only its.
-    async with client._get_oauth_client(**metadata) as session:
+    async with _idp_session(client, metadata) as session:
         response = await session.revoke_token(endpoint, token=refresh_token, token_type_hint="refresh_token")
     status_code = getattr(response, "status_code", 200)
     if not isinstance(status_code, int) or not 200 <= status_code < 300:
@@ -860,6 +916,58 @@ async def _revoke_refresh_token_at_idp(provider_id: str, tokens: Optional[Sessio
         logger.debug("Revoked the session's refresh token at provider '%s'", provider_id)
 
 
+def _append_query(url: str, params: dict[str, str]) -> str:
+    """Append ``params`` to the query of ``url``, keeping its existing query items and its fragment (last).
+
+    Parameters:
+        url: A URL that may already carry a query string and a fragment.
+        params: Query parameters to add.
+
+    Returns:
+        The URL with the parameters added to its query; ``url`` unchanged when there are none.
+    """
+    if not params:
+        return url
+    parts = urlsplit(url)
+    query = parse_qsl(parts.query, keep_blank_values=True) + list(params.items())
+    return urlunsplit(parts._replace(query=urlencode(query)))
+
+
+def _post_logout_redirect_enabled(provider_id: str) -> bool:
+    """Whether RP-initiated logout at ``provider_id`` sends ``post_logout_redirect_uri``.
+
+    The provider's own registry setting when it is not None, else the live global ``OIDC_POST_LOGOUT_REDIRECT``,
+    uniformly for every provider (the synthesised ``default`` one carries no setting of its own).
+    """
+    override = getattr(config.AUTH_PROVIDERS.by_id(provider_id), "post_logout_redirect", None)
+    if isinstance(override, bool):
+        return override
+    return config.OIDC_POST_LOGOUT_REDIRECT is not False
+
+
+def _end_session_url(request: Request, endpoint: str, client_id: Optional[str], id_token: Optional[str], post_logout_redirect: bool) -> str:
+    """Build an OIDC RP-Initiated Logout URL.
+
+    Parameters:
+        request: The current request, for the absolute post-logout URI.
+        endpoint: The provider's ``end_session_endpoint``.
+        client_id: The relying party's client id, omitted when None or empty.
+        id_token: The ID token to offer as ``id_token_hint``, omitted when empty.
+        post_logout_redirect: Whether to send ``post_logout_redirect_uri`` (the login page).
+
+    Returns:
+        The URL to redirect the browser to.
+    """
+    params: dict[str, str] = {}
+    if post_logout_redirect:
+        params["post_logout_redirect_uri"] = _build_ui_url(request, "/auth")
+    if client_id:
+        params["client_id"] = client_id
+    if id_token:
+        params["id_token_hint"] = id_token
+    return _append_query(endpoint, params)
+
+
 async def _named_provider_end_session_url(request: Request, provider_id: str, tokens: Optional[SessionTokens]) -> Optional[str]:
     """RP-initiated logout at the named OIDC provider that opened the session, or None.
 
@@ -876,13 +984,14 @@ async def _named_provider_end_session_url(request: Request, provider_id: str, to
     end_session_endpoint = metadata.get("end_session_endpoint")
     if not isinstance(end_session_endpoint, str) or not end_session_endpoint:
         return None
-    logout_params = {"post_logout_redirect_uri": _build_ui_url(request, "/auth")}
     client_id = getattr(client, "client_id", None)
-    if isinstance(client_id, str) and client_id:
-        logout_params["client_id"] = client_id
-    if tokens is not None and tokens.id_token:
-        logout_params["id_token_hint"] = tokens.id_token
-    return f"{end_session_endpoint}?{urlencode(logout_params)}"
+    return _end_session_url(
+        request,
+        end_session_endpoint,
+        client_id if isinstance(client_id, str) and client_id else None,
+        tokens.id_token if tokens is not None else None,
+        _post_logout_redirect_enabled(provider_id),
+    )
 
 
 @auth_router.get(LOGOUT, response_class=RedirectResponse, status_code=302, responses=REDIRECT_RESPONSES)
@@ -909,11 +1018,11 @@ async def logout(request: Request):
         session_id = session.get("session_id")
         # Read before revocation: a revoked row no longer resolves. The provider that opened the
         # session decides where RP-initiated logout and token revocation go.
-        provider_id, session_tokens = _logout_context(request, session_id)
+        provider_id, session_tokens = await _logout_context(request, session_id)
         # Likewise the SAML NameID and SessionIndex for single logout (#329).
         from mlflow_oidc_auth.routers.saml import saml_logout_context, saml_logout_redirect
 
-        saml_context = saml_logout_context(request, session_id)
+        saml_context = await saml_logout_context(request, session_id)
 
         if session_id:
             # Revoke the row, not just the cookie: clearing the cookie alone left the session
@@ -969,22 +1078,21 @@ async def logout(request: Request):
             end_session_endpoint = metadata.get("end_session_endpoint")
 
             if end_session_endpoint:
-                # Redirect to OIDC provider logout with post-logout redirect to auth page.
-                # client_id is sent alongside post_logout_redirect_uri because providers
-                # such as Keycloak (>= 18) reject RP-initiated logout with "Missing
-                # parameters: id_token_hint" unless either id_token_hint or client_id is
-                # present. The session is already cleared, so client_id is the reliable
-                # choice here.
-                post_logout_redirect = _build_ui_url(request, "/auth")
-                logout_params = {
-                    "post_logout_redirect_uri": post_logout_redirect,
-                    "client_id": config.OIDC_CLIENT_ID,
-                }
-                if session_tokens is not None and session_tokens.id_token:
-                    # Held on the (now revoked) session row since #367, so it can be offered.
-                    logout_params["id_token_hint"] = session_tokens.id_token
-                params = urlencode(logout_params)
-                logout_url = f"{end_session_endpoint}?{params}"
+                # Redirect to the OIDC provider's logout, returning to the auth page afterwards.
+                # client_id is always offered because providers such as Keycloak (>= 18) reject
+                # RP-initiated logout with "Missing parameters: id_token_hint" unless either
+                # id_token_hint or client_id is present. The session is already cleared, so
+                # client_id is the reliable choice here. The id token, held on the (now revoked)
+                # session row since #367, is offered too. With OIDC_POST_LOGOUT_REDIRECT=false the
+                # post-logout URI is omitted (optional in RP-Initiated Logout 1.0) for providers
+                # that cannot register one.
+                logout_url = _end_session_url(
+                    request,
+                    end_session_endpoint,
+                    config.OIDC_CLIENT_ID,  # omitted from the URL when None or empty (misconfigured server only)
+                    session_tokens.id_token if session_tokens is not None else None,
+                    _post_logout_redirect_enabled(DEFAULT_PROVIDER_ID),
+                )
                 return RedirectResponse(url=logout_url, status_code=302)
 
         # Default redirect to auth page using the helper function
@@ -1157,7 +1265,7 @@ async def auth_status(request: Request):
         session = request.session
         # Resolve the opaque session id rather than reading a username from the cookie (#310).
         # A query here is fine: this is a status endpoint, not the per-request auth path.
-        resolved = store.resolve_auth_session(session.get("session_id", ""))
+        resolved = await resolve_session_row(session.get("session_id", ""))
         # ``resolve`` reports the active flag rather than filtering on it, so the middleware can
         # audit "deactivated" separately. Here a deactivated account is simply not authenticated
         # — reporting otherwise would render a logged-in UI that 401s on its first API call.
@@ -1173,6 +1281,7 @@ async def auth_status(request: Request):
         )
 
     except Exception as e:
+        raise_503_if_not_judged(e)  # a saturated pool or an unreachable store is a retryable 503, not a 500
         logger.error(f"Error getting auth status: {e}")
         raise HTTPException(status_code=500, detail="Failed to get authentication status")
 
@@ -1188,6 +1297,266 @@ def _is_service_account(username: str) -> bool:
         if e.error_code == ErrorCode.Name(RESOURCE_DOES_NOT_EXIST):
             return False
         raise
+
+
+#: The most workspace names one login's claim or detection plugin may bring: each is a store lookup.
+MAX_LOGIN_WORKSPACES = 200
+
+
+class ClaimedWorkspace(enum.Enum):
+    """What :func:`_ensure_claimed_workspace` found. Only ``EXISTS`` and ``CREATED`` may be granted on."""
+
+    EXISTS = "exists"
+    CREATED = "created"
+    #: Missing, and no creation was tried.
+    MISSING = "missing"
+    #: Missing after a creation was tried and failed: counts against the limit like a creation.
+    MISSING_AFTER_ATTEMPT = "missing after attempt"
+
+
+def _ensure_claimed_workspace(
+    ws_store: Any, name: str, *, may_create: bool, actor: str, username: str, source: str = "workspace claim"
+) -> tuple[ClaimedWorkspace, str]:
+    """Make sure the workspace a login's workspace claim names exists, creating it if it does not (WSOIDC-04).
+
+    A name with a control character or whitespace is never looked up: it is a look-alike
+    (``default\\n``) or a driver error (a NUL). Any other name is looked up as it is, so a workspace
+    a custom provider holds under a name MLflow's own stores refuse is still joined. Only creation
+    is limited to plain names (:func:`~mlflow_oidc_auth.utils.mlflow_workspaces.is_creatable_workspace_name`)
+    and runs MLflow's create-handler checks.
+
+    Parameters:
+        ws_store: MLflow's workspace store.
+        name: The workspace name from the claim or the detection plugin.
+        may_create: False once this login has tried ``OIDC_WORKSPACE_AUTO_CREATE_LIMIT`` creations.
+        actor: Who brought it, ``<method>:<provider id>``, for the audit event.
+        username: The user whose login named it, for the audit event.
+        source: Where the name came from — ``workspace claim`` or ``workspace detection plugin``.
+
+    Returns:
+        What was found, and the workspace's name as the store gives it — the one to grant on, which a
+        store matching names case-insensitively may spell differently from the claim. The status is
+        ``EXISTS`` when it already exists (or a concurrent login created it first), ``CREATED`` when this
+        call created it, ``MISSING_AFTER_ATTEMPT`` when creating it failed — MLflow refused it, the
+        provider cannot create workspaces, or the store failed — and ``MISSING`` when it is missing and
+        no creation was tried: the name is not looked up or not created, the limit is reached, or the
+        lookup failed.
+    """
+    from mlflow.exceptions import MlflowException
+    from mlflow.protos.databricks_pb2 import RESOURCE_ALREADY_EXISTS, RESOURCE_DOES_NOT_EXIST, ErrorCode
+
+    from mlflow_oidc_auth.utils.mlflow_workspaces import create_workspace, is_creatable_workspace_name
+
+    if len(name) > 255 or not name.isprintable() or any(c.isspace() for c in name):
+        logger.warning("Ignoring a workspace from the %s of %s: it holds whitespace or a control character, or is too long", source, username)
+        return ClaimedWorkspace.MISSING, name
+    try:
+        found = ws_store.get_workspace(name)
+        stored = getattr(found, "name", None)
+        return ClaimedWorkspace.EXISTS, stored if isinstance(stored, str) and stored else name
+    except MlflowException as exc:
+        if exc.error_code != ErrorCode.Name(RESOURCE_DOES_NOT_EXIST):
+            logger.warning("Could not look up workspace %r from the %s: %s", name, source, exc.error_code)
+            return ClaimedWorkspace.MISSING, name
+    except Exception as exc:
+        logger.warning("Could not look up workspace %r from the %s: %s", name, source, type(exc).__name__)
+        return ClaimedWorkspace.MISSING, name
+
+    if not is_creatable_workspace_name(name):
+        logger.warning("Not creating workspace %r from the %s of %s: only 1 to 63 lowercase letters, digits and hyphens are created", name, source, username)
+        return ClaimedWorkspace.MISSING, name
+    if not may_create:
+        logger.warning("Not creating workspace %r from the %s of %s: OIDC_WORKSPACE_AUTO_CREATE_LIMIT reached for this login", name, source, username)
+        return ClaimedWorkspace.MISSING, name
+    try:
+        create_workspace(name, "", store=ws_store)
+    except MlflowException as exc:
+        if exc.error_code == ErrorCode.Name(RESOURCE_ALREADY_EXISTS):
+            return ClaimedWorkspace.EXISTS, name
+        # The code says which kind of refusal; the message may echo configuration and is not logged.
+        logger.warning("Failed to auto-create workspace %r from the %s: %s", name, source, exc.error_code)
+        return ClaimedWorkspace.MISSING_AFTER_ATTEMPT, name
+    except Exception as exc:
+        # NotImplementedError: a workspace provider that cannot create workspaces.
+        logger.warning("Failed to auto-create workspace %r from the %s: %s", name, source, type(exc).__name__)
+        return ClaimedWorkspace.MISSING_AFTER_ATTEMPT, name
+    logger.info("Auto-created workspace %r from the %s of %s", name, source, username)
+    emit_audit_event_after_commit("workspace.provisioned", actor, resource_type="workspace", resource_id=name, detail={"source": source, "user": username})
+    return ClaimedWorkspace.CREATED, name
+
+
+def _workspace_names(value: Any, source: str) -> list[str]:
+    """A workspace claim's or detection plugin's value as a list of names: one string, or a list of them."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value] if value else []
+    if isinstance(value, (set, frozenset)):
+        value = sorted(value, key=str)  # a stable order, so the same names fall under the limit every login
+    if isinstance(value, Iterable) and not isinstance(value, (Mapping, bytes)):
+        # Each name once, in order: a repeated name is looked up and granted once.
+        names = list(dict.fromkeys(str(v) for v in value if v is not None and str(v)))
+        if len(names) > MAX_LOGIN_WORKSPACES:
+            logger.warning("The %s names %d workspaces; only the first %d are considered", source, len(names), MAX_LOGIN_WORKSPACES)
+            names = names[:MAX_LOGIN_WORKSPACES]
+        return names
+    logger.warning("Ignoring workspaces from the %s: expected a string or a list, got %s", source, type(value).__name__)
+    return []
+
+
+#: :func:`_detect_login_groups` got no answer in time (a slow plugin, or every slot taken): worth retrying.
+GROUP_DETECTION_UNAVAILABLE = object()
+
+
+async def _detect_login_groups(access_token: Optional[str], token_response: dict) -> Optional[Any]:
+    """Ask ``OIDC_GROUP_DETECTION_PLUGIN`` for a login's groups, off the event loop.
+
+    Run as the bearer path runs it
+    (:func:`~mlflow_oidc_auth.middleware.auth_middleware.run_detection_plugin`): its own daemon thread,
+    a deadline, shared slots. Groups decide who may sign in, so a plugin that fails or does not finish
+    in time fails the login rather than letting it go on without them.
+
+    Parameters:
+        access_token: The OAuth access token (the plugin's input).
+        token_response: The full token response, for a plugin that declares a ``token_response`` parameter (#250).
+
+    Returns:
+        The normalized group names (an empty list when the plugin found none, ``None`` included: the group
+        gate then refuses as usual); :data:`GROUP_DETECTION_UNAVAILABLE` when it did not finish in time or no
+        slot freed up (worth retrying); None when the plugin raised.
+    """
+    from mlflow_oidc_auth.middleware.auth_middleware import run_detection_plugin
+
+    plugin = config.OIDC_GROUP_DETECTION_PLUGIN
+    try:
+        # Normalized on the plugin's thread: a result that is a lazy iterable does its work there, not on the loop.
+        ok, value = await run_detection_plugin(lambda: normalize_group_values(call_group_detection_plugin(plugin, access_token, token_response)), kind="group")
+    except AuthUnavailable as unavailable:
+        # The runner's own text: it names the cause (deadline, every slot taken, no thread) and carries no token.
+        logger.error("Group detection plugin unavailable, the login is refused: %s", unavailable)
+        return GROUP_DETECTION_UNAVAILABLE
+    if not ok:
+        # The type only: a plugin's message may carry the access token or a response body.
+        logger.error("Group detection plugin error: %s", value)
+        return None
+    return value
+
+
+async def _detect_login_workspaces(access_token: Optional[str]) -> list[str]:
+    """Ask ``OIDC_WORKSPACE_DETECTION_PLUGIN`` for a login's workspaces, off the event loop. Never raises.
+
+    The plugin is the operator's code and may call out over the network or hang, so it runs on its own
+    daemon thread under the same deadline as the group-detection plugin
+    (:func:`~mlflow_oidc_auth.middleware.auth_middleware.run_detection_plugin`), with its own budget of 8
+    live calls. A plugin that raises, does not finish in time, or finds its budget full gives no
+    workspaces, and the login goes on.
+
+    Parameters:
+        access_token: The OAuth access token (the plugin's input), or None: then nothing is detected.
+
+    Returns:
+        The workspace names; empty when there is no token or the plugin failed.
+    """
+    import importlib
+
+    from mlflow_oidc_auth.middleware.auth_middleware import WORKSPACE_PLUGIN_SLOTS, run_detection_plugin
+
+    if access_token is None:
+        return []
+    plugin = config.OIDC_WORKSPACE_DETECTION_PLUGIN
+    try:
+        # Read on the plugin's thread too: a result that is a lazy iterable does its work there, and fails there.
+        ok, value = await run_detection_plugin(
+            lambda: _workspace_names(importlib.import_module(plugin).get_user_workspaces(access_token), "workspace detection plugin"),
+            kind="workspace",
+            slots=WORKSPACE_PLUGIN_SLOTS,
+        )
+    except AuthUnavailable as unavailable:
+        # The runner's own text: it names the cause (deadline, every slot taken, no thread) and carries no token.
+        logger.warning("Workspace detection plugin unavailable, the login goes on without its workspaces: %s", unavailable)
+        return []
+    if not ok:
+        # The type only: a plugin's message may carry the access token or a response body.
+        logger.warning("Workspace detection plugin error: %s", value)
+        return []
+    return value
+
+
+def _assign_login_workspaces(userinfo: dict, detected_workspaces: Optional[list[str]], username: str, *, actor: str) -> None:
+    """Join a user to the workspaces their login names, creating missing ones (WSOIDC-01..04). Never raises.
+
+    The names come from ``OIDC_WORKSPACE_DETECTION_PLUGIN`` when one is configured — and only from it,
+    through ``detected_workspaces`` (:func:`_detect_login_workspaces`, run before this): a login it was
+    not run for (SAML, which has no access token) gets none — else from the workspace claim
+    (``OIDC_WORKSPACE_CLAIM_NAME``, or the SAML attribute of that name). The user is granted
+    ``OIDC_WORKSPACE_DEFAULT_PERMISSION`` on each that exists or that this login creates, and nothing
+    on any other: a grant on a missing name would take effect for whoever creates that workspace later.
+
+    Parameters:
+        userinfo: The login's claims or attributes.
+        detected_workspaces: What the detection plugin returned for this login, or None when it was not run.
+        username: The user signing in.
+        actor: ``<method>:<provider id>``, for the audit event.
+    """
+    from mlflow.exceptions import MlflowException
+    from mlflow.protos.databricks_pb2 import RESOURCE_ALREADY_EXISTS, ErrorCode
+
+    from mlflow_oidc_auth.store import store as ws_store
+
+    if config.OIDC_WORKSPACE_DETECTION_PLUGIN:
+        source = "workspace detection plugin"
+        user_workspaces = list(detected_workspaces or [])
+    else:
+        source = "workspace claim"
+        user_workspaces = _workspace_names(userinfo.get(config.OIDC_WORKSPACE_CLAIM_NAME, []), source)
+    if not user_workspaces:
+        return
+
+    try:
+        from mlflow.server.handlers import _get_workspace_store
+
+        ws_mlflow_store = _get_workspace_store()
+    except Exception as ws_store_err:
+        logger.warning(
+            "Cannot access MLflow's workspace store, so none of %d workspace(s) from the %s could be checked; %s was assigned to none: %s",
+            len(user_workspaces),
+            source,
+            username,
+            type(ws_store_err).__name__,
+        )
+        return
+
+    attempts = 0
+    skipped = 0
+    for ws_name in user_workspaces:
+        found, granted_name = _ensure_claimed_workspace(
+            ws_mlflow_store,
+            ws_name,
+            may_create=attempts < config.OIDC_WORKSPACE_AUTO_CREATE_LIMIT,
+            actor=actor,
+            username=username,
+            source=source,
+        )
+        if found is ClaimedWorkspace.MISSING_AFTER_ATTEMPT:
+            attempts += 1
+        if found in (ClaimedWorkspace.MISSING, ClaimedWorkspace.MISSING_AFTER_ATTEMPT):
+            skipped += 1
+            continue
+        if found is ClaimedWorkspace.CREATED:
+            attempts += 1
+
+        try:
+            ws_store.create_workspace_permission(granted_name, username, config.OIDC_WORKSPACE_DEFAULT_PERMISSION)
+            logger.info("Auto-assigned user %s to workspace %r with the configured default permission", username, granted_name)
+        except MlflowException as perm_err:
+            if perm_err.error_code == ErrorCode.Name(RESOURCE_ALREADY_EXISTS):
+                logger.debug("Workspace permission already exists for %s in %r", username, granted_name)
+            else:
+                logger.warning("Could not assign %s to workspace %r: %s", username, granted_name, perm_err.error_code)
+        except Exception as perm_err:
+            logger.warning("Could not assign %s to workspace %r: %s", username, granted_name, type(perm_err).__name__)
+    if skipped:
+        logger.warning("Assigned %s to none of %d workspace(s) from the %s: they do not exist and were not created", username, skipped, source)
 
 
 def _account_is_inactive(username: str) -> bool:
@@ -1220,7 +1589,6 @@ def _provision_login(
     display_name: str,
     userinfo: dict[str, Any],
     user_groups: list,
-    access_token: Optional[str],
     method: str = "oidc",
 ) -> tuple[Optional[str], list[str]]:
     """Everything a login does once the provider has proven who the user is.
@@ -1235,8 +1603,12 @@ def _provision_login(
         display_name: The display name to record.
         userinfo: Claims (OIDC) or attributes (SAML). ``sub`` is the provider's subject.
         user_groups: Group names the provider asserted.
-        access_token: The OAuth access token, for detection plugins; None for SAML.
         method: ``oidc`` or ``saml``, recorded as who wrote the user row.
+
+    Workspaces come from the claim and are assigned here. With ``OIDC_WORKSPACE_DETECTION_PLUGIN`` set
+    they are not: the plugin needs an access token and may call out over the network, so the OIDC callback
+    runs it, off the event loop, only once this has admitted the login, and assigns them itself
+    (:func:`_detect_login_workspaces`). A SAML login, with no access token, then gets none.
 
     Returns:
         ``(username, [])`` on success, ``(None, errors)`` when the login is refused.
@@ -1244,8 +1616,6 @@ def _provision_login(
     Raises:
         Exception: Whatever user or group management raised; the caller reports it.
     """
-    import importlib
-
     import mlflow_oidc_auth.user as user_module
 
     errors: list[str] = []
@@ -1409,75 +1779,11 @@ def _provision_login(
         if arrived:
             from mlflow_oidc_auth.workspace_rules import apply_rules_for_groups
 
-            apply_rules_for_groups(arrived, source=f"{method}:{provider.id}")
+            apply_rules_for_groups(arrived, source=f"{method}:{provider.id}", create_workspaces=True)
 
     # Workspace detection (per D-07, D-08, WSOIDC-01/02/03)
-    # Layered approach: plugin first, JWT claim fallback, then auto-assign
-    if config.MLFLOW_ENABLE_WORKSPACES:
-        user_workspaces: list[str] = []
-        if config.OIDC_WORKSPACE_DETECTION_PLUGIN:
-            # A configured plugin is the only source of workspace membership. It reads an OAuth
-            # access token; a login without one (SAML) is assigned nothing rather than falling
-            # back to a claim or attribute the operator chose not to trust.
-            if access_token is not None:
-                try:
-                    user_workspaces = importlib.import_module(config.OIDC_WORKSPACE_DETECTION_PLUGIN).get_user_workspaces(access_token)
-                except Exception as ws_plugin_err:
-                    logger.warning(f"Workspace detection plugin error: {ws_plugin_err}")
-        else:
-            # JWT claim fallback
-            claim_value = userinfo.get(config.OIDC_WORKSPACE_CLAIM_NAME, [])
-            if isinstance(claim_value, str):
-                user_workspaces = [claim_value]
-            elif isinstance(claim_value, list):
-                user_workspaces = [str(w) for w in claim_value]
-
-        # Auto-create workspaces that don't exist yet (WSOIDC-04)
-        try:
-            from mlflow.server.handlers import _get_workspace_store
-
-            ws_mlflow_store = _get_workspace_store()
-        except Exception as ws_store_err:
-            logger.warning(f"Cannot access MLflow workspace store for auto-create: {ws_store_err}")
-            ws_mlflow_store = None
-
-        # Auto-assign workspace memberships
-        from mlflow_oidc_auth.store import store as ws_store
-
-        for ws_name in user_workspaces:
-            if not ws_name:
-                continue
-
-            # Auto-create workspace if it doesn't exist (WSOIDC-04)
-            if ws_mlflow_store is not None:
-                try:
-                    ws_mlflow_store.get_workspace(ws_name)
-                except Exception:
-                    # Workspace doesn't exist — try to create it
-                    try:
-                        from mlflow.store.workspace import (
-                            Workspace as MlflowWorkspace,
-                        )
-
-                        ws_mlflow_store.create_workspace(
-                            MlflowWorkspace(name=ws_name, description=""),
-                        )
-                        logger.info(f"Auto-created workspace '{ws_name}' during OIDC login for user {username}")
-                    except Exception as create_err:
-                        # Creation may fail if name is invalid or race condition
-                        logger.warning(f"Failed to auto-create workspace '{ws_name}': {create_err}")
-
-            # Assign permission (existing logic)
-            try:
-                ws_store.create_workspace_permission(
-                    ws_name,
-                    username,
-                    config.OIDC_WORKSPACE_DEFAULT_PERMISSION,
-                )
-                logger.info("Auto-assigned user %s to workspace %r with the configured default permission", username, ws_name)
-            except Exception:
-                # Permission already exists — not an error (idempotent)
-                logger.debug(f"Workspace permission already exists for {username} in '{ws_name}'")
+    if config.MLFLOW_ENABLE_WORKSPACES and not config.OIDC_WORKSPACE_DETECTION_PLUGIN:
+        _assign_login_workspaces(userinfo, None, username, actor=f"{method}:{provider.id}")
 
     if admission is not None and admission.kind == BY_PATTERN:
         # A pattern admits groups nobody listed by name (#78), so say which one let this user in.
@@ -1836,10 +2142,20 @@ async def _process_oidc_callback_fastapi(request: Request, session, provider_id:
             # Get user groups. A plugin that declares a ``token_response`` parameter also
             # receives the full authlib token response (id_token, access_token, userinfo, ...);
             # a plugin written against the original single-argument signature is unaffected (#250).
+            # The plugins are the operator's code and may call out or hang: each runs on its own daemon
+            # thread under a deadline (as on the bearer path), never on the event loop.
             if config.OIDC_GROUP_DETECTION_PLUGIN:
-                user_groups = call_group_detection_plugin(config.OIDC_GROUP_DETECTION_PLUGIN, access_token, token_response)
+                user_groups = await _detect_login_groups(access_token, token_response)
+                if user_groups is GROUP_DETECTION_UNAVAILABLE:
+                    errors.append("Sign-in is busy right now; please try again in a moment")
+                    return None, errors
+                if user_groups is None:
+                    errors.append("Failed to update user/groups")
+                    return None, errors
             else:
                 user_groups = userinfo.get(config.OIDC_GROUPS_ATTRIBUTE, [])
+            # The workspace plugin runs only for an admitted login: after _provision_login, not before.
+            detect_workspaces = bool(config.MLFLOW_ENABLE_WORKSPACES and config.OIDC_WORKSPACE_DETECTION_PLUGIN)
 
             # A lone group arrives as a string (JumpCloud); non-string and empty entries are
             # dropped, so an unusable claim admits nobody (#78).
@@ -1853,11 +2169,15 @@ async def _process_oidc_callback_fastapi(request: Request, session, provider_id:
                 display_name=display_name,
                 userinfo=userinfo,
                 user_groups=user_groups,
-                access_token=access_token,
             )
             if provision_errors:
                 errors.extend(provision_errors)
                 return None, errors
+            if detect_workspaces:
+                # After the user and groups are committed: a request cancelled during this wait leaves
+                # them without the plugin's workspaces until the next login, which assigns them again.
+                detected = await _detect_login_workspaces(access_token)
+                _assign_login_workspaces(userinfo, detected, username, actor=f"oidc:{provider.id}")
 
         except Exception as e:
             logger.error(f"User/group management error: {str(e)}")

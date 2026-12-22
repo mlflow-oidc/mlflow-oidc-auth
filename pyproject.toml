@@ -43,9 +43,13 @@ dependencies = [
   "joserfc>=1.7,<2",
   "uvicorn>=0.41.0",
   "fastapi>=0.132.0",
-  "asgiref>=3.11.1",
+  # <4: middleware/auth_aware_wsgi_middleware.py reads the function behind asgiref's @sync_to_async on
+  # WsgiToAsgiInstance.run_wsgi_app, an implementation detail (issue #482).
+  "asgiref>=3.11.1,<4",
   "httpx2>=2.0.0",
-  "cachetools>=5.5.0"
+  "cachetools>=5.5.0",
+  # The mlflow-oidc-auth command line; the range MLflow itself requires.
+  "click>=7.0,<9"
 ]
 
 [project.optional-dependencies]
@@ -114,6 +118,7 @@ repository = "https://github.com/mlflow-oidc/mlflow-oidc-auth"
 
 [project.scripts]
 mlflow-oidc-server = "mlflow_oidc_auth.cli:run"
+mlflow-oidc-auth = "mlflow_oidc_auth.admin_cli:run"
 
 [project.entry-points."mlflow.app"]
 oidc-auth = "mlflow_oidc_auth.app:app"
@@ -121,8 +126,10 @@ oidc-auth = "mlflow_oidc_auth.app:app"
 [tool.setuptools.package-data]
 mlflow_oidc_auth = [
   "db/migrations/alembic.ini",
-  "hack/menu.html",
-  "hack/reauth.html",
+  # Every snippet: listing them one by one dropped redirect.html (#523), as it once dropped
+  # reauth.html (#255). A glob that wide would also ship untracked junk (.DS_Store), so it stays
+  # *.html; scripts/ci/check_wheel_contents.py fails the build if a tracked file of another type is missed.
+  "hack/*.html",
   "ui/**/*",
 ]
 
@@ -161,6 +168,7 @@ filterwarnings = [
 ]
 markers = [
   "integration: end-to-end tests that require a running server",
+  "legacy_refresher: tests of the legacy-token background scan, which run it for real (it is off in every other test)",
   "e2e: identity end-to-end tests against a real Keycloak and a real app server (tox -e e2e)",
 ]
 norecursedirs = [

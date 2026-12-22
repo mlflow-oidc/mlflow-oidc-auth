@@ -127,13 +127,27 @@ altering the release path unreviewed is its own risk:
 | Finding | Where | Why it matters |
 |---|---|---|
 | `permissions: write-all` | `pypi.yml`, `pypi-test.yml` | The publish job holds far more than it needs. Scope to `contents: write` plus `id-token: write` for trusted publishing. |
-| `pull_request_target` on a code scanner | `bandit.yml` | Under `pull_request_target` the default checkout is the **base** ref, so the PR's changes are likely never scanned — security theater. If it were changed to check out the head, it would become the classic pwn-request. `actions/checkout` v7 refuses that pattern by default as of June 2026. |
-| Third-party actions pinned by tag | several workflows | `cycjimmy/semantic-release-action@v6`, `amannn/action-semantic-pull-request@v6`, `SonarSource/sonarqube-scan-action@v8.2.2`, `PyCQA/bandit-action@v1.0.1` (`webiny/action-conventional-commits` is already pinned to a commit SHA) — a moved tag is a supply-chain compromise. Pin to SHA with Dependabot. |
 | Action pinned to a **branch** | `pypa/gh-action-pypi-publish@release/v1` | Mutable ref in the publish path. |
+| Actions pinned by tag, no Dependabot | `github/codeql-action@v4` and the first-party `actions/*` steps | A moved tag runs new code unreviewed. Pin to SHA and add a `dependabot.yml` for `github-actions` so the pins get update PRs. |
 | No repository-wide default | all workflows | No top-level `permissions: {}` to make grants explicit per job. |
 
-`pr-validate-title.yml` is fine: it uses `pull_request_target` to read a PR title with scoped
-permissions and no checkout, which is the documented safe pattern.
+Resolved since the audit: `bandit.yml` moved off `pull_request_target`, where the checkout was the
+base ref (see GitHub's [safer `pull_request_target` defaults](https://github.blog/changelog/2026-06-18-safer-pull_request_target-defaults-for-github-actions-checkout/)),
+and scans the PR's own code (#508), and the non-GitHub third-party actions (`amannn`, `cycjimmy`, `SonarSource`, `webiny`) are
+pinned to a commit SHA.
+
+`pr-validate-title.yml` runs on `pull_request` with a read-only token and no checkout. It used
+`pull_request_target` until, from 2026-12-05, every run ended in `startup_failure`
+([first failed run](https://github.com/mlflow-oidc/mlflow-oidc-auth/actions/runs/47566536524)):
+GitHub's default block of that event on public repositories, reported across many projects
+(for example [kubeflow/sdk#1030](https://github.com/kubeflow/sdk/issues/1030)). With `wip` off the action makes no writes, so it no longer needs
+`pull_request_target`. The cost: under `pull_request` the workflow file comes from the PR itself,
+so a PR can change its own title check. `test_workflow_commit_types.py` pins the whole job (trigger,
+token, action commit and every input), so loosening the check also means changing that test. The repository requires
+no review and has no CODEOWNERS, so the remaining guard is the maintainer reading workflow diffs
+and the squash title before merging; a non-conforming title only costs a release, it grants
+nothing. GitHub does not run `pull_request` workflows while a PR has merge conflicts, so a
+conflicting PR shows no title result until the conflict is resolved.
 
 ### Disclosure
 

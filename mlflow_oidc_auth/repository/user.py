@@ -9,6 +9,7 @@ from mlflow.protos.databricks_pb2 import (
     RESOURCE_DOES_NOT_EXIST,
 )
 from mlflow.utils.validation import _validate_username
+from sqlalchemy import true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import load_only, raiseload, selectinload
 from sqlalchemy.orm import Session
@@ -18,6 +19,7 @@ from mlflow_oidc_auth.entities import User
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.ownership import OwnershipDecision, evaluate_write
+from mlflow_oidc_auth.repository.row_locks import lock_rows
 from mlflow_oidc_auth.repository.utils import get_user
 from mlflow_oidc_auth.utils.service_accounts import INTERNAL_SOURCE
 
@@ -113,7 +115,7 @@ def active_admin_ids_for_update(session):
 def active_admin_ids_query(session):
     """The locking query behind :func:`active_admin_ids_for_update`, exposed so its SQL can be
     inspected per dialect."""
-    return session.query(SqlUser.id).filter(SqlUser.is_admin.is_(True), SqlUser.active.is_(True)).order_by(SqlUser.id).with_for_update()
+    return lock_rows(session.query(SqlUser.id).filter(SqlUser.is_admin == true(), SqlUser.active == true()).order_by(SqlUser.id), SqlUser)
 
 
 class UserRepository:
@@ -358,6 +360,12 @@ class UserRepository:
         with self._Session() as session:
             rows = session.query(SqlUser.username).filter(SqlUser.is_service_account == is_service_account).all()
             return [r[0] for r in rows]
+
+    def list_user_names(self, is_service_account: bool = False) -> List[dict]:
+        """Usernames with their display names, without loading any relationships."""
+        with self._Session() as session:
+            rows = session.query(SqlUser.username, SqlUser.display_name).filter(SqlUser.is_service_account == is_service_account).all()
+            return [{"username": username, "display_name": display_name} for username, display_name in rows]
 
     @staticmethod
     def _changed_fields(user, **supplied) -> set:
@@ -696,6 +704,7 @@ class UserRepository:
                 SqlRegisteredModelRegexPermission,
                 SqlScorerPermission,
                 SqlScorerRegexPermission,
+                SqlSkillPermission,
                 SqlAuthSession,
                 SqlUserGroup,
                 SqlUserIdentity,
@@ -744,6 +753,9 @@ class UserRepository:
 
             # MCP server permissions
             session.query(SqlMCPServerPermission).filter(SqlMCPServerPermission.user_id == user_id).delete(synchronize_session=False)
+
+            # Skill permissions
+            session.query(SqlSkillPermission).filter(SqlSkillPermission.user_id == user_id).delete(synchronize_session=False)
 
             # Workspace permissions
             session.query(SqlWorkspacePermission).filter(SqlWorkspacePermission.user_id == user_id).delete(synchronize_session=False)

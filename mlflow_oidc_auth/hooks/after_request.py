@@ -1,5 +1,6 @@
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 from flask import Response, g, has_app_context, request
+from mlflow.server import app as mlflow_flask_app
 from mlflow.protos.model_registry_pb2 import (
     CreateRegisteredModel,
     DeleteRegisteredModel,
@@ -18,6 +19,7 @@ from mlflow.protos.service_pb2 import (
     DeleteGatewayEndpoint,
     DeleteGatewayModelDefinition,
     DeleteGatewaySecret,
+    DeleteExperimentTag,
     DeleteScorer,
     DeleteWorkspace,
     ListGatewayEndpoints,
@@ -29,6 +31,7 @@ from mlflow.protos.service_pb2 import (
     SearchEvaluationDatasets,
     SearchExperiments,
     SearchLoggedModels,
+    SetExperimentTag,
     UpdateGatewayEndpoint,
     UpdateGatewayModelDefinition,
 )
@@ -61,6 +64,7 @@ from mlflow_oidc_auth.utils import (
     get_experiment_ids,
     get_model_name,
     get_request_param,
+    request_body_dict,
 )
 from mlflow_oidc_auth.utils.grant_context import (
     EXPERIMENT,
@@ -74,6 +78,7 @@ from mlflow_oidc_auth.utils.grant_context import (
     resolve,
     resolve_scorer,
 )
+from mlflow_oidc_auth.validators._detection_schedule import DETECTION_SCHEDULE_TAG, detection_schedule_values_in_tags
 from mlflow_oidc_auth.validators._experiment_scope import permission_on_all_experiments
 from mlflow_oidc_auth.validators.experiment import get_active_artifact_experiments, is_artifact_root_listing
 from mlflow_oidc_auth.validators.review import is_review_queue_member
@@ -192,6 +197,59 @@ def _set_can_manage_experiment_permission(resp: Response):
     experiment_id = response_message.experiment_id
     username = get_fastapi_username()
     store.create_experiment_permission(experiment_id, username, MANAGE.name)
+    body = request_body_dict()
+    values = detection_schedule_values_in_tags(body.get("tags")) if isinstance(body, dict) else []
+    if values:
+        # MLflow keeps the last of repeated keys.
+        _record_detection_schedule_writer(experiment_id, values[-1] if isinstance(values[-1], str) else None)
+
+
+def _record_detection_schedule_writer(experiment_id: Any, written: Optional[str]) -> None:
+    """Credit the detection schedule now stored on ``experiment_id`` to the caller, or forget its writer.
+
+    ``written`` is the value this request stored (None for a delete). The caller is credited only
+    when what MLflow now holds names the model that value named: if another write landed in
+    between, that write's own hook records its writer, and a value nobody is credited for is
+    paused by the guard. Best
+    effort: a schedule whose writer could not be recorded is paused as having no known writer.
+    """
+    try:
+        from mlflow_oidc_auth.issue_detection_guard import forget_author, model_fingerprint, record_author
+        from mlflow_oidc_auth.utils.grant_workspace import current_grant_workspace
+
+        raw = _get_tracking_store().get_experiment(str(experiment_id)).tags.get(DETECTION_SCHEDULE_TAG)
+        if raw:
+            # Compared by model: MLflow may store the value re-serialized, and only the model is credited.
+            if written is None or model_fingerprint(raw) != model_fingerprint(written):
+                return
+            workspace = current_grant_workspace() if config.MLFLOW_ENABLE_WORKSPACES else None
+            record_author(str(experiment_id), workspace, get_fastapi_username(), raw)
+        else:
+            forget_author(str(experiment_id))
+    except Exception:
+        get_logger().warning("Could not record the writer of experiment %s's issue detection schedule", experiment_id, exc_info=True)
+
+
+def _record_detection_schedule_tag_set(resp: Response) -> None:
+    """SetExperimentTag of the detection schedule tag: credit the value written to the caller."""
+    _record_detection_schedule_tag_write(deleted=False)
+
+
+def _record_detection_schedule_tag_delete(resp: Response) -> None:
+    """DeleteExperimentTag of the detection schedule tag: forget its writer."""
+    _record_detection_schedule_tag_write(deleted=True)
+
+
+def _record_detection_schedule_tag_write(deleted: bool) -> None:
+    body = request_body_dict()
+    if not isinstance(body, dict) or body.get("key") != DETECTION_SCHEDULE_TAG:
+        return
+    # MLflow's JSON parsing accepts the camelCase spelling too.
+    experiment_id = body.get("experiment_id") or body.get("experimentId")
+    if not experiment_id:
+        return
+    written = None if deleted else body.get("value")
+    _record_detection_schedule_writer(experiment_id, written if isinstance(written, str) else None)
 
 
 def _set_can_manage_registered_model_permission(resp: Response):
@@ -243,8 +301,7 @@ def _can_access_workspace(username: str, workspace: str | None) -> bool:
         return True
     if not workspace:
         return True  # Pre-workspace-era resource (WSSEC-05)
-    perm = _request_grant_context(username).workspace_permission(workspace)
-    return perm is not None and perm.can_read
+    return _request_grant_context(username).can_read_workspace(workspace)
 
 
 def _top_up_page(
@@ -725,19 +782,27 @@ def _filter_list_scorers(resp: Response) -> None:
     Applies to both forms of the request: with an ``experiment_id`` (already gated on READ
     for that experiment, so this removes scorers hidden by a ``NO_PERMISSIONS`` grant on the
     scorer) and without one, where MLflow lists the scorers of every active experiment.
+
+    Rows are kept or dropped as MLflow wrote them: from 3.19 they carry a scorer's tags, which the
+    protobuf message has no field for. A row without its experiment or name is dropped.
     """
     if get_fastapi_admin_status():
         return
 
-    response_message = ListScorers.Response()  # type: ignore
-    parse_dict(resp.json, response_message)
     ctx = _request_grant_context(get_fastapi_username())
+    body = resp.json
+    if not isinstance(body, dict):
+        get_logger().warning("The scorer list is not a JSON object; returning an empty one")
+        body = {}
 
-    for scorer in list(response_message.scorers):
-        if not _can_read_listed_scorer(ctx, str(scorer.experiment_id), scorer.scorer_name):
-            response_message.scorers.remove(scorer)
+    def readable(row: Any) -> bool:
+        if not isinstance(row, dict) or row.get("experiment_id") is None or not row.get("scorer_name"):
+            return False
+        return _can_read_listed_scorer(ctx, str(row["experiment_id"]), row["scorer_name"])
 
-    resp.data = message_to_json(response_message)
+    kept = [row for row in body.get("scorers") or [] if readable(row)]
+    rest = {key: value for key, value in body.items() if key != "scorers"}
+    resp.data = json.dumps({"scorers": kept, **rest} if kept else rest)
 
 
 def _filter_list_gateway_endpoints(resp: Response) -> None:
@@ -973,9 +1038,9 @@ def _filter_list_artifact_root(resp: Response) -> None:
     if workspaces_enabled:
         from mlflow.utils.workspace_utils import DEFAULT_WORKSPACE_NAME
 
-        from mlflow_oidc_auth.bridge.user import get_request_workspace
+        from mlflow_oidc_auth.bridge.user import get_authorization_workspace
 
-        request_workspace = get_request_workspace() or DEFAULT_WORKSPACE_NAME
+        request_workspace = get_authorization_workspace() or DEFAULT_WORKSPACE_NAME
         allowed_workspaces = {workspace or request_workspace for workspace in roots}
 
     # One batched store lookup for every candidate, not one per listed directory.
@@ -1031,6 +1096,53 @@ def _redact_gateway_secrets_config(resp: Response) -> None:
     resp.set_data(json.dumps({"secrets_available": data.get("secrets_available") is True}))
 
 
+def _filter_gateway_proxy_listing(resp: Response) -> None:
+    """Narrow the deployments server's endpoint listing to the endpoints the caller may USE.
+
+    ``GET gateway-proxy`` returns what ``MLFLOW_DEPLOYMENTS_TARGET`` answers for
+    ``api/2.0/endpoints``: ``{"endpoints": [{"name": ..., ...}, ...]}`` for the whole server,
+    every tenant's endpoints included. Each endpoint is kept only if the caller may USE it, as the
+    permission on a named endpoint decides; other top-level keys pass through. A body whose
+    ``endpoints`` is not a list is replaced with an empty listing, and an entry without a string
+    ``name`` is dropped, so nothing unchecked reaches the caller. Admins receive it unchanged.
+    """
+    if get_fastapi_admin_status():
+        return
+    data = resp.get_json(silent=True)
+    endpoints = data.get("endpoints") if isinstance(data, dict) else None
+    if not isinstance(endpoints, list):
+        resp.set_data(json.dumps({"endpoints": []}))
+        return
+    ctx = _request_grant_context(get_fastapi_username())
+    # The caller named none of these endpoints, so the default permission deciding is not counted.
+    visible = [
+        endpoint
+        for endpoint in endpoints
+        if isinstance(endpoint, dict)
+        and isinstance(endpoint.get("name"), str)
+        and resolve(ctx, GATEWAY_ENDPOINT, endpoint["name"], record_fallback=False).permission.can_use
+    ]
+    resp.set_data(json.dumps({**data, "endpoints": visible}))
+
+
+def _redact_gateway_proxy_error(resp: Response) -> None:
+    """Withhold the deployments server's own reply from a failed ``GET gateway-proxy``.
+
+    When the target answers anything but 200, MLflow raises an error whose message carries the
+    target's response text, which can be the unfiltered endpoint listing (a proxy answering 203,
+    say), and that error is always a 500. For non-admins the message of a 5xx is replaced; the
+    status and ``error_code`` stay. A 4xx is the plugin's own refusal or MLflow rejecting the
+    caller's ``gateway_path``, which carries no upstream text, and is left alone, as are admins.
+    """
+    if resp.status_code < 500 or get_fastapi_admin_status():
+        return
+    data = resp.get_json(silent=True)
+    error_code = data.get("error_code") if isinstance(data, dict) else None
+    body = {"error_code": error_code if isinstance(error_code, str) else "INTERNAL_ERROR", "message": "Deployments proxy request failed"}
+    resp.set_data(json.dumps(body))
+    resp.mimetype = "application/json"
+
+
 def _filter_list_review_queues(resp: Response) -> None:
     """Narrow a ``ListReviewQueues`` response to the queues the caller may see.
 
@@ -1058,10 +1170,13 @@ def _filter_list_review_queues(resp: Response) -> None:
 
 
 GATEWAY_SECRETS_CONFIG_PATH = _get_ajax_path("/mlflow/gateway/secrets/config", version=3)
+GATEWAY_PROXY_PATH = _get_ajax_path("/mlflow/gateway-proxy")
 
 
 AFTER_REQUEST_PATH_HANDLERS = {
     CreateExperiment: _set_can_manage_experiment_permission,
+    SetExperimentTag: _record_detection_schedule_tag_set,
+    DeleteExperimentTag: _record_detection_schedule_tag_delete,
     CreateRegisteredModel: _set_can_manage_registered_model_permission,
     DeleteRegisteredModel: _delete_can_manage_registered_model_permission,
     SearchExperiments: _filter_search_experiments,
@@ -1118,11 +1233,21 @@ AFTER_REQUEST_HANDLERS = {
 }
 # Non-proto Flask route, so get_endpoints() above cannot map it; bound by exact path.
 AFTER_REQUEST_HANDLERS[(GATEWAY_SECRETS_CONFIG_PATH, "GET")] = _redact_gateway_secrets_config
+# Also a plain Flask route. MLflow registers it under /ajax-api only today; every spelling it
+# registers is bound, as before_request binds its validator, so a new one is filtered too.
+_GATEWAY_PROXY_PATHS = frozenset(str(rule) for rule in mlflow_flask_app.url_map.iter_rules() if str(rule).endswith("mlflow/gateway-proxy"))
+for _path in _GATEWAY_PROXY_PATHS:
+    AFTER_REQUEST_HANDLERS[(_path, "GET")] = _filter_gateway_proxy_listing
+
+# Handlers for error responses, which the handlers above never see.
+AFTER_REQUEST_ERROR_HANDLERS = {(_path, "GET"): _redact_gateway_proxy_error for _path in _GATEWAY_PROXY_PATHS}
 
 
 @catch_mlflow_exception
 def after_request_hook(resp: Response):
     if 400 <= resp.status_code < 600:
+        if handler := AFTER_REQUEST_ERROR_HANDLERS.get((request.path, authorization_method(request.method))):
+            handler(resp)
         return resp
 
     # HEAD is folded onto GET (issue #286). werkzeug dispatches HEAD to the GET view and

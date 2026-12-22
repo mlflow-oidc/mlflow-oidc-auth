@@ -30,9 +30,19 @@ const servers: McpServerListItem[] = [
   {
     name: "com.example/weather",
     display_name: "Weather",
+    description: null,
+    status: null,
     latest_version: "1.0.0",
+    workspace: null,
   },
-  { name: "org.acme/search", display_name: null, latest_version: null },
+  {
+    name: "org.acme/search",
+    display_name: null,
+    description: null,
+    status: null,
+    latest_version: null,
+    workspace: null,
+  },
 ];
 
 const renderPage = () =>

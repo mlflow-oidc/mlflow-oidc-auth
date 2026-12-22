@@ -107,6 +107,7 @@ class TestAppConfig(unittest.TestCase):
             "SESSION_COOKIE_SAMESITE",
             "SESSION_COOKIE_SECURE",
             "ENABLE_API_DOCS",
+            "RESTRICT_USER_AND_GROUP_LISTING",
         ]
 
         for var in env_vars_to_clear:
@@ -134,6 +135,7 @@ class TestAppConfig(unittest.TestCase):
         self.assertIsNone(config.OIDC_CLIENT_ID)
         self.assertIsNone(config.OIDC_CLIENT_SECRET)
         self.assertFalse(config.AUTOMATIC_LOGIN_REDIRECT)
+        self.assertFalse(config.RESTRICT_USER_AND_GROUP_LISTING)
         self.assertEqual(config.OIDC_ALEMBIC_VERSION_TABLE, "alembic_version")
         self.assertEqual(config.PERMISSION_SOURCE_ORDER, ["user", "group", "regex", "group-regex"])
         self.assertTrue(config.EXTEND_MLFLOW_MENU)
@@ -233,6 +235,16 @@ class TestAppConfig(unittest.TestCase):
         self.assertNotEqual(config1.SECRET_KEY, config2.SECRET_KEY)
         self.assertEqual(len(config1.SECRET_KEY), 32)
         self.assertEqual(len(config2.SECRET_KEY), 32)
+
+    def test_post_logout_redirect_defaults_to_true(self):
+        """AppConfig reads OIDC_POST_LOGOUT_REDIRECT through the manager: on when the variable is unset."""
+        env = {k: v for k, v in os.environ.items() if k != "OIDC_POST_LOGOUT_REDIRECT"}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertTrue(AppConfig().OIDC_POST_LOGOUT_REDIRECT)
+
+    def test_post_logout_redirect_false_spelling_reaches_appconfig(self):
+        with patch.dict(os.environ, {"OIDC_POST_LOGOUT_REDIRECT": "false"}):
+            self.assertFalse(AppConfig().OIDC_POST_LOGOUT_REDIRECT)
 
     def test_boolean_environment_variables_edge_cases(self):
         """Test edge cases for boolean environment variable parsing."""

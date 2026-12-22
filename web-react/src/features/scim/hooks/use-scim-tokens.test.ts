@@ -17,6 +17,7 @@ describe("useScimTokens", () => {
     id: 1,
     name: "Entra ID",
     token_prefix: "scim_abcd",
+    active: true,
     created_at: "2026-01-01T00:00:00Z",
     created_by: "admin",
     last_used_at: null,

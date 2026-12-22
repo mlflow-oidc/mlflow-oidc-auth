@@ -7,28 +7,23 @@
  * `type` is carried through unvalidated and used only for a label. This file itself stays
  * agnostic to what kind of provider it is fetching, so the SAML providers in #330 appear without
  * this file changing.
+ *
+ * The call itself stays a plain `fetch` rather than the typed request helper: it runs before anyone has
+ * signed in, and `http.ts` would answer a 401 by sending the browser to the login this page is
+ * the start of. Only the response types come from the generated API contract.
  */
+import type { components } from "../../../core/types/generated/openapi";
 
 /**
- * The kinds of provider the picker knows to label (#330). The `| string` keeps any other value
- * — a type this file has never heard of — assignable and rendering exactly as it does today,
- * with no kind label. ESLint's `no-redundant-type-constituents` flags the literals as redundant
- * with `string`; that is true for assignability and is the point here (unknown types still
- * type-check), while the literals stay for readability and editor autocomplete at call sites.
+ * `type` ("oidc", "saml", or any kind this file has never heard of) is carried through
+ * unvalidated and used only for a label, so a provider type added later renders with no kind
+ * label rather than failing.
  */
-// eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents
-export type ProviderType = "oidc" | "saml" | string;
+export type IdentityProvider = components["schemas"]["AuthProvider"];
 
-export type IdentityProvider = {
-  id: string;
-  display_name: string;
-  type: ProviderType;
-  login_url: string;
-};
-
-type ProvidersResponse = {
-  providers?: IdentityProvider[];
-};
+type ProvidersResponse = Partial<
+  components["schemas"]["AuthProvidersResponse"]
+>;
 
 /**
  * Fetch the providers a browser may use.

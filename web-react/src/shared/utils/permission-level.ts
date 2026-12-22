@@ -1,4 +1,5 @@
 import type {
+  Granted,
   GrantedPermission,
   PermissionLevel,
   UnrecognizedPermission,
@@ -50,4 +51,25 @@ export function withPermissionLevels<T extends { permission: string }>(
     }
     return { ...row, permission: permission as UnrecognizedPermission };
   });
+}
+
+/**
+ * Read the rows of a grant list the way the UI types them: `permission` is checked at run time by
+ * {@link withPermissionLevels} (an unexpected value is kept, shown as is and reported once), and
+ * `kind`, which the contract types as a plain string too, is narrowed to the kinds the server
+ * sends. Every other field is checked against the contract.
+ *
+ * @throws Error when the body is not a list (`null`, an error object): an empty grant list would
+ * read as "nobody has access", so the caller's error state shows instead.
+ *
+ * @param source - The request the rows came from, e.g. `"GET /api/.../users"`, for the report.
+ */
+export function grants<T extends { permission: string }>(
+  rows: T[],
+  source: string,
+): Granted<T>[] {
+  if (!Array.isArray(rows)) {
+    throw new Error(`${source} did not return a list of grants.`);
+  }
+  return withPermissionLevels(rows, source) as unknown as Granted<T>[];
 }

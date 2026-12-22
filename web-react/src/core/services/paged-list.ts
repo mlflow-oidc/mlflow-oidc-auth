@@ -1,5 +1,11 @@
 import type { QueryParams } from "../types/api";
-import { requestWithHeaders } from "./api-utils";
+import type { HttpResultWithHeaders } from "./http";
+import {
+  apiRequestWithHeaders,
+  type ApiCallOptions,
+  type ApiResponse,
+  type PathsWithMethod,
+} from "./typed-http";
 
 /** Response header carrying the number of items that match the query, across all pages. */
 export const TOTAL_COUNT_HEADER = "X-Total-Count";
@@ -64,33 +70,25 @@ function parseTotal(headers: Headers | undefined): number | null {
   return Number(raw);
 }
 
-/**
- * Fetch one page of a list endpoint.
- *
- * When the response carries `X-Total-Count` the body is already the requested page. When it does
- * not (a backend without pagination, or a full-list request) the body is treated as the complete
- * list: the search and the page window are applied here, so callers see the same result either way.
- *
- * @param endpoint - The endpoint path (resolved against the runtime base path).
- * @param query - Page window and search term.
- * @param options - How to read items out of the body and what the display key is.
- * @param signal - Optional abort signal.
- * @returns The page's items and the total number of matching items.
- */
-export async function fetchPagedList<TBody, TItem>(
-  endpoint: string,
+/** Load one raw page: the query parameters in, the body and headers out. */
+type LoadPage<TBody> = (
+  query: QueryParams,
+  signal?: AbortSignal,
+) => Promise<HttpResultWithHeaders<TBody>>;
+
+async function loadPagedList<TBody, TItem>(
+  load: LoadPage<TBody>,
   query: ListQuery,
   options: PagedListOptions<TBody, TItem>,
   signal?: AbortSignal,
 ): Promise<PagedResult<TItem>> {
   if (query.limit === undefined && options.fullListNeedsPaging) {
-    return fetchEveryPage(endpoint, query, options, signal);
+    return loadEveryPage(load, query, options, signal);
   }
-  const { data, headers } = await requestWithHeaders<TBody>(endpoint, {
-    method: "GET",
-    queryParams: { ...options.queryParams, ...listQueryParams(query) },
+  const { data, headers } = await load(
+    { ...options.queryParams, ...listQueryParams(query) },
     signal,
-  });
+  );
   const items = options.extract(data);
 
   const total = parseTotal(headers);
@@ -117,8 +115,8 @@ export async function fetchPagedList<TBody, TItem>(
  * response is not the full list. Stops when the reported total is reached or a page comes back
  * empty, so a list that shrinks mid-walk cannot loop.
  */
-async function fetchEveryPage<TBody, TItem>(
-  endpoint: string,
+async function loadEveryPage<TBody, TItem>(
+  load: LoadPage<TBody>,
   query: ListQuery,
   options: PagedListOptions<TBody, TItem>,
   signal?: AbortSignal,
@@ -126,8 +124,8 @@ async function fetchEveryPage<TBody, TItem>(
   const items: TItem[] = [];
   let total = 0;
   for (;;) {
-    const page = await fetchPagedList<TBody, TItem>(
-      endpoint,
+    const page = await loadPagedList(
+      load,
       { ...query, limit: MAX_SERVER_PAGE_SIZE, offset: items.length },
       options,
       signal,
@@ -139,13 +137,53 @@ async function fetchEveryPage<TBody, TItem>(
   return { items, total: Math.max(total, items.length) };
 }
 
+/** A GET endpoint of the API contract. */
+type ListPath = PathsWithMethod<"get">;
+
+/** The path parameters of `P`: required for an endpoint that has any, absent for a collection. */
+type ListPathOption<P extends ListPath> = [
+  NonNullable<ApiCallOptions<P, "get">["path"]>,
+] extends [never]
+  ? { path?: never }
+  : { path: NonNullable<ApiCallOptions<P, "get">["path"]> };
+
 /**
- * Build a {@link PagedFetcher} for one list endpoint.
+ * Fetch one page of a list endpoint named in the API contract.
+ *
+ * When the response carries `X-Total-Count` the body is already the requested page. When it does
+ * not (a backend without pagination, or a full-list request) the body is treated as the complete
+ * list: the search and the page window are applied here, so callers see the same result either way.
+ *
+ * @param path - The endpoint, as it is named in the contract.
+ * @param query - Page window and search term.
+ * @param options - How to read items out of the body and what the display key is; `path` holds
+ * the path parameters, which an endpoint that has some requires and one that has none rejects.
+ * @param signal - Optional abort signal.
+ * @returns The page's items and the total number of matching items.
  */
-export function createPagedFetcher<TBody, TItem>(
-  endpoint: string,
-  options: PagedListOptions<TBody, TItem>,
+export function fetchListPage<P extends ListPath, TItem>(
+  path: P,
+  query: ListQuery,
+  options: PagedListOptions<ApiResponse<P, "get">, TItem> & ListPathOption<P>,
+  signal?: AbortSignal,
+): Promise<PagedResult<TItem>> {
+  const { path: pathParams, ...listOptions } = options;
+  const load: LoadPage<ApiResponse<P, "get">> = (params, abort) =>
+    // The only cast: `params` is the loose bag `listQueryParams` builds (`limit`, `offset`,
+    // `search` and an endpoint's own extras), which the generic `P` cannot spell out. The path
+    // parameters were checked above, against the contract, by `ListPathOption`.
+    apiRequestWithHeaders("get", path, {
+      path: pathParams,
+      query: params,
+      signal: abort,
+    } as unknown as ApiCallOptions<P, "get">);
+  return loadPagedList(load, query, listOptions, signal);
+}
+
+/** Build a {@link PagedFetcher} for one list endpoint named in the API contract. */
+export function createListFetcher<P extends ListPath, TItem>(
+  path: P,
+  options: PagedListOptions<ApiResponse<P, "get">, TItem> & ListPathOption<P>,
 ): PagedFetcher<TItem> {
-  return (query, signal) =>
-    fetchPagedList<TBody, TItem>(endpoint, query, options, signal);
+  return (query, signal) => fetchListPage(path, query, options, signal);
 }

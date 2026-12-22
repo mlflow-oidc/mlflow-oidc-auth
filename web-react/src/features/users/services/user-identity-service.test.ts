@@ -26,8 +26,14 @@ describe("user-identity-service", () => {
       subject: "repo:org/app:ref:refs/heads/main",
     });
     expect(apiUtils.request).toHaveBeenCalledWith(
-      "/api/2.0/mlflow/users/ci-bot/identities?provider_id=ci&subject=repo%3Aorg%2Fapp%3Aref%3Arefs%2Fheads%2Fmain",
-      { method: "DELETE" },
+      "/api/2.0/mlflow/users/ci-bot/identities",
+      expect.objectContaining({
+        method: "DELETE",
+        queryParams: {
+          provider_id: "ci",
+          subject: "repo:org/app:ref:refs/heads/main",
+        },
+      }),
     );
   });
 });

@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, type Mock } from "vitest";
 import * as entityService from "./entity-service";
 import * as apiUtils from "./api-utils";
-import { STATIC_API_ENDPOINTS } from "../configs/api-endpoints";
 
 vi.mock("./api-utils", () => ({
   request: vi.fn(),
@@ -32,7 +31,7 @@ describe("entity-service", () => {
     await entityService.fetchAllGroupDetails();
 
     expect(apiUtils.request).toHaveBeenCalledWith(
-      STATIC_API_ENDPOINTS.GROUPS_DETAILS,
+      "/api/2.0/mlflow/permissions/groups/details",
       expect.objectContaining({ method: "GET" }),
     );
   });
@@ -46,7 +45,7 @@ describe("entity-service", () => {
     const result = await entityService.createGroup("analysts");
 
     expect(apiUtils.requestWithStatus).toHaveBeenCalledWith(
-      STATIC_API_ENDPOINTS.ALL_GROUPS,
+      "/api/2.0/mlflow/permissions/groups",
       expect.objectContaining({
         method: "POST",
         body: JSON.stringify({ group_name: "analysts" }),
@@ -70,5 +69,27 @@ describe("entity-service", () => {
       message: "Group analysts already exists",
       status: 200,
     });
+  });
+
+  it("encodes the resource id of an experiment's user grants", async () => {
+    (apiUtils.request as Mock).mockResolvedValue([]);
+
+    await entityService.fetchExperimentUserPermissions("a/b");
+
+    expect(apiUtils.request).toHaveBeenCalledWith(
+      "/api/2.0/mlflow/permissions/experiments/a%2Fb/users",
+      expect.objectContaining({ method: "GET" }),
+    );
+  });
+
+  it("reads a group's regex pattern permissions for models", async () => {
+    (apiUtils.request as Mock).mockResolvedValue([]);
+
+    await entityService.fetchGroupModelPatternPermissions("data team");
+
+    expect(apiUtils.request).toHaveBeenCalledWith(
+      "/api/2.0/mlflow/permissions/groups/data%20team/registered-models-patterns",
+      expect.objectContaining({ method: "GET" }),
+    );
   });
 });

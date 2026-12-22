@@ -1,7 +1,6 @@
 import { useState, useEffect } from "react";
-import { request } from "../../../core/services/api-utils";
 import { useToast } from "../../../shared/components/toast/use-toast";
-import { getPermissionUrl } from "../utils/permission-utils";
+import { requestPermission } from "../utils/permission-utils";
 import { EditPermissionModal } from "../../users/components/edit-permission-modal";
 import { useUserExperimentPermissions } from "../../../core/hooks/use-user-experiment-permissions";
 import { useUserRegisteredModelPermissions } from "../../../core/hooks/use-user-model-permissions";
@@ -21,6 +20,9 @@ import { useAllGatewayModels } from "../../../core/hooks/use-all-gateway-models"
 import { useUserMcpServerPermissions } from "../../../core/hooks/use-user-mcp-server-permissions";
 import { useGroupMcpServerPermissions } from "../../../core/hooks/use-group-mcp-server-permissions";
 import { useAllMcpServers } from "../../../core/hooks/use-all-mcp-servers";
+import { useUserSkillPermissions } from "../../../core/hooks/use-user-skill-permissions";
+import { useGroupSkillPermissions } from "../../../core/hooks/use-group-skill-permissions";
+import { useAllSkills } from "../../../core/hooks/use-all-skills";
 import { EntityListTable } from "../../../shared/components/entity-list-table";
 import PageStatus from "../../../shared/components/page/page-status";
 import { SearchInput } from "../../../shared/components/search-input";
@@ -116,6 +118,12 @@ export const NormalPermissionsView = ({
   const groupMcpServerHook = useGroupMcpServerPermissions({
     groupName: entityKind === "group" ? entityName : null,
   });
+  const userSkillHook = useUserSkillPermissions({
+    username: entityKind === "user" ? entityName : null,
+  });
+  const groupSkillHook = useGroupSkillPermissions({
+    groupName: entityKind === "group" ? entityName : null,
+  });
 
   const activeHook =
     entityKind === "user"
@@ -127,6 +135,7 @@ export const NormalPermissionsView = ({
           "ai-secrets": userGatewaySecretHook,
           "ai-models": userGatewayModelHook,
           "mcp-servers": userMcpServerHook,
+          skills: userSkillHook,
         }[type]
       : {
           experiments: groupExperimentHook,
@@ -136,6 +145,7 @@ export const NormalPermissionsView = ({
           "ai-secrets": groupGatewaySecretHook,
           "ai-models": groupGatewayModelHook,
           "mcp-servers": groupMcpServerHook,
+          skills: groupSkillHook,
         }[type];
 
   const { isLoading, error, refresh, permissions } = activeHook;
@@ -147,6 +157,7 @@ export const NormalPermissionsView = ({
   const { allGatewaySecrets } = useAllGatewaySecrets();
   const { allGatewayModels } = useAllGatewayModels();
   const { allMcpServers } = useAllMcpServers();
+  const { allSkills } = useAllSkills();
 
   const getAvailableEntities = () => {
     if (type === "experiments") {
@@ -191,6 +202,11 @@ export const NormalPermissionsView = ({
         .filter((s) => !existingNames.has(s.name))
         .map((s) => s.name);
     }
+    if (type === "skills") {
+      return (allSkills || [])
+        .filter((s) => !existingNames.has(s.name))
+        .map((s) => s.name);
+    }
     return [];
   };
 
@@ -214,12 +230,7 @@ export const NormalPermissionsView = ({
       const identifier =
         "id" in editingItem ? String(editingItem.id) : editingItem.name;
 
-      const url = getPermissionUrl({
-        entityKind,
-        entityName,
-        type,
-        identifier,
-      });
+      const target = { entityKind, entityName, type, identifier };
 
       const isTargetType =
         entityKind === "user"
@@ -227,12 +238,9 @@ export const NormalPermissionsView = ({
             editingItem.kind === "service-account"
           : editingItem.kind === "group";
       const isCreate = !isTargetType;
-      const method = isCreate ? "POST" : "PATCH";
+      const method = isCreate ? "post" : "patch";
 
-      await request(url, {
-        method,
-        body: JSON.stringify({ permission: newPermission }),
-      });
+      await requestPermission(target, method, { permission: newPermission });
 
       showToast(
         `Permission for ${editingItem.name} has been updated`,
@@ -255,17 +263,11 @@ export const NormalPermissionsView = ({
 
     setIsSaving(true);
     try {
-      const url = getPermissionUrl({
-        entityKind: "group",
-        entityName,
-        type,
-        identifier,
-      });
-
-      await request(url, {
-        method: "POST",
-        body: JSON.stringify({ permission }),
-      });
+      await requestPermission(
+        { entityKind: "group", entityName, type, identifier },
+        "post",
+        { permission },
+      );
 
       const entityDisplayName =
         type === "experiments"
@@ -290,16 +292,10 @@ export const NormalPermissionsView = ({
 
     try {
       const identifier = "id" in item ? item.id : item.name;
-      const url = getPermissionUrl({
-        entityKind,
-        entityName,
-        type,
-        identifier: String(identifier),
-      });
-
-      await request(url, {
-        method: "DELETE",
-      });
+      await requestPermission(
+        { entityKind, entityName, type, identifier: String(identifier) },
+        "delete",
+      );
 
       showToast(`Permission for ${item.name} has been removed`, "success");
       refresh();
@@ -403,7 +399,9 @@ export const NormalPermissionsView = ({
                           ? "AI model"
                           : type === "mcp-servers"
                             ? "MCP server"
-                            : "AI endpoint"}
+                            : type === "skills"
+                              ? "skill"
+                              : "AI endpoint"}
               </Button>
             )}
           </div>
@@ -447,7 +445,9 @@ export const NormalPermissionsView = ({
                     ? "AI model"
                     : type === "mcp-servers"
                       ? "MCP server"
-                      : "AI Endpoint"
+                      : type === "skills"
+                        ? "skill"
+                        : "AI Endpoint"
         } permissions for ${entityName}`}
         label={
           type === "experiments"
@@ -462,7 +462,9 @@ export const NormalPermissionsView = ({
                     ? "AI Model"
                     : type === "mcp-servers"
                       ? "MCP Server"
-                      : "AI Endpoint"
+                      : type === "skills"
+                        ? "Skill"
+                        : "AI Endpoint"
         }
         options={availableEntities}
         type={type}

@@ -6,12 +6,30 @@ per resource type — a fixed number of statements however many resources it res
 each resource in memory, with the same source order, ``NO_PERMISSIONS`` handling and workspace
 fallback as every other path. That includes the experiment-in-request-workspace check, from the
 experiment entity's own ``workspace`` where the caller passes entities.
+
+The workspace fallback applies in the workspace the request names (``X-MLFLOW-WORKSPACE``, or
+``MLFLOW_WORKSPACE`` when MLflow serves the request from it), exactly as the single checks decide it
+(issue #480). A header-less request gets no workspace fallback, whatever workspace MLflow serves it
+from. Instead, the lists of such a request (experiments, models, prompts and the gateway resources) are:
+
+* held to what MLflow's own search of the workspace it serves them from allows, for what only
+  ``DEFAULT_MLFLOW_PERMISSION`` decides: hidden without ``READ`` on that workspace, else capped at
+  the caller's permission there (the lower of the two), so they are never wider than before. A caller's explicit grant (user, group, pattern) is
+  not touched: resource grants are decided before the workspace fallback, and the single check
+  allows them. With a raised default these lists are therefore intentionally narrower than the
+  single check, which a direct action would allow. For rows of the served workspace they show no
+  more than the header-less single check allows;
+* for an experiment entity of another workspace, gated on ``READ`` of that workspace too and
+  judged there as before: by its grants (that workspace's patterns) and the caller's permission on
+  it. The header-less single check cannot reach such an entity (MLflow serves the default
+  workspace); its follow-up action succeeds when sent with that workspace's header.
 """
 
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.models import PermissionResult
+from mlflow_oidc_auth.permissions import NO_PERMISSIONS, intersect_permissions
 from mlflow_oidc_auth.utils.grant_context import (
     EXPERIMENT,
     GATEWAY_ENDPOINT,
@@ -20,26 +38,53 @@ from mlflow_oidc_auth.utils.grant_context import (
     PROMPT,
     REGISTERED_MODEL,
     GrantContext,
+    experiment_in_request_workspace,
+    grants_read,
+    is_not_found,
     load_grant_context,
     resolve,
 )
 
 logger = get_logger()
 
+#: What a list of a header-less request gets for every experiment, model and prompt when the caller
+#: cannot read the workspace MLflow serves it from (see ``GrantContext.served_scope_denied``).
+_SCOPE_DENIED = PermissionResult(NO_PERMISSIONS, "workspace-deny")
 
-def _batch_workspace() -> Optional[str]:
-    """The workspace the batch's workspace fallback applies in.
 
-    MLflow's request workspace (the ContextVar ``WorkspaceContextMiddleware`` sets), as the batch
-    path has always used in FastAPI route context; None with workspaces disabled.
+def gate_header_less(ctx: GrantContext, result: PermissionResult, in_served_workspace: Optional[Callable[[], bool]] = None) -> PermissionResult:
+    """``result`` of a header-less list, held to what MLflow's search of the served workspace allows.
+
+    Only a ``fallback`` result (the global default decided) is touched; an explicit grant of the
+    caller stands, as the single check allows it. The resource is hidden when the caller cannot
+    read the served workspace (``GrantContext.served_scope_denied``) or, for an experiment whose
+    entity names no workspace, when MLflow does not find it there. Otherwise the caller gets the
+    lower of the global default and their permission on that workspace: never wider than before.
+    A list of a header-less request resolves many resources the caller did not name, so its
+    fallbacks do not count toward the default-permission fallback counters and warnings (single
+    checks do). With workspaces off, or a request naming a workspace, lists count as before.
+
+    Parameters:
+        ctx: The caller's grant context.
+        result: The resolved permission of one listed resource.
+        in_served_workspace: For an experiment whose entity names no workspace, asks whether MLflow
+            finds it in the served workspace.
+
+    Returns:
+        ``result``, a capped copy of it, or a ``workspace-deny`` result.
     """
-    from mlflow_oidc_auth.config import config
-
-    if not config.MLFLOW_ENABLE_WORKSPACES:
-        return None
-    from mlflow.utils.workspace_context import get_request_workspace as mlflow_get_request_workspace
-
-    return mlflow_get_request_workspace()
+    if result.kind != "fallback" or not ctx.names_no_workspace:
+        return result
+    if not result.permission.can_read:
+        return result  # a default that denies stays denied: no lookup needed
+    if ctx.served_scope_denied() or (in_served_workspace is not None and not in_served_workspace()):
+        return _SCOPE_DENIED
+    served = ctx.served_workspace_permission()
+    # The weaker by capability (``priority`` is a resolution order, not a capability order).
+    capped = intersect_permissions([result.permission, served])
+    if capped.name != result.permission.name:
+        return PermissionResult(capped, "workspace")
+    return result
 
 
 def build_user_permission_context(username: str) -> GrantContext:
@@ -49,13 +94,17 @@ def build_user_permission_context(username: str) -> GrantContext:
     exactly a batch costs a fixed number of statements regardless of the number of resources.
     Elsewhere direct grants are looked up per resource in SQL (see ``grant_context``).
 
+    The workspace fallback applies in the workspace the request names, exactly as the single-resource
+    checks decide it (``load_grant_context``'s default): a header-less request gets no workspace
+    fallback, and so the global default, not the provider's default workspace.
+
     Parameters:
         username: The username to build context for.
 
     Returns:
         The grant context.
     """
-    return load_grant_context(username, _batch_workspace(), bulk=True)
+    return load_grant_context(username, bulk=True)
 
 
 def resolve_experiment_permission_from_context(
@@ -76,7 +125,11 @@ def resolve_experiment_permission_from_context(
     Returns:
         PermissionResult with the resolved permission.
     """
-    return resolve(ctx, EXPERIMENT, experiment_id, name=experiment_name, resource_workspace=experiment_workspace)
+    result = resolve(ctx, EXPERIMENT, experiment_id, name=experiment_name, resource_workspace=experiment_workspace, record_fallback=not ctx.names_no_workspace)
+    if experiment_workspace is not None or not ctx.names_no_workspace:
+        return gate_header_less(ctx, result)
+    # No entity to say where the experiment lives: ask MLflow (once per id), as the workspace fallback always did.
+    return gate_header_less(ctx, result, lambda: ctx.experiment_in_served_workspace(experiment_id, experiment_in_request_workspace))
 
 
 def resolve_model_permission_from_context(ctx: GrantContext, model_name: str) -> PermissionResult:
@@ -89,7 +142,7 @@ def resolve_model_permission_from_context(ctx: GrantContext, model_name: str) ->
     Returns:
         PermissionResult with the resolved permission.
     """
-    return resolve(ctx, REGISTERED_MODEL, model_name)
+    return gate_header_less(ctx, resolve(ctx, REGISTERED_MODEL, model_name, record_fallback=not ctx.names_no_workspace))
 
 
 def resolve_prompt_permission_from_context(ctx: GrantContext, prompt_name: str) -> PermissionResult:
@@ -104,14 +157,18 @@ def resolve_prompt_permission_from_context(ctx: GrantContext, prompt_name: str) 
     Returns:
         PermissionResult with the resolved permission.
     """
-    return resolve(ctx, PROMPT, prompt_name)
+    return gate_header_less(ctx, resolve(ctx, PROMPT, prompt_name, record_fallback=not ctx.names_no_workspace))
 
 
 def batch_resolve_experiment_permissions(username: str, experiments: List) -> Dict[str, PermissionResult]:
     """Resolve permissions for multiple experiments in batch.
 
     Each experiment's own ``name`` and ``workspace`` are used, so no experiment is looked up
-    again and none outside the request's workspace can inherit the workspace permission.
+    again and none outside the request's workspace can inherit the workspace permission. A
+    header-less request gets no workspace fallback in the workspace it is served from: what only the
+    global default allows is hidden unless the caller can read that workspace. An experiment of
+    another workspace is judged in its own, as before: only if the caller can read it, then by its
+    grants and the caller's permission there.
 
     Parameters:
         username: The user to resolve permissions for.
@@ -206,29 +263,70 @@ def filter_manageable_prompts(username: str, prompts: List) -> List:
     return [prompt for prompt in prompts if permissions[prompt.name].permission.can_manage]
 
 
-def _filter_manageable_by_name(username: str, resource_type: str, items: List, name_of: Callable[[Any], str]) -> List:
-    """The items of a gateway listing ``username`` can manage, resolved against one bulk context.
+def resolve_named_rows(
+    username: str, resource_type: str, items: List, name_of: Callable[[Any], str], *, strict: bool = False
+) -> List[Tuple[Any, str, PermissionResult]]:
+    """The listed items of a name-keyed resource with ``username``'s gated permission, one bulk context.
 
     The workspace fallback applies in the workspace the request names, as the single-resource
     gateway checks (``can_manage_gateway_*``) decide it: a header-less request gets the global
-    default. The experiment, model and prompt filters use MLflow's request workspace instead
-    (:func:`_batch_workspace`); aligning the two is #480. An item without a name, or one whose
-    resolution fails, is not manageable.
+    default, held to the served workspace (``gate_header_less``). An item without a name is skipped.
+    A row whose resolution fails is skipped too (fail closed: it is neither manageable nor listed),
+    and one log per request counts the failed rows by exception type, never by name (for a gateway
+    secret the name is the secret's name): at debug when all of them are not-found, else a warning.
+    With ``strict`` only a not-found row is skipped and any other error propagates, so a listing view
+    answers with a server error rather than a silently shorter list.
+
+    Parameters:
+        username: The user whose permission is resolved.
+        resource_type: A ``grant_context`` resource type.
+        items: The listed resources.
+        name_of: The name of one item ("" to skip it).
+        strict: Re-raise any error that is not a not-found (listing views); else skip the row (filters).
+
+    Returns:
+        ``(item, name, result)`` for each row that resolved.
     """
     ctx = load_grant_context(username, bulk=True)
-    manageable = []
+    rows = []
+    failures: set = set()
+    failed_rows = 0
+    all_not_found = True
     for item in items:
         name = name_of(item)
         if not name:
             continue
         try:
-            if resolve(ctx, resource_type, name).permission.can_manage:
-                manageable.append(item)
-        except Exception:
-            # Treat errors (missing resource etc.) as not manageable. The name is not logged: for
-            # a gateway secret it is the secret's name.
-            logger.debug("Error checking a gateway permission; treating the resource as not manageable")
-    return manageable
+            rows.append((item, name, gate_header_less(ctx, resolve(ctx, resource_type, name, record_fallback=not ctx.names_no_workspace))))
+        except Exception as error:
+            if strict and not is_not_found(error):
+                raise
+            failed_rows += 1
+            failures.add(type(error).__name__)
+            all_not_found = all_not_found and is_not_found(error)
+    if failed_rows:
+        level = logger.debug if all_not_found else logger.warning
+        level("Gateway permission check failed for %d item(s) (%s); treating them as not manageable", failed_rows, ", ".join(sorted(failures)))
+    return rows
+
+
+def _filter_manageable_by_name(username: str, resource_type: str, items: List, name_of: Callable[[Any], str]) -> List:
+    """The items of a gateway listing ``username`` can manage (see :func:`resolve_named_rows`).
+
+    The header-less served-workspace gate and cap apply to these lists too. That is deliberate: with a
+    raised ``DEFAULT_MLFLOW_PERMISSION`` and no ``READ`` on the served workspace the single check may
+    allow what the list omits, but the list is never wider than before.
+
+    Parameters:
+        username: The user to check permissions for.
+        resource_type: A ``grant_context`` resource type.
+        items: The listed resources.
+        name_of: The name of one item.
+
+    Returns:
+        The items the user can manage.
+    """
+    return [item for item, _, result in resolve_named_rows(username, resource_type, items, name_of) if result.permission.can_manage]
 
 
 def filter_manageable_gateway_endpoints(username: str, endpoints: List) -> List:

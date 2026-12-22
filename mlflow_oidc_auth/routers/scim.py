@@ -20,6 +20,7 @@ grant are kept, so ``active: true`` restores access (after a fresh sign-in, or a
 token). ``DELETE`` is a hard delete through the existing cascade.
 """
 
+import asyncio
 import json
 import re
 import threading
@@ -44,7 +45,7 @@ from mlflow.protos.databricks_pb2 import (
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from mlflow_oidc_auth.audit import emit_audit_event
+from mlflow_oidc_auth.audit import emit_audit_event, emit_audit_event_after_commit, members_removed_detail
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.dependencies import ScimRateLimiter, check_admin_permission, require_scim_token
 from mlflow_oidc_auth.logger import get_logger
@@ -1157,7 +1158,8 @@ async def scim_create_group(request: Request) -> JSONResponse:
     )
     # Workspace group rules for the new group (#418). Never raises: the directory's request succeeds
     # whatever a rule does.
-    apply_rules_for_groups([name], source=SCIM_SOURCE)
+    # Off the event loop: with WORKSPACE_RULES_AUTO_CREATE it may write workspaces to MLflow's store.
+    await asyncio.to_thread(apply_rules_for_groups, [name], source=SCIM_SOURCE, create_workspaces=True)
     resource = _to_scim_group(detail, request)
     return scim_response(resource, status_code=201, headers={"Location": resource["meta"]["location"]})
 
@@ -1278,12 +1280,12 @@ async def scim_delete_group(group_id: str, request: Request) -> Response:
         removed, grants = store.delete_directory_group(name, written_by=SCIM_SOURCE, actor=_actor(request))
     except MlflowException as exc:
         _raise_for_group_store_error(exc, name)
-    emit_audit_event(
+    emit_audit_event_after_commit(
         "group.delete",
         actor=_actor(request),
         resource_type="group",
         resource_id=name,
-        detail={"source": SCIM_SOURCE, "members_removed": [username for username, _ in removed], "grants_removed": grants},
+        detail={"source": SCIM_SOURCE, **members_removed_detail([username for username, _ in removed]), "grants_removed": grants},
     )
     return Response(status_code=204)
 

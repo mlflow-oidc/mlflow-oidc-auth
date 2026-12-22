@@ -3,7 +3,11 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import WorkspaceDetailPage from "./workspace-detail-page";
 
-import type { WorkspaceUserPermission, WorkspaceGroupPermission, PermissionLevel } from "../../shared/types/entity";
+import type {
+  WorkspaceUserPermission,
+  WorkspaceGroupPermission,
+  PermissionLevel,
+} from "../../shared/types/entity";
 import type { Mock } from "vitest";
 
 const mockNavigate = vi.fn();
@@ -17,7 +21,10 @@ vi.mock("react-router", () => ({
 }));
 
 const mockUseRuntimeConfig: Mock<
-  () => { workspaces_enabled: boolean }
+  () => {
+    workspaces_enabled: boolean;
+    restrict_user_and_group_listing?: boolean;
+  }
 > = vi.fn();
 
 vi.mock("../../shared/context/use-runtime-config", () => ({
@@ -50,6 +57,10 @@ let mockParams: Record<string, string> = { workspaceName: "test-workspace" };
 
 let mockIsAdmin = true;
 let mockUserGroups: Array<{ group_name: string }> = [];
+let mockAllUsers = ["alice", "bob", "newuser"];
+let mockDisplayNames: Record<string, string> = {};
+let mockAllAccounts = ["svc-build", "svc-deploy"];
+let mockAllGroups = ["admins", "viewers", "newgroup"];
 
 vi.mock("../../core/hooks/use-workspace-users", () => ({
   useWorkspaceUsers: () => mockUseWorkspaceUsers(),
@@ -60,15 +71,24 @@ vi.mock("../../core/hooks/use-workspace-groups", () => ({
 }));
 
 vi.mock("../../core/hooks/use-all-users", () => ({
-  useAllUsers: () => ({ allUsers: ["alice", "bob", "newuser"], isLoading: false }),
+  useAllUsers: () => ({
+    allUsers: mockAllUsers.map((username) => ({
+      username,
+      display_name: mockDisplayNames[username] ?? null,
+    })),
+    isLoading: false,
+  }),
 }));
 
 vi.mock("../../core/hooks/use-all-accounts", () => ({
-  useAllServiceAccounts: () => ({ allServiceAccounts: ["svc-build", "svc-deploy"], isLoading: false }),
+  useAllServiceAccounts: () => ({
+    allServiceAccounts: mockAllAccounts,
+    isLoading: false,
+  }),
 }));
 
 vi.mock("../../core/hooks/use-all-groups", () => ({
-  useAllGroups: () => ({ allGroups: ["admins", "viewers", "newgroup"], isLoading: false }),
+  useAllGroups: () => ({ allGroups: mockAllGroups, isLoading: false }),
 }));
 
 vi.mock("../../core/hooks/use-user", () => ({
@@ -96,7 +116,13 @@ vi.mock("../../core/services/api-utils", () => ({
 }));
 
 vi.mock("../../shared/components/page/page-container", () => ({
-  default: ({ children, title }: { children: React.ReactNode; title: string }) => (
+  default: ({
+    children,
+    title,
+  }: {
+    children: React.ReactNode;
+    title: string;
+  }) => (
     <div data-testid="page-container" title={title}>
       {children}
     </div>
@@ -104,7 +130,13 @@ vi.mock("../../shared/components/page/page-container", () => ({
 }));
 
 vi.mock("../../shared/components/page/page-status", () => ({
-  default: ({ isLoading, error }: { isLoading: boolean; error: Error | null }) => {
+  default: ({
+    isLoading,
+    error,
+  }: {
+    isLoading: boolean;
+    error: Error | null;
+  }) => {
     if (isLoading) return <div>Loading...</div>;
     if (error) return <div>Error</div>;
     return null;
@@ -112,7 +144,13 @@ vi.mock("../../shared/components/page/page-status", () => ({
 }));
 
 vi.mock("../../shared/components/modal", () => ({
-  Modal: ({ children, title }: { children: React.ReactNode; title: string }) => (
+  Modal: ({
+    children,
+    title,
+  }: {
+    children: React.ReactNode;
+    title: string;
+  }) => (
     <div data-testid="modal" title={title}>
       {children}
     </div>
@@ -132,7 +170,17 @@ vi.mock("../../shared/components/icon-button", () => ({
 }));
 
 vi.mock("../../shared/components/button", () => ({
-  Button: ({ children, onClick, disabled, title }: { children: React.ReactNode; onClick?: () => void; disabled?: boolean; title?: string }) => (
+  Button: ({
+    children,
+    onClick,
+    disabled,
+    title,
+  }: {
+    children: React.ReactNode;
+    onClick?: () => void;
+    disabled?: boolean;
+    title?: string;
+  }) => (
     <button onClick={onClick} disabled={disabled} title={title}>
       {children}
     </button>
@@ -151,17 +199,28 @@ vi.mock("../permissions/components/grant-permission-modal", () => ({
     onSave,
     options,
     label,
+    allowCustomValue,
   }: {
     isOpen: boolean;
     title: string;
     onSave: (name: string, permission: string) => Promise<void>;
-    options: string[];
+    options: { label: string; value: string }[];
     label: string;
+    allowCustomValue?: boolean;
   }) =>
     isOpen ? (
-      <div data-testid={`grant-modal-${label}`} title={title}>
-        <span data-testid="grant-modal-options">{options.join(",")}</span>
-        <button data-testid={`grant-save-${label}`} onClick={() => void onSave(options[0], "READ")}>
+      <div
+        data-testid={`grant-modal-${label}`}
+        title={title}
+        data-allow-custom-value={String(Boolean(allowCustomValue))}
+      >
+        <span data-testid="grant-modal-options">
+          {options.map((o) => o.label).join(",")}
+        </span>
+        <button
+          data-testid={`grant-save-${label}`}
+          onClick={() => void onSave(options[0].value, "READ")}
+        >
           Save
         </button>
       </div>
@@ -174,6 +233,10 @@ describe("WorkspaceDetailPage", () => {
     mockParams = { workspaceName: "test-workspace" };
     mockIsAdmin = true;
     mockUserGroups = [];
+    mockAllUsers = ["alice", "bob", "newuser"];
+    mockDisplayNames = {};
+    mockAllAccounts = ["svc-build", "svc-deploy"];
+    mockAllGroups = ["admins", "viewers", "newgroup"];
     mockUseRuntimeConfig.mockReturnValue({ workspaces_enabled: true });
     mockRequest.mockResolvedValue({});
     mockUseWorkspaceUsers.mockReturnValue({
@@ -207,14 +270,25 @@ describe("WorkspaceDetailPage", () => {
   it("renders workspace name in title", () => {
     render(<WorkspaceDetailPage />);
 
-    expect(screen.getByTestId("page-container")).toHaveAttribute("title", "Permissions for Workspace test-workspace");
+    expect(screen.getByTestId("page-container")).toHaveAttribute(
+      "title",
+      "Permissions for Workspace test-workspace",
+    );
   });
 
   it("renders user members with permissions", () => {
     mockUseWorkspaceUsers.mockReturnValue({
       workspaceUsers: [
-        { workspace: "test-workspace", username: "alice", permission: "MANAGE" as PermissionLevel },
-        { workspace: "test-workspace", username: "bob", permission: "READ" as PermissionLevel },
+        {
+          workspace: "test-workspace",
+          username: "alice",
+          permission: "MANAGE" as PermissionLevel,
+        },
+        {
+          workspace: "test-workspace",
+          username: "bob",
+          permission: "READ" as PermissionLevel,
+        },
       ],
       isLoading: false,
       error: null,
@@ -233,8 +307,16 @@ describe("WorkspaceDetailPage", () => {
   it("renders group members with permissions", () => {
     mockUseWorkspaceGroups.mockReturnValue({
       workspaceGroups: [
-        { workspace: "test-workspace", group_name: "admins", permission: "MANAGE" as PermissionLevel },
-        { workspace: "test-workspace", group_name: "viewers", permission: "READ" as PermissionLevel },
+        {
+          workspace: "test-workspace",
+          group_name: "admins",
+          permission: "MANAGE" as PermissionLevel,
+        },
+        {
+          workspace: "test-workspace",
+          group_name: "viewers",
+          permission: "READ" as PermissionLevel,
+        },
       ],
       isLoading: false,
       error: null,
@@ -289,7 +371,9 @@ describe("WorkspaceDetailPage", () => {
 
     fireEvent.click(screen.getByText("+ Add Service Account"));
 
-    expect(screen.getByTestId("grant-modal-Service Account")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("grant-modal-Service Account"),
+    ).toBeInTheDocument();
   });
 
   it("opens grant group modal on add group click", () => {
@@ -302,7 +386,13 @@ describe("WorkspaceDetailPage", () => {
 
   it("filters available users by excluding already-assigned members", () => {
     mockUseWorkspaceUsers.mockReturnValue({
-      workspaceUsers: [{ workspace: "test-workspace", username: "alice", permission: "MANAGE" as PermissionLevel }],
+      workspaceUsers: [
+        {
+          workspace: "test-workspace",
+          username: "alice",
+          permission: "MANAGE" as PermissionLevel,
+        },
+      ],
       isLoading: false,
       error: null,
       refresh: vi.fn(),
@@ -315,6 +405,36 @@ describe("WorkspaceDetailPage", () => {
     // alice is already assigned, so only bob and newuser should be available
     const options = screen.getByTestId("grant-modal-options");
     expect(options.textContent).toBe("bob,newuser");
+  });
+
+  it("offers users by name, in alphabetical order whatever their case", () => {
+    mockAllUsers = ["f9", "f2", "f1", "bob", "Amy"];
+    mockDisplayNames = { f9: "adam Young", f2: "Zoe Hill", bob: "bob" };
+
+    render(<WorkspaceDetailPage />);
+    fireEvent.click(screen.getByText("+ Add User"));
+
+    expect(screen.getByTestId("grant-modal-options").textContent).toBe(
+      "adam Young (f9),Amy,bob,f1,Zoe Hill (f2)",
+    );
+  });
+
+  it("grants to the username, not the name shown", async () => {
+    mockAllUsers = ["f9"];
+    mockDisplayNames = { f9: "Adam Young" };
+
+    render(<WorkspaceDetailPage />);
+    fireEvent.click(screen.getByText("+ Add User"));
+    fireEvent.click(screen.getByTestId("grant-save-User"));
+
+    await waitFor(() => {
+      expect(mockRequest).toHaveBeenCalledWith(
+        "/api/3.0/mlflow/permissions/workspaces/test-workspace/users",
+        expect.objectContaining({
+          body: JSON.stringify({ username: "f9", permission: "READ" }),
+        }),
+      );
+    });
   });
 
   it("handles user grant permission via GrantPermissionModal", async () => {
@@ -381,7 +501,9 @@ describe("WorkspaceDetailPage", () => {
     fireEvent.click(screen.getByText("Bulk Assign Users"));
 
     expect(screen.getByTestId("bulk-assign-modal")).toBeInTheDocument();
-    expect(screen.getByTestId("bulk-assign-modal")).toHaveTextContent("Bulk Assign Users");
+    expect(screen.getByTestId("bulk-assign-modal")).toHaveTextContent(
+      "Bulk Assign Users",
+    );
   });
 
   it("opens bulk assign groups modal on click", () => {
@@ -391,7 +513,9 @@ describe("WorkspaceDetailPage", () => {
     fireEvent.click(screen.getByText("Bulk Assign Groups"));
 
     expect(screen.getByTestId("bulk-assign-modal")).toBeInTheDocument();
-    expect(screen.getByTestId("bulk-assign-modal")).toHaveTextContent("Bulk Assign Groups");
+    expect(screen.getByTestId("bulk-assign-modal")).toHaveTextContent(
+      "Bulk Assign Groups",
+    );
   });
 
   it("redirects to home when workspaces are disabled", () => {
@@ -405,7 +529,11 @@ describe("WorkspaceDetailPage", () => {
     mockIsAdmin = false;
     mockUseWorkspaceUsers.mockReturnValue({
       workspaceUsers: [
-        { workspace: "test-workspace", username: "admin", permission: "READ" as PermissionLevel },
+        {
+          workspace: "test-workspace",
+          username: "admin",
+          permission: "READ" as PermissionLevel,
+        },
       ],
       isLoading: false,
       error: null,
@@ -423,7 +551,11 @@ describe("WorkspaceDetailPage", () => {
     mockIsAdmin = false;
     mockUseWorkspaceUsers.mockReturnValue({
       workspaceUsers: [
-        { workspace: "test-workspace", username: "admin", permission: "MANAGE" as PermissionLevel },
+        {
+          workspace: "test-workspace",
+          username: "admin",
+          permission: "MANAGE" as PermissionLevel,
+        },
       ],
       isLoading: false,
       error: null,
@@ -449,7 +581,11 @@ describe("WorkspaceDetailPage", () => {
     });
     mockUseWorkspaceGroups.mockReturnValue({
       workspaceGroups: [
-        { workspace: "test-workspace", group_name: "team-alpha", permission: "MANAGE" as PermissionLevel },
+        {
+          workspace: "test-workspace",
+          group_name: "team-alpha",
+          permission: "MANAGE" as PermissionLevel,
+        },
       ],
       isLoading: false,
       error: null,
@@ -460,5 +596,102 @@ describe("WorkspaceDetailPage", () => {
 
     expect(screen.getByText("+ Add User")).toBeInTheDocument();
     expect(screen.getByText("+ Add Group")).toBeInTheDocument();
+  });
+
+  it("keeps add buttons usable for a non-admin manager whose user and group lists are restricted", () => {
+    mockIsAdmin = false;
+    mockAllUsers = ["admin"];
+    mockAllAccounts = [];
+    mockAllGroups = [];
+    mockUseRuntimeConfig.mockReturnValue({
+      workspaces_enabled: true,
+      restrict_user_and_group_listing: true,
+    });
+    mockUseWorkspaceUsers.mockReturnValue({
+      workspaceUsers: [
+        {
+          workspace: "test-workspace",
+          username: "admin",
+          permission: "MANAGE" as PermissionLevel,
+        },
+      ],
+      isLoading: false,
+      error: null,
+      refresh: vi.fn(),
+    });
+
+    render(<WorkspaceDetailPage />);
+
+    for (const [button, label] of [
+      ["+ Add User", "User"],
+      ["+ Add Service Account", "Service Account"],
+      ["+ Add Group", "Group"],
+    ]) {
+      expect(screen.getByText(button)).toBeEnabled();
+      fireEvent.click(screen.getByText(button));
+      expect(screen.getByTestId(`grant-modal-${label}`)).toHaveAttribute(
+        "data-allow-custom-value",
+        "true",
+      );
+    }
+  });
+
+  it("with the lists unrestricted, offers only listed names and disables an add button whose list is empty", () => {
+    mockAllAccounts = [];
+    render(<WorkspaceDetailPage />);
+
+    expect(screen.getByText("+ Add Service Account")).toBeDisabled();
+    fireEvent.click(screen.getByText("+ Add User"));
+    expect(screen.getByTestId("grant-modal-User")).toHaveAttribute(
+      "data-allow-custom-value",
+      "false",
+    );
+  });
+
+  it("tells a non-manager that members are hidden when the server refuses the member lists", () => {
+    mockIsAdmin = false;
+    mockUseRuntimeConfig.mockReturnValue({
+      workspaces_enabled: true,
+      restrict_user_and_group_listing: true,
+    });
+    const refused = {
+      workspaceUsers: [],
+      isLoading: false,
+      error: new Error("HTTP 403: MANAGE permission required"),
+      refresh: vi.fn(),
+    };
+    mockUseWorkspaceUsers.mockReturnValue(refused);
+    mockUseWorkspaceGroups.mockReturnValue({ ...refused, workspaceGroups: [] });
+
+    render(<WorkspaceDetailPage />);
+
+    expect(
+      screen.getAllByText(
+        "Only managers of this workspace can see its members.",
+      ),
+    ).toHaveLength(2);
+    expect(screen.queryByText("+ Add User")).toBeNull();
+  });
+
+  it("still reports other errors as errors when the lists are restricted", () => {
+    mockIsAdmin = false;
+    mockUseRuntimeConfig.mockReturnValue({
+      workspaces_enabled: true,
+      restrict_user_and_group_listing: true,
+    });
+    mockUseWorkspaceUsers.mockReturnValue({
+      workspaceUsers: [],
+      isLoading: false,
+      error: new Error("HTTP 500: boom"),
+      refresh: vi.fn(),
+    });
+
+    render(<WorkspaceDetailPage />);
+
+    expect(
+      screen.queryByText(
+        "Only managers of this workspace can see its members.",
+      ),
+    ).toBeNull();
   });
 });

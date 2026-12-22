@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 import re
 from typing import Annotated, List, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from mlflow.exceptions import MlflowException
 
@@ -27,6 +27,7 @@ from mlflow_oidc_auth.models.user import (
     ServiceAccountSourceResponse,
     UserDetail,
     UserIdentity,
+    UserName,
     UserOwnershipResponse,
     UserSessionListResponse,
     UserTokenCreatedResponse,
@@ -39,6 +40,7 @@ from mlflow_oidc_auth.repository.user_token import DEFAULT_TOKEN_NAME, MAX_TOKEN
 from mlflow_oidc_auth.store import store
 from mlflow_oidc_auth.user import create_user
 from mlflow_oidc_auth.utils import get_is_admin, get_username
+from mlflow_oidc_auth.utils.directory_visibility import listing_restricted, visible_usernames
 from mlflow_oidc_auth.utils.pagination import NO_PAGE, PageParams, PageQuery, paginate_with_headers
 
 from ._errors import has_error_code, mlflow_error_status
@@ -62,6 +64,7 @@ USER_OWNERSHIP = "/ownership"
 CURRENT_USER = "/current"
 USERNAME = "/{username}"
 USERS_DETAILS = "/details"
+USERS_NAMES = "/names"
 USER_ACTIVE = "/{username}/active"
 USER_SESSIONS = "/{username}/sessions"
 USER_SESSION = "/{username}/sessions/{session_pk}"
@@ -363,11 +366,12 @@ async def delete_my_token(token_id: int, current_username: str = Depends(get_use
     summary="List users",
     description="Retrieves a list of users in the system.",
 )
-async def list_users(service: bool = False, username: str = Depends(get_username), page: PageQuery = NO_PAGE) -> JSONResponse:
+async def list_users(request: Request, service: bool = False, username: str = Depends(get_username), page: PageQuery = NO_PAGE) -> JSONResponse:
     """
     List users in the system.
 
-    This endpoint returns all users in the system. Any authenticated user can access this endpoint.
+    With ``RESTRICT_USER_AND_GROUP_LISTING`` enabled, a non-admin sees only itself and the members of
+    the workspaces it manages (see :mod:`mlflow_oidc_auth.utils.directory_visibility`).
 
     Parameters:
     -----------
@@ -397,6 +401,9 @@ async def list_users(service: bool = False, username: str = Depends(get_username
         # Use lightweight query that only fetches usernames,
         # avoiding eager loading of all permission relationships per user.
         users = store.list_usernames(is_service_account=service)
+        if await listing_restricted(request):
+            visible = visible_usernames(username)
+            users = [user for user in users if user in visible]
         users, headers = paginate_with_headers(users, key=lambda u: u, params=page)
 
         return JSONResponse(content=users, headers=headers)
@@ -404,6 +411,49 @@ async def list_users(service: bool = False, username: str = Depends(get_username
     except Exception as e:
         logger.error(f"Error listing users: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to retrieve users")
+
+
+@users_router.get(
+    USERS_NAMES,
+    response_model=List[UserName],
+    summary="List users with their display names",
+    description="Lists the users GET /users lists, each with its display name.",
+)
+async def list_user_names(request: Request, service: bool = False, username: str = Depends(get_username), page: PageQuery = NO_PAGE) -> JSONResponse:
+    """The users of ``GET /users`` with their display names, for the pickers of the admin UI (#542).
+
+    A separate route because clients depend on ``GET /users`` answering a bare ``string[]``. The
+    same callers see the same users, ``RESTRICT_USER_AND_GROUP_LISTING`` included.
+
+    Parameters:
+        request: The incoming request.
+        service: True for service accounts, False (the default) for people.
+        username: The authenticated username (injected).
+        page: Opt-in ``limit`` / ``offset`` / ``search``, over the username and the display name.
+
+    Returns:
+        JSONResponse: ``[{"username", "display_name"}]``.
+
+    Raises:
+        HTTPException: 500 when the users cannot be read.
+    """
+    try:
+        from mlflow_oidc_auth.store import store
+
+        users = store.list_user_names(is_service_account=service)
+        if await listing_restricted(request):
+            visible = visible_usernames(username)
+            users = [user for user in users if user["username"] in visible]
+
+        def order(user: dict) -> str:
+            name = (user["display_name"] or "").strip()
+            return f"{name} {user['username']}" if name and name != user["username"] else user["username"]
+
+        users, headers = paginate_with_headers(users, key=order, params=page)
+        return JSONResponse(content=users, headers=headers)
+    except Exception as e:
+        logger.error("Error listing user names: %s", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Failed to retrieve users")
 
 
 @users_router.post(

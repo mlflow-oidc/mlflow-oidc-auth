@@ -16,6 +16,11 @@ import {
   updateWorkspaceUser,
 } from "../../core/services/workspace-service";
 import { useToast } from "../../shared/components/toast/use-toast";
+import {
+  mergeOptions,
+  nameOptions,
+  userOptions,
+} from "../../shared/utils/picker-options";
 import { Button } from "../../shared/components/button";
 import PageContainer from "../../shared/components/page/page-container";
 import { GrantPermissionModal } from "../permissions/components/grant-permission-modal";
@@ -24,7 +29,10 @@ import WorkspaceMembersSection from "./components/workspace-members-section";
 import { BulkAssignModal } from "./components/bulk-assign-modal";
 
 export default function WorkspaceDetailPage() {
-  const { workspaces_enabled } = useRuntimeConfig();
+  const {
+    workspaces_enabled,
+    restrict_user_and_group_listing: restrictListing = false,
+  } = useRuntimeConfig();
   const { workspaceName } = useParams<{ workspaceName: string }>();
   const { showToast } = useToast();
   const { currentUser } = useUser();
@@ -34,7 +42,9 @@ export default function WorkspaceDetailPage() {
   const [isAddUserModalOpen, setIsAddUserModalOpen] = useState(false);
   const [isAddAccountModalOpen, setIsAddAccountModalOpen] = useState(false);
   const [isAddGroupModalOpen, setIsAddGroupModalOpen] = useState(false);
-  const [bulkAssignTarget, setBulkAssignTarget] = useState<"users" | "groups" | null>(null);
+  const [bulkAssignTarget, setBulkAssignTarget] = useState<
+    "users" | "groups" | null
+  >(null);
   const [isSaving, setIsSaving] = useState(false);
 
   // Fetch workspace members
@@ -64,20 +74,41 @@ export default function WorkspaceDetailPage() {
 
   // Compute available options (filter out already-assigned)
   const existingUsernames = new Set(workspaceUsers.map((wu) => wu.username));
-  const existingGroupNames = new Set(workspaceGroups.map((wg) => wg.group_name));
+  const existingGroupNames = new Set(
+    workspaceGroups.map((wg) => wg.group_name),
+  );
 
-  const availableUsers = (allUsers || []).filter((u) => !existingUsernames.has(u));
-  const availableAccounts = (allServiceAccounts || []).filter((u) => !existingUsernames.has(u));
-  const availableGroups = (allGroups || []).filter((g) => !existingGroupNames.has(g));
+  const availableUsers = userOptions(
+    (allUsers || []).filter((user) => !existingUsernames.has(user.username)),
+  );
+  const availableAccounts = nameOptions(
+    (allServiceAccounts || []).filter((name) => !existingUsernames.has(name)),
+  );
+  const availableGroups = nameOptions(
+    (allGroups || []).filter((name) => !existingGroupNames.has(name)),
+  );
 
   // Derive canManage: admin OR user has direct MANAGE OR user's group has MANAGE
-  const userGroupNames = new Set((currentUser?.groups ?? []).map((g) => g.group_name));
+  const userGroupNames = new Set(
+    (currentUser?.groups ?? []).map((g) => g.group_name),
+  );
   const canManage =
     isAdmin ||
-    workspaceUsers.some((wu) => wu.username === currentUser?.username && wu.permission === "MANAGE") ||
-    workspaceGroups.some((wg) => wg.group_name && userGroupNames.has(wg.group_name) && wg.permission === "MANAGE");
+    workspaceUsers.some(
+      (wu) =>
+        wu.username === currentUser?.username && wu.permission === "MANAGE",
+    ) ||
+    workspaceGroups.some(
+      (wg) =>
+        wg.group_name &&
+        userGroupNames.has(wg.group_name) &&
+        wg.permission === "MANAGE",
+    );
 
-  const handleGrantUser = async (name: string, permission: PermissionLevel): Promise<boolean> => {
+  const handleGrantUser = async (
+    name: string,
+    permission: PermissionLevel,
+  ): Promise<boolean> => {
     try {
       await grantWorkspaceUser(workspaceName, name, permission);
       showToast(`Permission for ${name} has been granted`, "success");
@@ -89,7 +120,10 @@ export default function WorkspaceDetailPage() {
     }
   };
 
-  const handleUpdateUser = async (name: string, permission: PermissionLevel): Promise<void> => {
+  const handleUpdateUser = async (
+    name: string,
+    permission: PermissionLevel,
+  ): Promise<void> => {
     try {
       await updateWorkspaceUser(workspaceName, name, permission);
       showToast(`Permission for ${name} has been updated`, "success");
@@ -109,7 +143,10 @@ export default function WorkspaceDetailPage() {
     }
   };
 
-  const handleGrantGroup = async (name: string, permission: PermissionLevel): Promise<boolean> => {
+  const handleGrantGroup = async (
+    name: string,
+    permission: PermissionLevel,
+  ): Promise<boolean> => {
     try {
       await grantWorkspaceGroup(workspaceName, name, permission);
       showToast(`Permission for ${name} has been granted`, "success");
@@ -121,7 +158,10 @@ export default function WorkspaceDetailPage() {
     }
   };
 
-  const handleUpdateGroup = async (name: string, permission: PermissionLevel): Promise<void> => {
+  const handleUpdateGroup = async (
+    name: string,
+    permission: PermissionLevel,
+  ): Promise<void> => {
     try {
       await updateWorkspaceGroup(workspaceName, name, permission);
       showToast(`Permission for ${name} has been updated`, "success");
@@ -141,6 +181,18 @@ export default function WorkspaceDetailPage() {
     }
   };
 
+  // With the lists restricted, only managers may list a workspace's members: the server answers
+  // a reader with 403, which is shown as a notice rather than an error.
+  const membersHidden = (error: Error | null) =>
+    restrictListing &&
+    !isAdmin &&
+    (error?.message.startsWith("HTTP 403") ?? false);
+  const membersHiddenNotice = (
+    <p className="text-sm text-text-primary dark:text-text-primary-dark mb-4">
+      Only managers of this workspace can see its members.
+    </p>
+  );
+
   const userMembers = workspaceUsers.map((wu) => ({
     name: wu.username,
     permission: wu.permission,
@@ -159,38 +211,53 @@ export default function WorkspaceDetailPage() {
           <Button
             variant="secondary"
             onClick={() => setIsAddUserModalOpen(true)}
-            disabled={availableUsers.length === 0}
-            title={availableUsers.length === 0 ? "All users already have permissions" : "Add user permission"}
+            disabled={!restrictListing && availableUsers.length === 0}
+            title={
+              !restrictListing && availableUsers.length === 0
+                ? "All users already have permissions"
+                : "Add user permission"
+            }
           >
             + Add User
           </Button>
           <Button
             variant="secondary"
             onClick={() => setIsAddAccountModalOpen(true)}
-            disabled={availableAccounts.length === 0}
-            title={availableAccounts.length === 0 ? "All service accounts already have permissions" : "Add service account permission"}
+            disabled={!restrictListing && availableAccounts.length === 0}
+            title={
+              !restrictListing && availableAccounts.length === 0
+                ? "All service accounts already have permissions"
+                : "Add service account permission"
+            }
           >
             + Add Service Account
           </Button>
           {isAdmin && (
-            <Button variant="secondary" onClick={() => setBulkAssignTarget("users")}>
+            <Button
+              variant="secondary"
+              onClick={() => setBulkAssignTarget("users")}
+            >
               Bulk Assign Users
             </Button>
           )}
         </div>
       )}
 
-      <WorkspaceMembersSection
-        title="Users"
-        members={userMembers}
-        isLoading={isUsersLoading}
-        error={usersError}
-        onUpdate={handleUpdateUser}
-        onRemove={handleRemoveUser}
-        onRefresh={refreshUsers}
-        nameLabel="Username"
-        canManage={canManage}
-      />
+      {membersHidden(usersError) ? (
+        membersHiddenNotice
+      ) : (
+        <WorkspaceMembersSection
+          title="Users"
+          members={userMembers}
+          isLoading={isUsersLoading}
+          error={usersError}
+          onUpdate={handleUpdateUser}
+          onRemove={handleRemoveUser}
+          onRefresh={refreshUsers}
+          nameLabel="Username"
+          canManage={canManage}
+        />
+      )}
 
       {/* Group section action buttons */}
       {canManage && (
@@ -198,30 +265,41 @@ export default function WorkspaceDetailPage() {
           <Button
             variant="secondary"
             onClick={() => setIsAddGroupModalOpen(true)}
-            disabled={availableGroups.length === 0}
-            title={availableGroups.length === 0 ? "All groups already have permissions" : "Add group permission"}
+            disabled={!restrictListing && availableGroups.length === 0}
+            title={
+              !restrictListing && availableGroups.length === 0
+                ? "All groups already have permissions"
+                : "Add group permission"
+            }
           >
             + Add Group
           </Button>
           {isAdmin && (
-            <Button variant="secondary" onClick={() => setBulkAssignTarget("groups")}>
+            <Button
+              variant="secondary"
+              onClick={() => setBulkAssignTarget("groups")}
+            >
               Bulk Assign Groups
             </Button>
           )}
         </div>
       )}
 
-      <WorkspaceMembersSection
-        title="Groups"
-        members={groupMembers}
-        isLoading={isGroupsLoading}
-        error={groupsError}
-        onUpdate={handleUpdateGroup}
-        onRemove={handleRemoveGroup}
-        onRefresh={refreshGroups}
-        nameLabel="Group Name"
-        canManage={canManage}
-      />
+      {membersHidden(groupsError) ? (
+        membersHiddenNotice
+      ) : (
+        <WorkspaceMembersSection
+          title="Groups"
+          members={groupMembers}
+          isLoading={isGroupsLoading}
+          error={groupsError}
+          onUpdate={handleUpdateGroup}
+          onRemove={handleRemoveGroup}
+          onRefresh={refreshGroups}
+          nameLabel="Group Name"
+          canManage={canManage}
+        />
+      )}
 
       {/* Grant permission modals — same pattern as EntityPermissionsManager */}
       {isAddUserModalOpen && (
@@ -240,6 +318,7 @@ export default function WorkspaceDetailPage() {
           title={`Grant user permissions for workspace ${workspaceName}`}
           label="User"
           options={availableUsers}
+          allowCustomValue={restrictListing}
           type="experiments"
           isLoading={isSaving}
         />
@@ -261,6 +340,7 @@ export default function WorkspaceDetailPage() {
           title={`Grant service account permissions for workspace ${workspaceName}`}
           label="Service Account"
           options={availableAccounts}
+          allowCustomValue={restrictListing}
           type="experiments"
           isLoading={isSaving}
         />
@@ -282,6 +362,7 @@ export default function WorkspaceDetailPage() {
           title={`Grant group permissions for workspace ${workspaceName}`}
           label="Group"
           options={availableGroups}
+          allowCustomValue={restrictListing}
           type="experiments"
           isLoading={isSaving}
         />
@@ -295,7 +376,7 @@ export default function WorkspaceDetailPage() {
         onSuccess={refreshUsers}
         title="Bulk Assign Users"
         nameLabel="Users"
-        options={[...availableUsers, ...availableAccounts]}
+        options={mergeOptions(availableUsers, availableAccounts)}
       />
       <BulkAssignModal
         isOpen={bulkAssignTarget === "groups"}

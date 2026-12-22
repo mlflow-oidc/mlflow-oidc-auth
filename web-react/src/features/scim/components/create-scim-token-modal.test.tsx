@@ -42,7 +42,11 @@ describe("CreateScimTokenModal", () => {
     vi.setSystemTime(new Date("2026-03-02T09:30:00Z"));
 
     render(
-      <CreateScimTokenModal isOpen={true} onClose={vi.fn()} onCreated={vi.fn()} />,
+      <CreateScimTokenModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+      />,
     );
 
     const dateInput = screen.getByLabelText(/Expires on/i);
@@ -57,6 +61,7 @@ describe("CreateScimTokenModal", () => {
       id: 1,
       name: "New Token",
       token_prefix: "scim_abcd",
+      active: true,
       created_at: "2026-03-01T23:30:00Z",
       created_by: "admin",
       last_used_at: null,
@@ -67,7 +72,11 @@ describe("CreateScimTokenModal", () => {
     vi.spyOn(scimTokenService, "createScimToken").mockResolvedValue(created);
 
     render(
-      <CreateScimTokenModal isOpen={true} onClose={vi.fn()} onCreated={vi.fn()} />,
+      <CreateScimTokenModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+      />,
     );
 
     fireEvent.change(screen.getByLabelText(/Name\*/i), {
@@ -96,6 +105,7 @@ describe("CreateScimTokenModal", () => {
       id: 1,
       name: "New Token",
       token_prefix: "scim_abcd",
+      active: true,
       created_at: "2026-03-01T00:00:00Z",
       created_by: "admin",
       last_used_at: null,
@@ -106,7 +116,11 @@ describe("CreateScimTokenModal", () => {
     vi.spyOn(scimTokenService, "createScimToken").mockResolvedValue(created);
 
     render(
-      <CreateScimTokenModal isOpen={true} onClose={vi.fn()} onCreated={vi.fn()} />,
+      <CreateScimTokenModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+      />,
     );
 
     fireEvent.change(screen.getByLabelText(/Name\*/i), {

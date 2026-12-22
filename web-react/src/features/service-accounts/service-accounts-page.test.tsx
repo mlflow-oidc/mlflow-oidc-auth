@@ -248,7 +248,9 @@ describe("ServiceAccountsPage", () => {
   });
 
   it("does not navigate when the remove action is clicked", async () => {
-    vi.spyOn(userService, "deleteUser").mockResolvedValue({ message: "removed" });
+    vi.spyOn(userService, "deleteUser").mockResolvedValue({
+      message: "removed",
+    });
     renderPage();
 
     fireEvent.click(

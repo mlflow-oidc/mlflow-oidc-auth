@@ -216,12 +216,14 @@ class TestListGroupRegexPermissions:
         mock_perm.priority = 5
         mock_perm.permission = "EDIT"
         mock_perm.group_id = 10
+        mock_perm.group_name = "team-a"
         mock_store.list_all_workspace_group_regex_permissions.return_value = [mock_perm]
 
         result = await list_group_regex_permissions(_="admin@example.com")
 
         mock_store.list_all_workspace_group_regex_permissions.assert_called_once()
         assert len(result) == 1
+        assert result[0].group_name == "team-a"
 
 
 class TestUpdateGroupRegexPermission:

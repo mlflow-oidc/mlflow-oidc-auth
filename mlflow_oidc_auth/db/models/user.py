@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, func, true
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, func, text, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from mlflow_oidc_auth.db.models._base import Base
@@ -48,9 +48,10 @@ class SqlUser(Base):
         secondary="user_groups",
         back_populates="users",
     )
-    # Unique index rather than constraint: repeated NULLs are allowed on both backends, which
-    # is what "unique when present" means for an optional external identifier.
-    __table_args__ = (Index("ix_users_external_id", "external_id", unique=True),)
+    # Unique index rather than constraint: repeated NULLs are allowed, which is what "unique when
+    # present" means for an optional external identifier. SQL Server treats NULLs as equal in a
+    # unique index, so there it is filtered to the values that are present (#544).
+    __table_args__ = (Index("ix_users_external_id", "external_id", unique=True, mssql_where=text("external_id IS NOT NULL")),)
 
     def to_mlflow_entity(self):
         return User(
@@ -89,7 +90,7 @@ class SqlGroup(Base):
     updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(), nullable=True, default=func.now(), onupdate=func.now())
     __table_args__ = (
         UniqueConstraint("group_name"),
-        Index("ix_groups_external_id", "external_id", unique=True),
+        Index("ix_groups_external_id", "external_id", unique=True, mssql_where=text("external_id IS NOT NULL")),
     )
     users: Mapped[list["SqlUser"]] = relationship(
         "SqlUser",

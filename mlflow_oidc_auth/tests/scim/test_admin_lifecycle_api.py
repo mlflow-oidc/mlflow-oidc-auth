@@ -59,8 +59,8 @@ class TestGroupDetails:
         response = client.get(f"{GROUPS_API}/details", headers=admin)
         assert response.status_code == 200
         assert response.json() == [
-            {"group_name": "team-a", "external_id": None, "member_count": 1},
-            {"group_name": "team-b", "external_id": None, "member_count": 0},
+            {"group_name": "team-a", "external_id": None, "member_count": 1, "directory_managed": False},
+            {"group_name": "team-b", "external_id": None, "member_count": 0, "directory_managed": False},
         ]
 
     def test_non_admin_is_forbidden(self, client, admin, bob):

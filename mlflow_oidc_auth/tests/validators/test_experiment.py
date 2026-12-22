@@ -193,6 +193,7 @@ def test_validate_can_manage_experiment():
 def test_validate_can_read_experiment_artifact_proxy():
     with (
         patch("mlflow_oidc_auth.validators.experiment._is_artifact_list_request", return_value=False),
+        patch("mlflow_oidc_auth.validators.experiment._requested_artifact_path", return_value="123/artifacts/model.pkl"),
         patch(
             "mlflow_oidc_auth.validators.experiment._get_permission_from_experiment_id_artifact_proxy",
             return_value=DummyPermission(can_read=True),
@@ -346,6 +347,7 @@ def test_validate_can_read_experiment_artifact_proxy_false():
     """Test when user cannot read experiment artifact proxy"""
     with (
         patch("mlflow_oidc_auth.validators.experiment._is_artifact_list_request", return_value=False),
+        patch("mlflow_oidc_auth.validators.experiment._requested_artifact_path", return_value="123/artifacts/model.pkl"),
         patch(
             "mlflow_oidc_auth.validators.experiment._get_permission_from_experiment_id_artifact_proxy",
             return_value=DummyPermission(can_read=False),
@@ -442,3 +444,11 @@ def test_permission_inheritance_scenarios():
             assert experiment.validate_can_update_experiment("alice") is False
             assert experiment.validate_can_delete_experiment("alice") is False
             assert experiment.validate_can_manage_experiment("alice") is False
+
+
+def test_strip_file_scheme_never_raises_on_malformed_values():
+    """A malformed URL in the fallback leaves the raw value instead of raising (a 500 in the hook)."""
+    from mlflow_oidc_auth.validators.experiment import _strip_file_scheme
+
+    for raw in ("file://[x/12/r", "file:%2F%2F%5Bx/12", "file:////12/r"):
+        assert isinstance(_strip_file_scheme(raw), str)

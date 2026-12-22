@@ -1,8 +1,10 @@
 import functools
+import os
 from datetime import datetime
-from typing import List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 import sqlalchemy
+from sqlalchemy.engine import make_url
 from mlflow.store.db.utils import (
     _get_managed_session_maker,
     _make_parent_dirs_if_sqlite,
@@ -66,6 +68,8 @@ from mlflow_oidc_auth.repository import (
     GatewayModelDefinitionPermissionGroupRegexRepository,
     MCPServerGroupPermissionRepository,
     MCPServerPermissionRepository,
+    SkillGroupPermissionRepository,
+    SkillPermissionRepository,
     UserRepository,
     UserTokenRepository,
     UserIdentityRepository,
@@ -75,6 +79,7 @@ from mlflow_oidc_auth.repository import (
     WorkspaceGroupPermissionRepository,
 )
 from mlflow_oidc_auth.repository.saml_assertion import SamlAssertionRepository
+from mlflow_oidc_auth.repository.utils import IN_CLAUSE_CHUNK_SIZE, chunks
 from mlflow_oidc_auth.repository.workspace_regex_permission import (
     WorkspaceRegexPermissionRepository,
 )
@@ -82,14 +87,41 @@ from mlflow_oidc_auth.repository.workspace_group_regex_permission import (
     WorkspaceGroupRegexPermissionRepository,
 )
 from mlflow_oidc_auth.repository.workspace_rule import WorkspaceGroupRuleRepository
+from mlflow_oidc_auth.repository.user_token import TokenCandidate, TokenCheck
 
 
 class SqlAlchemyStore:
-    def init_db(self, db_uri):
+    def init_db(self, db_uri, migrate: bool = True):
+        """Open the database.
+
+        Parameters:
+            db_uri: The auth database URI.
+            migrate: Bring the schema to head (the default). False only checks that it is there already.
+
+        Raises:
+            mlflow_oidc_auth.db.utils.SchemaBehindError: ``migrate`` is False and the schema is not at head.
+            mlflow_oidc_auth.db.utils.AuthDatabaseNotFoundError: ``migrate`` is False and a SQLite file does not exist.
+        """
         self.db_uri = db_uri
         self.db_type = extract_db_type_from_uri(db_uri)
+        if not migrate and self.db_type == "sqlite":
+            # Connecting would create an empty file: a read-only open must not.
+            url = make_url(db_uri)
+            database = url.database
+            # A URI-form database (``file:...`` or ``?uri=true``) is not a plain path: it cannot be checked here.
+            plain_path = database and database != ":memory:" and not database.startswith("file:") and not url.query.get("uri")
+            if plain_path and not os.path.exists(database):
+                raise dbutils.AuthDatabaseNotFoundError("The auth database was not found.")
         self.engine = self._create_engine(db_uri)
-        dbutils.migrate_if_needed(self.engine, "head")
+        try:
+            if migrate:
+                dbutils.migrate_if_needed(self.engine, "head")
+            else:
+                dbutils.assert_schema_current(self.engine)
+        except BaseException:
+            if not migrate:
+                self.engine.dispose()
+            raise
         SessionMaker = sessionmaker(bind=self.engine)
         self.ManagedSessionMaker = _get_managed_session_maker(SessionMaker, self.db_type)
         self.user_repo = UserRepository(self.ManagedSessionMaker)
@@ -136,6 +168,9 @@ class SqlAlchemyStore:
         # MCP server registry permissions (workspace-scoped; no regex sources)
         self.mcp_server_repo = MCPServerPermissionRepository(self.ManagedSessionMaker)
         self.mcp_server_group_repo = MCPServerGroupPermissionRepository(self.ManagedSessionMaker)
+        # Skill registry permissions (workspace-scoped; no regex sources)
+        self.skill_repo = SkillPermissionRepository(self.ManagedSessionMaker)
+        self.skill_group_repo = SkillGroupPermissionRepository(self.ManagedSessionMaker)
 
         # Workspace permissions
         self.workspace_permission_repo = WorkspacePermissionRepository(self.ManagedSessionMaker)
@@ -143,6 +178,9 @@ class SqlAlchemyStore:
         self.workspace_regex_permission_repo = WorkspaceRegexPermissionRepository(self.ManagedSessionMaker)
         self.workspace_group_regex_permission_repo = WorkspaceGroupRegexPermissionRepository(self.ManagedSessionMaker)
         self.workspace_group_rule_repo = WorkspaceGroupRuleRepository(self.ManagedSessionMaker)
+
+        # Outside any request: the failed-credential path then finds the answer already cached.
+        self.user_token_repo.warm_legacy_flag()
 
     @staticmethod
     def _create_engine(db_uri):
@@ -263,6 +301,106 @@ class SqlAlchemyStore:
             ).delete(synchronize_session=False)
             session.flush()
 
+    @staticmethod
+    def _experiment_keyed_models() -> list:
+        """The tables keyed by an experiment id: user/group experiment grants, user/group scorer grants, schedule authors."""
+        from mlflow_oidc_auth.db.models import (
+            SqlExperimentGroupPermission,
+            SqlExperimentPermission,
+            SqlIssueDetectionScheduleAuthor,
+            SqlScorerGroupPermission,
+            SqlScorerPermission,
+        )
+
+        return [SqlExperimentPermission, SqlExperimentGroupPermission, SqlScorerPermission, SqlScorerGroupPermission, SqlIssueDetectionScheduleAuthor]
+
+    def snapshot_experiment_grant_rows(self, experiment_ids: List[str]) -> Dict[str, Dict[str, List[int]]]:
+        """Record the primary keys of every row keyed by one of these experiment ids, as of now.
+
+        Covers the user and group experiment grants, the user and group scorer grants (a scorer belongs
+        to an experiment) and the issue-detection schedule author. Regex grants are patterns, not ids,
+        and are not included. Take the snapshot *before* establishing that the experiments are gone and
+        pass it to :meth:`delete_experiment_grant_rows`: a row created afterwards (an experiment id
+        reused by a new experiment) is then never deleted.
+
+        Parameters:
+            experiment_ids: Experiment ids to snapshot.
+
+        Returns:
+            ``{table name: {experiment id: [row ids]}}``; tables and ids without rows are omitted.
+
+        Raises:
+            sqlalchemy.exc.SQLAlchemyError: When the rows cannot be read; nothing is snapshotted then.
+        """
+        ids = sorted({str(i) for i in experiment_ids if i})
+        snapshot: Dict[str, Dict[str, List[int]]] = {}
+        if not ids:
+            return snapshot
+        with self.ManagedSessionMaker() as session:
+            for model in self._experiment_keyed_models():
+                per_experiment: Dict[str, List[int]] = {}
+                for chunk in chunks(ids, IN_CLAUSE_CHUNK_SIZE):
+                    for row_id, experiment_id in session.query(model.id, model.experiment_id).filter(model.experiment_id.in_(chunk)).all():
+                        per_experiment.setdefault(experiment_id, []).append(row_id)
+                if per_experiment:
+                    snapshot[model.__tablename__] = per_experiment
+        return snapshot
+
+    def delete_experiment_grant_rows(self, snapshot: Dict[str, Dict[str, List[int]]], only_experiments: Optional[Iterable[str]] = None) -> int:
+        """Delete exactly the rows named by a :meth:`snapshot_experiment_grant_rows` result, in one transaction.
+
+        Rows inserted after the snapshot are never touched, whatever experiment id they carry. Either
+        all tables are cleaned or none is. Rows are deleted in batches per table, not one statement per
+        experiment.
+
+        Parameters:
+            snapshot: The result of :meth:`snapshot_experiment_grant_rows`.
+            only_experiments: When given, only rows of these experiment ids are deleted.
+
+        Returns:
+            The number of rows deleted.
+
+        Raises:
+            sqlalchemy.exc.SQLAlchemyError: When a delete fails; the transaction is rolled back and nothing is deleted.
+        """
+        keep = None if only_experiments is None else {str(i) for i in only_experiments}
+        deleted = 0
+        with self.ManagedSessionMaker() as session:
+            for model in self._experiment_keyed_models():
+                pairs = [
+                    (row_id, experiment_id)
+                    for experiment_id, row_ids in snapshot.get(model.__tablename__, {}).items()
+                    if keep is None or experiment_id in keep
+                    for row_id in row_ids
+                ]
+                for chunk in chunks(pairs, IN_CLAUSE_CHUNK_SIZE):
+                    # The experiment_id filter stays next to the row ids: a row id can be reused (SQLite
+                    # reuses the highest id after a delete), so a row inserted after the snapshot may carry
+                    # a snapshotted id for another experiment. It must not be deleted, which the
+                    # experiments of this batch's own rows guard against.
+                    deleted += (
+                        session.query(model)
+                        .filter(model.id.in_([row_id for row_id, _ in chunk]), model.experiment_id.in_(sorted({experiment_id for _, experiment_id in chunk})))
+                        .delete(synchronize_session=False)
+                    )
+            session.flush()
+        return deleted
+
+    def list_experiment_ids_with_grants(self) -> List[str]:
+        """The distinct experiment ids that any experiment/scorer grant row or schedule-author row names.
+
+        Returns:
+            Sorted experiment ids.
+
+        Raises:
+            sqlalchemy.exc.SQLAlchemyError: When the rows cannot be read.
+        """
+        found = set()
+        with self.ManagedSessionMaker() as session:
+            for model in self._experiment_keyed_models():
+                found.update(row[0] for row in session.query(model.experiment_id).distinct().all())
+        return sorted(found)
+
     # Scorer permissions (group-scoped)
     def create_group_scorer_permission(self, group_name: str, experiment_id: str, scorer_name: str, permission: str):
         return self.scorer_group_repo.grant_group_permission(group_name, experiment_id, scorer_name, permission)
@@ -335,6 +473,50 @@ class SqlAlchemyStore:
     def authenticate_user(self, username: str, password: str) -> bool:
         """Whether ``password`` is a live access token of ``username`` (issue #189)."""
         return self.user_token_repo.authenticate(username, password)
+
+    def check_user_token(self, username: str, password: str) -> TokenCheck:
+        """Like :meth:`authenticate_user`, but says why a credential failed (#244).
+
+        Parameters:
+            username: The normalised username.
+            password: The presented access token.
+
+        Returns:
+            ``TokenCheck.OK`` (truthy) when valid, otherwise the failure reason. The reason is for
+            the operator's audit trail and must never reach the client.
+        """
+        return self.user_token_repo.check(username, password)
+
+    def lookup_user_token(self, username: str, password: str) -> Union[TokenCheck, TokenCandidate]:
+        """Stage one of :meth:`check_user_token`: the query, with nothing hashed.
+
+        Parameters:
+            username: The normalised username.
+            password: The presented access token (never logged).
+
+        Returns:
+            ``TokenCheck.MALFORMED``, ``UNKNOWN_USER`` or ``UNKNOWN`` when there is nothing to verify
+            against; otherwise a :class:`TokenCandidate` for :meth:`verify_user_token`.
+
+        Raises:
+            MlflowException: The store could not be read (the managed session wraps database errors).
+        """
+        return self.user_token_repo.lookup(username, password)
+
+    def verify_user_token(self, candidate: TokenCandidate, password: str) -> TokenCheck:
+        """Stage two of :meth:`check_user_token`: the hash verification of what :meth:`lookup_user_token` found.
+
+        Parameters:
+            candidate: What :meth:`lookup_user_token` returned.
+            password: The presented access token (never logged).
+
+        Returns:
+            ``TokenCheck.OK``, or ``MISMATCH``, ``EXPIRED`` or ``UNKNOWN`` (revoked since the lookup).
+
+        Raises:
+            MlflowException: The store could not be written while recording the use.
+        """
+        return self.user_token_repo.verify(candidate, password)
 
     def create_user_token(self, username: str, name: str, expires_at: datetime, created_by: Optional[str]):
         """Issue a named access token. Returns ``(record, plaintext)``; the plaintext is not stored."""
@@ -457,6 +639,10 @@ class SqlAlchemyStore:
         """Return only usernames without loading permission relationships."""
         return self.user_repo.list_usernames(is_service_account)
 
+    def list_user_names(self, is_service_account: bool = False) -> List[dict]:
+        """Usernames with their display names, without loading permission relationships."""
+        return self.user_repo.list_user_names(is_service_account)
+
     def update_user(
         self,
         username: str,
@@ -489,7 +675,7 @@ class SqlAlchemyStore:
         Raises:
             MlflowException: If the user does not exist.
         """
-        return self.user_repo.update(
+        updated = self.user_repo.update(
             username=username,
             is_admin=is_admin,
             is_service_account=is_service_account,
@@ -499,6 +685,12 @@ class SqlAlchemyStore:
             admin_override=admin_override,
             revoke_tokens=revoke_tokens,
         )
+        if active is False or is_admin is False:
+            # A deactivated or demoted writer's schedules may have to stop.
+            from mlflow_oidc_auth.utils.schedule_guard_signal import notify_schedule_guard
+
+            notify_schedule_guard()
+        return updated
 
     def delete_user(self, username: str, *, written_by: Optional[str] = None, admin_override: bool = False, actor: Optional[str] = None):
         """Hard-delete a user through the ownership guard (#360). See :meth:`UserRepository.delete`."""
@@ -555,7 +747,7 @@ class SqlAlchemyStore:
 
         Parameters:
             resource_type: One of ``experiment``, ``registered_model``, ``scorer``,
-                ``gateway_endpoint``, ``gateway_secret``, ``gateway_model_definition``, ``mcp_server``.
+                ``gateway_endpoint``, ``gateway_secret``, ``gateway_model_definition``, ``mcp_server``, ``skill``.
             username: The user.
 
         Returns:
@@ -572,6 +764,7 @@ class SqlAlchemyStore:
             "gateway_secret": self.gateway_secret_repo,
             "gateway_model_definition": self.gateway_model_definition_repo,
             "mcp_server": self.mcp_server_repo,
+            "skill": self.skill_repo,
         }
         return repos[resource_type].list_permissions_for_user_by_precedence(username)
 
@@ -584,7 +777,7 @@ class SqlAlchemyStore:
 
         Parameters:
             resource_type: One of ``experiment``, ``registered_model``, ``scorer``,
-                ``gateway_endpoint``, ``gateway_secret``, ``gateway_model_definition``, ``mcp_server``.
+                ``gateway_endpoint``, ``gateway_secret``, ``gateway_model_definition``, ``mcp_server``, ``skill``.
             username: The user.
 
         Returns:
@@ -601,6 +794,7 @@ class SqlAlchemyStore:
             "gateway_secret": self.gateway_secret_group_repo,
             "gateway_model_definition": self.gateway_model_definition_group_repo,
             "mcp_server": self.mcp_server_group_repo,
+            "skill": self.skill_group_repo,
         }
         return repos[resource_type].list_permissions_for_user_groups(username)
 
@@ -1199,6 +1393,106 @@ class SqlAlchemyStore:
     def delete_group_mcp_server_permission(self, group_name: str, name: str):
         return self.mcp_server_group_repo.revoke_group_permission(group_name, name)
 
+    # skill_repo — grants on MLflow's skill registry, in the request's grant workspace. ``name`` is
+    # the skill key (utils/skill_key.py).
+    def create_skill_permission(self, name: str, username: str, permission: str):
+        return self.skill_repo.grant_permission(name, username, permission)
+
+    def get_skill_permission(self, name: str, username: str):
+        return self.skill_repo.get_permission(name, username)
+
+    def list_skill_permissions(self, username: str):
+        return self.skill_repo.list_permissions_for_user(username)
+
+    def list_skill_users(self, name: str):
+        """``(username, permission, is_service_account)`` for every user grant on ``name``."""
+        return self.skill_repo.list_users_for_resource(name)
+
+    def update_skill_permission(self, name: str, username: str, permission: str):
+        return self.skill_repo.update_permission(name, username, permission)
+
+    def delete_skill_permission(self, name: str, username: str) -> None:
+        return self.skill_repo.revoke_permission(name, username)
+
+    def wipe_skill_permissions(self, name: str) -> None:
+        """Delete every user and group grant on ``name`` in the request's grant workspace, in one transaction."""
+        self._wipe_name_keyed_permissions((self.skill_repo, self.skill_group_repo), name)
+
+    def wipe_skill_permissions_except(self, name: str, username: str) -> None:
+        """Delete every grant on ``name`` in the request's grant workspace but ``username``'s own, in one transaction.
+
+        The kept row is never deleted, so a failure cannot leave ``username`` without it, and it keeps
+        whatever permission it holds when the transaction runs.
+
+        Parameters:
+            name: The skill key.
+            username: The user whose own grant on ``name`` stays.
+        """
+        from mlflow.exceptions import MlflowException
+
+        from mlflow_oidc_auth.repository.utils import get_user
+
+        model = self.skill_repo.model_class
+        with self.ManagedSessionMaker(read_only=False) as session:
+            try:
+                kept_user_id = get_user(session, username).id
+            except MlflowException:
+                kept_user_id = None
+            query = session.query(model).filter(self.skill_repo._resource_is(name))
+            if kept_user_id is not None:
+                query = query.filter(model.user_id != kept_user_id)
+            for perm in query.all():
+                session.delete(perm)
+            session.flush()
+            self.skill_group_repo._wipe_in(session, name)
+
+    def reset_skill_permissions(self, names: List[str], username: Optional[str] = None) -> None:
+        """Replace every grant on each of ``names`` with ``username``'s MANAGE (none without one), in one transaction.
+
+        For skills just created: any grant already stored under their keys predates them. One
+        transaction for the whole batch, so a bulk registration costs a fixed number of commits and
+        no key is left wiped but ungranted.
+
+        Parameters:
+            names: The skill keys.
+            username: The creator to grant MANAGE, or None to only delete (an admin, granted nothing).
+
+        Raises:
+            MlflowException: The write failed; nothing was changed.
+        """
+        from mlflow_oidc_auth.permissions import MANAGE
+
+        with self.ManagedSessionMaker(read_only=False) as session:
+            for name in dict.fromkeys(names):
+                self.skill_repo._wipe_in(session, name)
+                self.skill_group_repo._wipe_in(session, name)
+                if username is not None:
+                    self.skill_repo._grant_in(session, name, username, MANAGE.name)
+
+    # skill_group_repo
+    def create_group_skill_permission(self, group_name: str, name: str, permission: str):
+        return self.skill_group_repo.grant_group_permission(group_name, name, permission)
+
+    def get_group_skill_permission(self, group_name: str, name: str):
+        return self.skill_group_repo.get_group_permission_for_group(name, group_name)
+
+    def list_group_skill_permissions(self, group_name: str):
+        return self.skill_group_repo.list_permissions_for_group(group_name)
+
+    def list_skill_groups(self, name: str):
+        """``(group_name, permission)`` for every group grant on ``name``."""
+        return self.skill_group_repo.list_groups_for_resource(name)
+
+    def get_user_skill_group_permission(self, name: str, username: str):
+        """The most permissive grant any of ``username``'s groups holds on ``name`` (resolution)."""
+        return self.skill_group_repo.get_group_permission_for_user_resource(name, username)
+
+    def update_group_skill_permission(self, group_name: str, name: str, permission: str):
+        return self.skill_group_repo.update_group_permission(group_name, name, permission)
+
+    def delete_group_skill_permission(self, group_name: str, name: str):
+        return self.skill_group_repo.revoke_group_permission(group_name, name)
+
     # gateway_model_definition_repo
     def create_gateway_model_definition_permission(self, gateway_name: str, username: str, permission: str):
         return self.gateway_model_definition_repo.grant_permission(gateway_name, username, permission)
@@ -1388,11 +1682,32 @@ class SqlAlchemyStore:
         """List all group permissions in a workspace."""
         return self.workspace_group_permission_repo.list_for_workspace(workspace)
 
+    def list_workspaces_granted_to_user(self, username: str) -> list[str]:
+        """List the workspaces where a user holds a permission directly or through a group.
+
+        Parameters:
+            username: The user.
+
+        Returns:
+            The distinct workspace names, sorted.
+
+        Raises:
+            MlflowException: If the user does not exist.
+        """
+        from mlflow_oidc_auth.repository.utils import get_user
+
+        with self.ManagedSessionMaker() as session:
+            user_id = get_user(session, username).id
+        workspaces = {p.workspace for p in self.workspace_permission_repo.list_for_user(user_id)}
+        for group_id in self.get_groups_ids_for_user(username):
+            workspaces.update(p.workspace for p in self.workspace_group_permission_repo.list_for_group(group_id))
+        return sorted(workspaces)
+
     def wipe_workspace_permissions(self, workspace: str) -> int:
         """Delete every permission recorded for a workspace.
 
         Used for cascade-delete when a workspace is removed: the user and group workspace grants,
-        and the grants on the workspace's registered models, prompts, gateway resources and MCP servers — which
+        and the grants on the workspace's registered models, prompts, gateway resources, MCP servers and skills — which
         would otherwise come back to life on a same-named resource in a workspace later created
         under the same name.
 
@@ -1508,14 +1823,28 @@ class SqlAlchemyStore:
     ) -> list[WorkspaceGroupRegexPermission]:
         """List all group regex workspace permissions (admin view)."""
         with self.ManagedSessionMaker() as session:
+            from mlflow_oidc_auth.db.models import SqlGroup
             from mlflow_oidc_auth.db.models.workspace import (
                 SqlWorkspaceGroupRegexPermission,
             )
 
             from mlflow_oidc_auth.permissions import regex_grant_order
 
-            rows = session.query(SqlWorkspaceGroupRegexPermission).order_by(*regex_grant_order(SqlWorkspaceGroupRegexPermission)).all()
-            return [r.to_mlflow_entity() for r in rows]
+            # One joined statement: the grant row only holds the group's internal id, and the admin
+            # listing must report the group's name.
+            # An outer join, so a grant whose group row is missing still lists (named by its id).
+            rows = (
+                session.query(SqlWorkspaceGroupRegexPermission, SqlGroup.group_name)
+                .outerjoin(SqlGroup, SqlGroup.id == SqlWorkspaceGroupRegexPermission.group_id)
+                .order_by(*regex_grant_order(SqlWorkspaceGroupRegexPermission))
+                .all()
+            )
+            entities = []
+            for row, group_name in rows:
+                entity = row.to_mlflow_entity()
+                entity.group_name = group_name if group_name is not None else str(row.group_id)
+                entities.append(entity)
+            return entities
 
     def update_workspace_group_regex_permission(self, id: int, group_name: str, regex: str, priority: int, permission: str) -> WorkspaceGroupRegexPermission:
         """Update a group regex workspace permission."""
@@ -1584,6 +1913,36 @@ class SqlAlchemyStore:
     def delete_scim_activity_before(self, cutoff: datetime) -> int:
         """Sweep SCIM activity recorded before ``cutoff``. Returns the count."""
         return self._scim_activity_repo().delete_older_than(cutoff)
+
+    def _issue_detection_schedule_repo(self):
+        """Recorded issue-detection schedule writers, created on first use like the SCIM repositories."""
+        repo = getattr(self, "_issue_detection_schedule_repository", None)
+        if repo is None:
+            from mlflow_oidc_auth.repository.issue_detection_schedule import IssueDetectionScheduleRepository
+
+            repo = IssueDetectionScheduleRepository(self.ManagedSessionMaker)
+            self._issue_detection_schedule_repository = repo
+        return repo
+
+    def record_detection_schedule_author(self, experiment_id: str, workspace: Optional[str], author: str, model_fingerprint: str) -> None:
+        """Credit an experiment's stored detection schedule to its writer."""
+        self._issue_detection_schedule_repo().record_author(experiment_id, workspace, author, model_fingerprint)
+
+    def mark_detection_schedule_guard_paused(self, experiment_id: str, workspace: Optional[str], reason: str) -> None:
+        """Record that the schedule guard paused an experiment's detection schedule, and why."""
+        self._issue_detection_schedule_repo().mark_guard_paused(experiment_id, workspace, reason)
+
+    def get_detection_schedule_author(self, experiment_id: str):
+        """The recorded writer of an experiment's detection schedule, or None."""
+        return self._issue_detection_schedule_repo().get(experiment_id)
+
+    def list_detection_schedule_authors(self):
+        """Every recorded detection schedule writer."""
+        return self._issue_detection_schedule_repo().list()
+
+    def delete_detection_schedule_author(self, experiment_id: str) -> None:
+        """Forget an experiment's recorded schedule writer (its schedule tag was deleted)."""
+        self._issue_detection_schedule_repo().delete(experiment_id)
 
     @staticmethod
     def _user_detail(row) -> dict:
@@ -1742,6 +2101,10 @@ class SqlAlchemyStore:
         if revoke_credential:
             kwargs["revoke_tokens"] = True
         self.user_repo.update(username, **kwargs)
+        if active is False:
+            from mlflow_oidc_auth.utils.schedule_guard_signal import notify_schedule_guard
+
+            notify_schedule_guard()
         return self.get_user_detail(username)
 
     def delete_user_with_hook(
@@ -1801,10 +2164,12 @@ class SqlAlchemyStore:
         return self.group_repo.delete_directory_group(group_name, **kwargs)
 
     def list_group_details(self) -> List[dict]:
-        """Every group with its external id and member count, in two column-only statements.
+        """Every group with its external id, member count and whether a directory owns any of it.
 
-        Groups carry no ``managed_by`` of their own — ownership is recorded per membership on
-        ``user_groups`` — so none is reported here.
+        Three column-only statements, none per row. ``directory_managed`` is true when the group's
+        own ``managed_by``, or that of any of its memberships, is not ``manual``: exactly what the
+        ownership guard looks at, so it says whether deleting the group needs ``admin_override``
+        under ``enforce``.
         """
         from sqlalchemy import func
 
@@ -1812,8 +2177,17 @@ class SqlAlchemyStore:
 
         with self.ManagedSessionMaker() as session:
             counts = dict(session.query(SqlUserGroup.group_id, func.count(SqlUserGroup.id)).group_by(SqlUserGroup.group_id).all())
-            rows = session.query(SqlGroup.id, SqlGroup.group_name, SqlGroup.external_id).order_by(SqlGroup.group_name).all()
-            return [{"group_name": r.group_name, "external_id": r.external_id, "member_count": int(counts.get(r.id, 0))} for r in rows]
+            foreign_members = {gid for (gid,) in session.query(SqlUserGroup.group_id).filter(SqlUserGroup.managed_by != "manual").distinct().all()}
+            rows = session.query(SqlGroup.id, SqlGroup.group_name, SqlGroup.external_id, SqlGroup.managed_by).order_by(SqlGroup.group_name).all()
+            return [
+                {
+                    "group_name": r.group_name,
+                    "external_id": r.external_id,
+                    "member_count": int(counts.get(r.id, 0)),
+                    "directory_managed": r.managed_by != "manual" or r.id in foreign_members,
+                }
+                for r in rows
+            ]
 
 
 # ---------------------------------------------------------------------------
@@ -1885,6 +2259,7 @@ _PERMISSION_CUD_METHODS = [
     "update_scorer_permission",
     "delete_scorer_permission",
     "delete_scorer_permissions_for_scorer",
+    "delete_experiment_grant_rows",
     # Scorer permissions (group-scoped)
     "create_group_scorer_permission",
     "update_group_scorer_permission",
@@ -1962,6 +2337,16 @@ _PERMISSION_CUD_METHODS = [
     "create_group_mcp_server_permission",
     "update_group_mcp_server_permission",
     "delete_group_mcp_server_permission",
+    # Skill permissions (user- and group-scoped)
+    "create_skill_permission",
+    "update_skill_permission",
+    "delete_skill_permission",
+    "wipe_skill_permissions",
+    "wipe_skill_permissions_except",
+    "reset_skill_permissions",
+    "create_group_skill_permission",
+    "update_group_skill_permission",
+    "delete_group_skill_permission",
     # Group membership (affects group-scoped permission resolution)
     "set_user_groups",
     "add_user_to_group",

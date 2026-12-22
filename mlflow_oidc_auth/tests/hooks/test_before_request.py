@@ -752,21 +752,17 @@ class TestNewFlaskRouteValidators:
 
         assert BEFORE_REQUEST_VALIDATORS[(INVOKE_SCORER, "POST")] is validate_can_invoke_scorer
 
-    def test_gateway_supported_providers_uses_gateway_proxy_validator(self):
-        """GATEWAY_SUPPORTED_PROVIDERS GET route should use validate_gateway_proxy."""
-        from mlflow_oidc_auth.hooks.before_request import GATEWAY_SUPPORTED_PROVIDERS
-        from mlflow_oidc_auth.validators import validate_gateway_proxy
+    def test_gateway_supported_providers_is_open_to_authenticated_users(self):
+        """GATEWAY_SUPPORTED_PROVIDERS GET lists MLflow's static catalogue; any authenticated user may read it (#496)."""
+        from mlflow_oidc_auth.hooks.before_request import GATEWAY_SUPPORTED_PROVIDERS, _allow_authenticated_gateway_config_read
 
-        assert (GATEWAY_SUPPORTED_PROVIDERS, "GET") in BEFORE_REQUEST_VALIDATORS
-        assert BEFORE_REQUEST_VALIDATORS[(GATEWAY_SUPPORTED_PROVIDERS, "GET")] is validate_gateway_proxy
+        assert BEFORE_REQUEST_VALIDATORS[(GATEWAY_SUPPORTED_PROVIDERS, "GET")] is _allow_authenticated_gateway_config_read
 
-    def test_gateway_supported_models_uses_gateway_proxy_validator(self):
-        """GATEWAY_SUPPORTED_MODELS GET route should use validate_gateway_proxy."""
-        from mlflow_oidc_auth.hooks.before_request import GATEWAY_SUPPORTED_MODELS
-        from mlflow_oidc_auth.validators import validate_gateway_proxy
+    def test_gateway_supported_models_is_open_to_authenticated_users(self):
+        """GATEWAY_SUPPORTED_MODELS GET lists MLflow's static catalogue; any authenticated user may read it (#496)."""
+        from mlflow_oidc_auth.hooks.before_request import GATEWAY_SUPPORTED_MODELS, _allow_authenticated_gateway_config_read
 
-        assert (GATEWAY_SUPPORTED_MODELS, "GET") in BEFORE_REQUEST_VALIDATORS
-        assert BEFORE_REQUEST_VALIDATORS[(GATEWAY_SUPPORTED_MODELS, "GET")] is validate_gateway_proxy
+        assert BEFORE_REQUEST_VALIDATORS[(GATEWAY_SUPPORTED_MODELS, "GET")] is _allow_authenticated_gateway_config_read
 
     def test_gateway_provider_config_get_is_open_to_authenticated_users(self):
         """GATEWAY_PROVIDER_CONFIG GET is a static catalogue; any authenticated user may read it (#366)."""

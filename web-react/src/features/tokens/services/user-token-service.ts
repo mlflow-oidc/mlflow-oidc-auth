@@ -1,13 +1,9 @@
-import { request } from "../../../core/services/api-utils";
+import { apiRequest } from "../../../core/services/typed-http";
 import {
-  fetchPagedList,
+  fetchListPage,
   type ListQuery,
   type PagedResult,
 } from "../../../core/services/paged-list";
-import {
-  DYNAMIC_API_ENDPOINTS,
-  STATIC_API_ENDPOINTS,
-} from "../../../core/configs/api-endpoints";
 import type {
   CreateUserTokenRequest,
   UserToken,
@@ -20,16 +16,6 @@ import type {
  * endpoints.
  */
 export type TokenOwner = string | undefined;
-
-const collectionEndpoint = (owner: TokenOwner): string =>
-  owner === undefined
-    ? STATIC_API_ENDPOINTS.CURRENT_USER_TOKENS
-    : DYNAMIC_API_ENDPOINTS.USER_TOKENS(owner);
-
-const itemEndpoint = (owner: TokenOwner, tokenId: number): string =>
-  owner === undefined
-    ? DYNAMIC_API_ENDPOINTS.CURRENT_USER_TOKEN(tokenId)
-    : DYNAMIC_API_ENDPOINTS.USER_TOKEN(owner, tokenId);
 
 /**
  * One page of an account's API tokens, expired ones included; searched on the token name.
@@ -44,15 +30,23 @@ export async function listUserTokensPage(
   query: ListQuery,
   signal?: AbortSignal,
 ): Promise<PagedResult<UserToken>> {
-  return fetchPagedList<{ tokens?: UserToken[] } | undefined, UserToken>(
-    collectionEndpoint(owner),
-    query,
-    {
-      extract: (body) => body?.tokens ?? [],
-      displayKey: (token) => token.name,
-    },
-    signal,
-  );
+  const options = {
+    extract: (body: { tokens?: UserToken[] } | undefined) => body?.tokens ?? [],
+    displayKey: (token: UserToken) => token.name,
+  };
+  return owner === undefined
+    ? fetchListPage(
+        "/api/2.0/mlflow/users/current/tokens",
+        query,
+        options,
+        signal,
+      )
+    : fetchListPage(
+        "/api/2.0/mlflow/users/{username}/tokens",
+        query,
+        { ...options, path: { username: owner } },
+        signal,
+      );
 }
 
 /**
@@ -66,10 +60,12 @@ export async function createUserToken(
   owner: TokenOwner,
   data: CreateUserTokenRequest,
 ): Promise<UserTokenWithSecret> {
-  return request<UserTokenWithSecret>(collectionEndpoint(owner), {
-    method: "POST",
-    body: JSON.stringify(data),
-  });
+  return owner === undefined
+    ? apiRequest("post", "/api/2.0/mlflow/users/current/tokens", { body: data })
+    : apiRequest("post", "/api/2.0/mlflow/users/{username}/tokens", {
+        path: { username: owner },
+        body: data,
+      });
 }
 
 /**
@@ -82,9 +78,17 @@ export async function deleteUserToken(
   owner: TokenOwner,
   tokenId: number,
 ): Promise<{ deleted: number }> {
-  return request<{ deleted: number }>(itemEndpoint(owner, tokenId), {
-    method: "DELETE",
-  });
+  return owner === undefined
+    ? apiRequest("delete", "/api/2.0/mlflow/users/current/tokens/{token_id}", {
+        path: { token_id: tokenId },
+      })
+    : apiRequest(
+        "delete",
+        "/api/2.0/mlflow/users/{username}/tokens/{token_id}",
+        {
+          path: { username: owner, token_id: tokenId },
+        },
+      );
 }
 
 /**
@@ -96,8 +100,7 @@ export async function deleteUserToken(
 export async function revokeAllUserTokens(
   username: string,
 ): Promise<{ revoked: number }> {
-  return request<{ revoked: number }>(
-    DYNAMIC_API_ENDPOINTS.USER_TOKENS(username),
-    { method: "DELETE" },
-  );
+  return apiRequest("delete", "/api/2.0/mlflow/users/{username}/tokens", {
+    path: { username },
+  });
 }

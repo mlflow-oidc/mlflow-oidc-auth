@@ -390,6 +390,7 @@ ADMIN = "admin@example.com"
 ADMIN_PASSWORD = "scoped-grants-admin"  # not a credential: only ever seeded into a tmp_path database
 ALICE_PASSWORD = "scoped-grants-alice"  # likewise
 USERS_API = "/api/2.0/mlflow/permissions/users"
+EXPERIMENTS_API = "/api/2.0/mlflow/permissions/experiments"
 MODELS_API = "/api/2.0/mlflow/permissions/registered-models"
 GROUPS_API = "/api/2.0/mlflow/permissions/groups"
 
@@ -402,6 +403,7 @@ def api(store, monkeypatch):
     from fastapi.testclient import TestClient
 
     from mlflow_oidc_auth.exceptions import register_exception_handlers
+    from mlflow_oidc_auth.routers.experiment_permissions import experiment_permissions_router
     from mlflow_oidc_auth.routers.group_permissions import group_permissions_router
     from mlflow_oidc_auth.routers.registered_model_permissions import registered_model_permissions_router
     from mlflow_oidc_auth.routers.user_permissions import user_permissions_router
@@ -423,6 +425,7 @@ def api(store, monkeypatch):
     app.include_router(user_permissions_router)
     app.include_router(registered_model_permissions_router)
     app.include_router(group_permissions_router)
+    app.include_router(experiment_permissions_router)
     # The production order: Proxy -> Session -> WorkspaceContext -> Auth -> Permission.
     add_middleware_stack(app)
     return SimpleNamespace(
@@ -585,6 +588,119 @@ class TestAnExperimentIsJudgedInItsOwnWorkspace:
         response = api.alice.post(f"{USERS_API}/{VICTOR}/experiments/7", json={"permission": "READ"}, headers={"X-MLFLOW-WORKSPACE": "team-b"})
 
         assert response.status_code == 200, response.text
+
+
+class TestTheExperimentListAgreesWithTheSingleCheck:
+    """The permission-management experiment list judges in the workspace the request names (issue #480)."""
+
+    @pytest.fixture
+    def listing(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from mlflow_oidc_auth.utils import permissions
+
+        entities = [
+            SimpleNamespace(experiment_id="42", name="exp-42", workspace="default", tags={}),
+            SimpleNamespace(experiment_id="7", name="exp-7", workspace="team-b", tags={}),
+        ]
+        monkeypatch.setattr("mlflow_oidc_auth.routers.experiment_permissions._get_tracking_store", lambda: SimpleNamespace(search_experiments=lambda: entities))
+        monkeypatch.setattr(
+            permissions, "_get_tracking_store", lambda: SimpleNamespace(get_experiment=lambda i: next(e for e in entities if e.experiment_id == i))
+        )
+
+    @staticmethod
+    def _single(workspace):
+        from mlflow_oidc_auth.utils import can_manage_experiment
+
+        with in_workspace(workspace):
+            return {i for i in ("42", "7") if can_manage_experiment(i, ALICE)}
+
+    @pytest.mark.parametrize("default", ["NO_PERMISSIONS", "MANAGE"])
+    def test_a_header_less_list_is_what_the_single_check_allows(self, api, store, listing, monkeypatch, default):
+        monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", default)
+        # MANAGE on both workspaces: neither is a fallback in the workspace a header-less request is served from.
+        store.create_workspace_permission("default", ALICE, "MANAGE")
+        store.create_workspace_permission("team-b", ALICE, "MANAGE")
+        _clear_cache()
+
+        listed = {row["id"] for row in api.alice.get(EXPERIMENTS_API).json()}
+
+        # The served workspace's experiment is what the single check allows; the team-b entity (which a header-less
+        # single check cannot reach) is judged in its own workspace, where alice holds MANAGE, as it always was.
+        expected = {"42"} if default == "MANAGE" else set()
+        assert listed & {"42"} == expected
+        assert self._single(None) & {"42"} == expected
+        assert "7" in listed
+
+    @pytest.mark.parametrize("default", ["READ", "MANAGE"])
+    def test_a_header_less_list_is_empty_without_read_on_the_served_workspace(self, api, store, listing, monkeypatch, default):
+        """A raised global default never names resources of a workspace the caller cannot read."""
+        from types import SimpleNamespace
+
+        monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", default)
+        monkeypatch.setattr("mlflow_oidc_auth.routers.user_permissions.fetch_all_registered_models", lambda: [SimpleNamespace(name="churn", tags={})])
+        store.create_workspace_permission("default", ALICE, "NO_PERMISSIONS")
+        _clear_cache()
+
+        assert api.alice.get(EXPERIMENTS_API).json() == []
+        assert api.alice.get(f"{USERS_API}/{ALICE}/registered-models").json() == []
+
+    def test_a_header_less_list_with_read_on_the_served_workspace_is_capped_by_that_permission(self, api, store, listing, monkeypatch):
+        from types import SimpleNamespace
+
+        monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", "MANAGE")
+        monkeypatch.setattr("mlflow_oidc_auth.routers.user_permissions.fetch_all_registered_models", lambda: [SimpleNamespace(name="churn", tags={})])
+        store.create_workspace_permission("default", ALICE, "READ")
+        _clear_cache()
+
+        assert {row["id"] for row in api.alice.get(EXPERIMENTS_API).json()} == set()  # READ caps the default, as before
+        assert [row["name"] for row in api.alice.get(f"{USERS_API}/{ALICE}/registered-models").json()] == ["churn"]
+
+    def test_the_per_user_gateway_list_is_gated_like_every_other_list(self, api, store, monkeypatch):
+        """Header-less, DEFAULT=READ, no READ on the served workspace: no fallback rows (self branch)."""
+        monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", "READ")
+        monkeypatch.setattr("mlflow_oidc_auth.routers.user_permissions.fetch_all_gateway_endpoints", lambda: [{"name": "ep"}])
+        _clear_cache()
+
+        assert api.alice.get(f"{USERS_API}/{ALICE}/gateways/endpoints").json() == []
+
+        store.create_workspace_permission("default", ALICE, "READ")
+        _clear_cache()
+        assert [row["name"] for row in api.alice.get(f"{USERS_API}/{ALICE}/gateways/endpoints").json()] == ["ep"]
+
+    def test_the_per_user_gateway_list_counts_fallbacks_as_on_main_except_header_less(self, api, store, monkeypatch):
+        from mlflow_oidc_auth.utils import permissions
+
+        counts = {}
+        monkeypatch.setattr(permissions, "_FALLBACK_COUNTS", counts)
+        monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", "READ")
+        monkeypatch.setattr("mlflow_oidc_auth.routers.user_permissions.fetch_all_gateway_endpoints", lambda: [{"name": "ep"}])
+        store.create_workspace_permission("default", ALICE, "READ")
+        store.create_workspace_permission("team-a", ALICE, "EDIT")
+        _clear_cache()
+
+        # Header-less with workspaces on: exempt from the counters.
+        assert [row["name"] for row in api.alice.get(f"{USERS_API}/{ALICE}/gateways/endpoints").json()] == ["ep"]
+        assert counts == {}
+
+        # A request naming a workspace: the workspace permission decides, the row is the same as before.
+        named = api.alice.get(f"{USERS_API}/{ALICE}/gateways/endpoints", headers={"X-MLFLOW-WORKSPACE": "team-a"}).json()
+        assert named == [{"name": "ep", "permission": "EDIT", "kind": "workspace"}]
+
+        # Workspaces off: the list counts the default-permission fallback, as on main.
+        monkeypatch.setattr(config, "MLFLOW_ENABLE_WORKSPACES", False)
+        _clear_cache()
+        assert [row["name"] for row in api.alice.get(f"{USERS_API}/{ALICE}/gateways/endpoints").json()] == ["ep"]
+        assert counts == {"gateway_endpoint": 1}
+
+    def test_a_request_naming_a_workspace_lists_its_experiments(self, api, store, listing, monkeypatch):
+        monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", "NO_PERMISSIONS")
+        store.create_workspace_permission("team-b", ALICE, "MANAGE")
+        _clear_cache()
+
+        listed = {row["id"] for row in api.alice.get(EXPERIMENTS_API, headers={"X-MLFLOW-WORKSPACE": "team-b"}).json()}
+
+        assert listed == {"7"}
 
 
 class TestRenamingAModelThroughTheHook:

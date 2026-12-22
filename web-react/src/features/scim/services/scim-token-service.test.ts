@@ -5,7 +5,6 @@ import {
   revokeScimToken,
 } from "./scim-token-service";
 import * as apiUtils from "../../../core/services/api-utils";
-import { STATIC_API_ENDPOINTS } from "../../../core/configs/api-endpoints";
 
 vi.mock("../../../core/services/api-utils", () => ({
   request: vi.fn(),
@@ -20,7 +19,7 @@ describe("scim-token-service", () => {
     const data = { name: "Entra ID", expires_at: "2027-01-01T00:00:00Z" };
     await createScimToken(data);
     expect(apiUtils.request).toHaveBeenCalledWith(
-      STATIC_API_ENDPOINTS.SCIM_TOKENS_RESOURCE,
+      "/api/2.0/mlflow/scim/tokens",
       expect.objectContaining({
         method: "POST",
         body: JSON.stringify(data),
@@ -32,7 +31,7 @@ describe("scim-token-service", () => {
     const data = { name: "Entra ID" };
     await createScimToken(data);
     expect(apiUtils.request).toHaveBeenCalledWith(
-      STATIC_API_ENDPOINTS.SCIM_TOKENS_RESOURCE,
+      "/api/2.0/mlflow/scim/tokens",
       expect.objectContaining({
         method: "POST",
         body: JSON.stringify(data),

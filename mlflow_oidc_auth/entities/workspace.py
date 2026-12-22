@@ -132,7 +132,10 @@ class WorkspaceRegexPermission(RegexPermissionBase):
 class WorkspaceGroupRegexPermission(RegexPermissionBase):
     """Group-level regex-based workspace permission entity."""
 
-    def __init__(self, id_, regex, priority, group_id, permission):
+    #: The group's name, filled only where the caller joined it (the admin listing); None otherwise.
+    group_name: str | None = None
+
+    def __init__(self, id_, regex, priority, group_id, permission, group_name=None):
         super().__init__(
             id=id_,
             regex=regex,
@@ -140,6 +143,7 @@ class WorkspaceGroupRegexPermission(RegexPermissionBase):
             permission=permission,
             group_id=group_id,
         )
+        self.group_name = group_name
 
     def to_json(self) -> dict:
         return super().to_json()

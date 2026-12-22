@@ -1,4 +1,3 @@
-import { createStaticApiFetcher } from "./create-api-fetcher";
 import { request } from "./api-utils";
 import { apiRequest } from "./typed-http";
 import { withPermissionLevels } from "../../shared/utils/permission-level";
@@ -21,12 +20,13 @@ import type {
 // part of this plugin's contract, so those calls keep their hand-written types. The permission
 // endpoints below are the plugin's and are typed from the generated contract.
 
-export const fetchAllWorkspaces = createStaticApiFetcher<WorkspaceListResponse>(
-  {
-    endpointKey: "ALL_WORKSPACES",
-    responseType: {} as WorkspaceListResponse,
-  },
-);
+export const fetchAllWorkspaces = (
+  signal?: AbortSignal,
+): Promise<WorkspaceListResponse> =>
+  request<WorkspaceListResponse>(STATIC_API_ENDPOINTS.ALL_WORKSPACES, {
+    method: "GET",
+    signal,
+  });
 
 export const fetchWorkspaceUsers = async (
   workspace: string,

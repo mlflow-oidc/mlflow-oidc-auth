@@ -1,6 +1,8 @@
 import { render, screen } from "@testing-library/react";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { RulePreview } from "./rule-preview";
+import type { WorkspaceRuleChange } from "../../../shared/types/entity";
+import { _resetUnknownValueWarningsForTests } from "../../../shared/utils/known-value";
 
 describe("RulePreview", () => {
   it("says so when nothing matches", () => {
@@ -49,5 +51,24 @@ describe("RulePreview", () => {
     );
     expect(container.querySelector("img")).toBeNull();
     expect(screen.getAllByText(hostile)).toHaveLength(2);
+  });
+
+  it("shows an unknown action as its raw text and warns once", () => {
+    _resetUnknownValueWarningsForTests();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const change = {
+      action: "quarantine",
+      group: "team-acme",
+      workspace: "acme",
+      permission: null,
+      reason: null,
+      previous: null,
+      applied: false,
+      rule_id: 1,
+    } as unknown as WorkspaceRuleChange;
+    render(<RulePreview changes={[change, { ...change, group: "other" }]} />);
+    expect(screen.getAllByText("quarantine")).toHaveLength(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 });

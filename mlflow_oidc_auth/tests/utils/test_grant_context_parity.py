@@ -15,7 +15,7 @@ The required negative tests for the refactor live here too:
 
 import random
 import re
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from typing import Callable, Dict
 from unittest.mock import patch
@@ -335,10 +335,20 @@ def _legacy_grants(store, rng: random.Random) -> None:
 
 
 @pytest.fixture
-def world(tmp_path, monkeypatch):
+def real_store():
+    """The store singleton as it is before ``world`` replaces it (the hooks bind it when first imported)."""
+    import mlflow_oidc_auth.store as store_module
+
+    return store_module.store
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch, real_store):
     """A real store, made the singleton, plus a fake tracking store the resolvers both read."""
     import mlflow_oidc_auth.store as store_module
     from mlflow_oidc_auth.sqlalchemy_store import SqlAlchemyStore
+
+    monkeypatch.delenv("MLFLOW_WORKSPACE", raising=False)  # the served workspace is not the environment's
     from mlflow_oidc_auth.utils import permissions
     from mlflow_oidc_auth.utils.workspace_cache import flush_workspace_cache
 
@@ -726,3 +736,426 @@ def test_deleted_user_workspace_grant_does_not_reach_a_recreated_account(world, 
         with as_request("alice", "finance"):
             ctx = load_grant_context("alice", bulk=True)
             assert resolve(ctx, "registered_model", "alpha-1") == PermissionResult(NO_PERMISSIONS, "workspace-deny")
+
+
+# ---------------------------------------------------------------------------
+# Lists agree with single checks (issue #480)
+# ---------------------------------------------------------------------------
+
+
+def _manageable_both_ways(username: str, experiment_id: str):
+    """``{resource: (single check, list/batch decision)}`` for one resource of each batch-covered type.
+
+    The experiment is one of the request's own workspace, as a list of that request holds.
+    """
+    from mlflow_oidc_auth.utils import permissions
+    from mlflow_oidc_auth.utils.batch_permissions import (
+        filter_manageable_experiments,
+        filter_manageable_gateway_endpoints,
+        filter_manageable_gateway_model_definitions,
+        filter_manageable_gateway_secrets,
+        filter_manageable_models,
+        filter_manageable_prompts,
+    )
+
+    name, workspace = EXPERIMENTS[experiment_id]
+    experiment = SimpleNamespace(experiment_id=experiment_id, name=name, workspace=workspace)
+    named = SimpleNamespace(name="alpha-1")
+    return {
+        "experiment": (permissions.can_manage_experiment(experiment_id, username), bool(filter_manageable_experiments(username, [experiment]))),
+        "registered_model": (permissions.can_manage_registered_model("alpha-1", username), bool(filter_manageable_models(username, [named]))),
+        "prompt": (permissions.effective_prompt_permission("alpha-1", username).permission.can_manage, bool(filter_manageable_prompts(username, [named]))),
+        "gateway_endpoint": (
+            permissions.can_manage_gateway_endpoint("alpha-1", username),
+            bool(filter_manageable_gateway_endpoints(username, [{"name": "alpha-1"}])),
+        ),
+        "gateway_secret": (
+            permissions.can_manage_gateway_secret("alpha-1", username),
+            bool(filter_manageable_gateway_secrets(username, [{"secret_name": "alpha-1"}])),
+        ),
+        "gateway_model_definition": (
+            permissions.can_manage_gateway_model_definition("alpha-1", username),
+            bool(filter_manageable_gateway_model_definitions(username, [{"name": "alpha-1"}])),
+        ),
+    }
+
+
+@pytest.mark.parametrize("default", ["NO_PERMISSIONS", "MANAGE"])
+@pytest.mark.parametrize("granted", [True, False])
+def test_header_less_list_matches_single_check(world, default, granted):
+    """A header-less request is judged in the same workspace by every list and its single check.
+
+    MLflow serves such a request from the provider's default workspace ("default" here), which the
+    batch path used to apply the workspace fallback in; the single checks apply none, so a caller
+    with MANAGE on "default" saw a resource in a list that its follow-up action then refused.
+    """
+    store, _ = world
+    store.create_user("alice", "Alice")
+    if granted:
+        store.create_workspace_permission("default", "alice", "MANAGE")
+    store.create_workspace_permission("ws-a", "alice", "MANAGE")
+
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", default),
+        patch("mlflow.utils.workspace_context.get_request_workspace", return_value="default"),
+        as_request("alice", None),
+    ):
+        decisions = _manageable_both_ways("alice", "3")  # in "default", the workspace MLflow serves
+
+    for resource, (single, listed) in decisions.items():
+        # Without READ on the served workspace a list is narrower than the single check (it follows MLflow's
+        # own search); with it, the list is what the single check allows.
+        assert listed == (single and granted), resource
+        # No workspace grant, on "default" or on the experiment's own workspace, is a fallback of a
+        # request that names no workspace: only the global default decides.
+        assert single == (default == "MANAGE"), resource
+
+
+@pytest.mark.parametrize("default", ["READ", "MANAGE"])
+@pytest.mark.parametrize("workspace_grant", [None, "NO_PERMISSIONS"])
+def test_header_less_list_is_empty_without_read_on_the_served_workspace(world, default, workspace_grant):
+    """A raised global default never names resources of a workspace the caller cannot read (as MLflow's search)."""
+    store, _ = world
+    store.create_user("alice", "Alice")
+    if workspace_grant:
+        store.create_workspace_permission("default", "alice", workspace_grant)
+
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", default),
+        as_request("alice", None),
+    ):
+        decisions = _manageable_both_ways("alice", "3")
+
+    assert not any(listed for _, listed in decisions.values()), decisions  # every list, gateway resources included
+
+
+@pytest.mark.parametrize(
+    ("workspace_permission", "default", "expected"),
+    [
+        ("READ", "MANAGE", False),  # capped at the caller's READ on the served workspace, as before: never wider than main
+        ("READ", "NO_PERMISSIONS", False),
+        ("MANAGE", "READ", False),  # capped at the global default
+        ("MANAGE", "MANAGE", True),
+        ("EDIT", "MANAGE", False),
+    ],
+)
+def test_header_less_list_is_the_lower_of_the_default_and_the_served_permission(world, workspace_permission, default, expected):
+    """With READ on the served workspace, an ungranted resource is manageable only if both allow it (every list type)."""
+    store, _ = world
+    store.create_user("alice", "Alice")
+    store.create_workspace_permission("default", "alice", workspace_permission)
+
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", default),
+        as_request("alice", None),
+    ):
+        decisions = _manageable_both_ways("alice", "3")
+
+    for resource, (single, listed) in decisions.items():
+        assert listed is expected, resource
+        assert not listed or single, resource  # a served-workspace row is never listed beyond the single check
+
+
+def test_header_less_list_shows_at_most_the_served_permission(world):
+    from mlflow_oidc_auth.utils.batch_permissions import batch_resolve_model_permissions
+
+    store, _ = world
+    store.create_user("alice", "Alice")
+    store.create_workspace_permission("default", "alice", "READ")
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", "MANAGE"),
+        as_request("alice", None),
+    ):
+        result = batch_resolve_model_permissions("alice", [SimpleNamespace(name="alpha-1")])["alpha-1"]
+    assert (result.kind, result.permission.name) == ("workspace", "READ")
+
+
+@pytest.mark.parametrize("granted", [True, False])
+def test_list_matches_single_check_in_the_workspace_the_request_names(world, granted):
+    """A request that names a workspace is judged in it by lists and single checks alike; without a grant there it stays denied."""
+    store, _ = world
+    store.create_user("alice", "Alice")
+    store.create_workspace_permission("default", "alice", "MANAGE")  # never the workspace of the request
+    if granted:
+        store.create_workspace_permission("ws-b", "alice", "MANAGE")
+
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", "NO_PERMISSIONS"),
+        patch("mlflow.utils.workspace_context.get_request_workspace", return_value="default"),
+        as_request("alice", "ws-b"),
+    ):
+        decisions = _manageable_both_ways("alice", "2")  # in "ws-b", the workspace the request names
+
+    for resource, (single, listed) in decisions.items():
+        assert listed == single, resource
+        # Reached through the grant on ws-b, and only through it; the grant on "default" is not the request's.
+        assert single == granted, resource
+
+
+def test_a_request_naming_a_workspace_gets_the_workspace_fallback_from_every_list(world):
+    """Lists of a request that names a workspace take the workspace's permission: kind "workspace", items listed."""
+    from mlflow_oidc_auth.utils.batch_permissions import (
+        batch_resolve_experiment_permissions,
+        batch_resolve_model_permissions,
+        batch_resolve_prompt_permissions,
+        filter_manageable_models,
+        filter_manageable_prompts,
+    )
+
+    store, _ = world
+    store.create_user("alice", "Alice")
+    store.create_workspace_permission("ws-b", "alice", "MANAGE")
+    named = [SimpleNamespace(name="m-1")]
+    experiments = [SimpleNamespace(experiment_id="2", name="beta-2", workspace="ws-b")]
+
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", "NO_PERMISSIONS"),
+        as_request("alice", "ws-b"),
+    ):
+        kinds = {
+            batch_resolve_experiment_permissions("alice", experiments)["2"].kind,
+            batch_resolve_model_permissions("alice", named)["m-1"].kind,
+            batch_resolve_prompt_permissions("alice", named)["m-1"].kind,
+        }
+        assert filter_manageable_models("alice", named) == named
+        assert filter_manageable_prompts("alice", named) == named
+    assert kinds == {"workspace"}
+
+
+def test_a_workspace_served_from_the_environment_is_the_batch_workspace(world, monkeypatch):
+    """A header-less request MLflow serves from ``MLFLOW_WORKSPACE`` is judged in it, by lists and single checks alike."""
+    store, _ = world
+    store.create_user("alice", "Alice")
+    store.create_workspace_permission("env-ws", "alice", "MANAGE")
+
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", "NO_PERMISSIONS"),
+        patch("mlflow_oidc_auth.bridge.user._environment_served_workspace", return_value="env-ws"),
+        as_request("alice", None),
+    ):
+        decisions = _manageable_both_ways("alice", "3")
+        decisions.pop("experiment")  # the fake tracking store does not model MLflow serving from the variable
+        from mlflow_oidc_auth.utils.batch_permissions import batch_resolve_model_permissions
+
+        kind = batch_resolve_model_permissions("alice", [SimpleNamespace(name="alpha-1")])["alpha-1"].kind
+    assert kind == "workspace"
+    for resource, (single, listed) in decisions.items():
+        assert listed == single, resource
+    assert decisions["registered_model"] == (True, True)
+
+
+@pytest.mark.parametrize(
+    ("workspace_grant", "default", "expected"),
+    [
+        (None, "MANAGE", False),  # cannot read the entity's workspace: never widened by a permissive default
+        ("NO_PERMISSIONS", "MANAGE", False),
+        ("READ", "MANAGE", False),  # the caller's permission on that workspace is its fallback, as before: READ, not MANAGE
+        ("EDIT", "MANAGE", False),  # never the wider global default (main: EDIT)
+        ("MANAGE", "NO_PERMISSIONS", True),
+        ("READ", "NO_PERMISSIONS", False),
+    ],
+)
+def test_header_less_list_judges_an_entity_of_another_workspace_in_its_own_workspace(world, workspace_grant, default, expected):
+    """Header-less, an experiment of "ws-a" (served: "default") needs read on ws-a and takes the caller's permission there (as main)."""
+    from mlflow_oidc_auth.utils.batch_permissions import filter_manageable_experiments
+
+    store, _ = world
+    store.create_user("alice", "Alice")
+    store.create_workspace_permission("default", "alice", "READ")  # the served workspace is readable
+    if workspace_grant:
+        store.create_workspace_permission("ws-a", "alice", workspace_grant)
+    entity = SimpleNamespace(experiment_id="1", name="alpha-1", workspace="ws-a")
+
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", default),
+        as_request("alice", None),
+    ):
+        assert bool(filter_manageable_experiments("alice", [entity])) is expected
+
+
+@pytest.mark.parametrize("kind", ["user", "group", "regex"])
+def test_header_less_list_keeps_explicit_grants_without_read_on_the_served_workspace(world, kind):
+    """Only the global default is gated: a caller's own grant is listed, as the single check allows it (and as main did)."""
+    store, _ = world
+    store.create_user("alice", "Alice")
+    with patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True), as_request("alice", None):
+        if kind == "user":
+            store.create_experiment_permission("3", "alice", "MANAGE")
+            store.create_registered_model_permission("alpha-1", "alice", "MANAGE")
+            store.create_gateway_endpoint_permission("alpha-1", "alice", "MANAGE")
+            store.create_gateway_secret_permission("alpha-1", "alice", "MANAGE")
+            store.create_gateway_model_definition_permission("alpha-1", "alice", "MANAGE")
+            granted = {"experiment", "registered_model", "prompt", "gateway_endpoint", "gateway_secret", "gateway_model_definition"}
+        elif kind == "group":
+            store.populate_groups(["g"])
+            store.set_user_groups("alice", ["g"])
+            store.create_group_experiment_permission("g", "3", "MANAGE")
+            store.create_group_model_permission("g", "alpha-1", "MANAGE")
+            store.create_group_gateway_endpoint_permission("g", "alpha-1", "MANAGE")
+            granted = {"experiment", "registered_model", "prompt", "gateway_endpoint"}
+        else:
+            store.create_experiment_regex_permission(".*", 1, "MANAGE", "alice")
+            store.create_registered_model_regex_permission(".*", 1, "MANAGE", "alice")
+            store.create_prompt_regex_permission(".*", 1, "MANAGE", "alice")
+            store.create_gateway_endpoint_regex_permission(".*", 1, "MANAGE", "alice")
+            granted = {"experiment", "registered_model", "prompt", "gateway_endpoint"}
+
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", "NO_PERMISSIONS"),
+        as_request("alice", None),
+    ):
+        decisions = _manageable_both_ways("alice", "3")  # alice holds no workspace grant at all
+
+    for resource, (single, listed) in decisions.items():
+        assert listed == single, resource
+        if resource in granted:
+            assert listed, resource
+
+
+def test_a_list_does_not_count_default_permission_fallbacks(world, monkeypatch):
+    """A list resolves resources the caller did not name: it records no fallback (single checks do)."""
+    from mlflow_oidc_auth.utils import permissions
+    from mlflow_oidc_auth.utils.batch_permissions import filter_manageable_experiments, filter_manageable_gateway_endpoints, filter_manageable_models
+
+    store, _ = world
+    store.create_user("alice", "Alice")
+    store.create_workspace_permission("default", "alice", "MANAGE")
+    counts = {}
+    monkeypatch.setattr(permissions, "_FALLBACK_COUNTS", counts)
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", "MANAGE"),
+        as_request("alice", None),
+    ):
+        experiments = [SimpleNamespace(experiment_id="3", name="alpha-3", workspace="default")]
+        assert filter_manageable_experiments("alice", experiments)
+        assert filter_manageable_models("alice", [SimpleNamespace(name="alpha-1")])
+        assert filter_manageable_gateway_endpoints("alice", [{"name": "alpha-1"}])
+        assert counts == {}
+
+        assert permissions.can_manage_experiment("3", "alice")
+        assert permissions.can_manage_registered_model("alpha-1", "alice")
+        assert counts == {"experiment": 1, "registered_model": 1}
+
+
+@pytest.mark.parametrize("workspace_permission", [None, "NO_PERMISSIONS", "READ"])
+@pytest.mark.parametrize("served", ["default", "ws-x"])
+def test_the_list_gate_and_the_search_gate_use_the_same_served_workspace(world, real_store, served, workspace_permission, monkeypatch):
+    """``served_scope_denied`` answers as MLflow-search's ``_search_scope_denied`` does, whatever MLflow serves."""
+    import mlflow_oidc_auth.store as store_module
+
+    # The hooks bind the store singleton when first imported: import them with the real singleton in
+    # place, never this test's store, so no later test inherits it.
+    with monkeypatch.context() as patched:
+        patched.setattr(store_module, "store", real_store)
+        from mlflow_oidc_auth.hooks import after_request
+
+    store, _ = world
+    store.create_user("alice", "Alice")
+    if workspace_permission:
+        store.create_workspace_permission(served, "alice", workspace_permission)
+    store.create_workspace_permission("elsewhere", "alice", "MANAGE")
+
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch("mlflow.utils.workspace_context.get_request_workspace", return_value=None if served == "default" else served),
+        as_request("alice", None),
+    ):
+        ctx = load_grant_context("alice", bulk=True)
+        with patch.object(after_request, "_request_grant_context", return_value=ctx):
+            assert ctx.served_scope_denied() == after_request._search_scope_denied("alice") == (workspace_permission != "READ")
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_header_less_list_asks_mlflow_where_an_entity_without_a_workspace_lives(world, found):
+    """An experiment entity naming no workspace is listed only if MLflow finds it in the served workspace (as main)."""
+    from mlflow_oidc_auth.utils.batch_permissions import filter_manageable_experiments
+
+    store, _ = world
+    store.create_user("alice", "Alice")
+    store.create_workspace_permission("default", "alice", "MANAGE")
+    entity = SimpleNamespace(experiment_id="3", name="alpha-3")  # no ``workspace``
+
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", "MANAGE"),
+        patch("mlflow_oidc_auth.utils.permissions._experiment_in_request_workspace", return_value=found) as lookup,
+        as_request("alice", None),
+    ):
+        assert bool(filter_manageable_experiments("alice", [entity])) is found
+    lookup.assert_called_once_with("3")
+
+
+def test_with_workspaces_off_a_list_counts_default_permission_fallbacks_as_before(world, monkeypatch):
+    """Only a header-less list with workspaces on is exempt from the fallback counters."""
+    from mlflow_oidc_auth.utils import permissions
+    from mlflow_oidc_auth.utils.batch_permissions import filter_manageable_models
+
+    store, _ = world
+    store.create_user("alice", "Alice")
+    counts = {}
+    monkeypatch.setattr(permissions, "_FALLBACK_COUNTS", counts)
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", False),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", "MANAGE"),
+        as_request("alice", None),
+    ):
+        assert filter_manageable_models("alice", [SimpleNamespace(name="alpha-1")])
+    assert counts == {"registered_model": 1}
+
+
+@pytest.mark.parametrize("source", ["provider-default", "environment", "padded-environment", "nothing"])
+def test_the_served_workspace_is_the_one_mlflows_search_runs_in(world, monkeypatch, source):
+    """A header-less request reads grants and gates lists in the workspace MLflow's search uses, normalized."""
+    from mlflow.utils.workspace_utils import resolve_entity_workspace_name
+
+    store, _ = world
+    store.create_user("alice", "Alice")
+    expected = {"provider-default": "ws-x", "environment": "ws-x", "padded-environment": "ws-x", "nothing": "default"}[source]
+    store.create_workspace_permission(expected, "alice", "READ")
+    if source == "environment":
+        monkeypatch.setenv("MLFLOW_WORKSPACE", "ws-x")
+    elif source == "padded-environment":
+        monkeypatch.setenv("MLFLOW_WORKSPACE", " ws-x ")
+    provider = patch("mlflow.utils.workspace_context.get_request_workspace", return_value="ws-x") if source == "provider-default" else nullcontext()
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        provider,
+        as_request("alice", None),
+    ):
+        ctx = load_grant_context("alice", bulk=True)
+        assert ctx.served_workspace() == ctx.grant_workspace == resolve_entity_workspace_name(None) == expected
+        assert not ctx.served_scope_denied()
+
+
+def test_gateway_lists_are_deliberately_narrower_than_the_single_check_without_served_read(world):
+    """DEFAULT=MANAGE and no READ on the served workspace: the single check allows, the list omits (never wider than before)."""
+    from mlflow_oidc_auth.utils import permissions
+    from mlflow_oidc_auth.utils.batch_permissions import (
+        filter_manageable_gateway_endpoints,
+        filter_manageable_gateway_model_definitions,
+        filter_manageable_gateway_secrets,
+    )
+
+    store, _ = world
+    store.create_user("alice", "Alice")
+    with (
+        patch.object(config, "MLFLOW_ENABLE_WORKSPACES", True),
+        patch.object(config, "DEFAULT_MLFLOW_PERMISSION", "MANAGE"),
+        as_request("alice", None),
+    ):
+        assert permissions.can_manage_gateway_endpoint("alpha-1", "alice")
+        assert permissions.can_manage_gateway_secret("alpha-1", "alice")
+        assert permissions.can_manage_gateway_model_definition("alpha-1", "alice")
+        assert filter_manageable_gateway_endpoints("alice", [{"name": "alpha-1"}]) == []
+        assert filter_manageable_gateway_secrets("alice", [{"secret_name": "alpha-1"}]) == []
+        assert filter_manageable_gateway_model_definitions("alice", [{"name": "alpha-1"}]) == []

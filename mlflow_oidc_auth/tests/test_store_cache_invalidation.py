@@ -49,6 +49,8 @@ def mock_store():
     store.gateway_model_definition_group_regex_repo = MagicMock()
     store.mcp_server_repo = MagicMock()
     store.mcp_server_group_repo = MagicMock()
+    store.skill_repo = MagicMock()
+    store.skill_group_repo = MagicMock()
     store.workspace_permission_repo = MagicMock()
     store.workspace_group_permission_repo = MagicMock()
     store.workspace_regex_permission_repo = MagicMock()
@@ -219,6 +221,13 @@ class TestCacheInvalidationWiring:
         mock_flush.assert_called_once()
 
 
+class TestExperimentBulkDelete:
+    @patch(FLUSH_PATCH_PATH)
+    def test_delete_experiment_grant_rows_flushes_cache(self, mock_flush, mock_store):
+        mock_store.delete_experiment_grant_rows({})
+        mock_flush.assert_called_once()
+
+
 class TestCacheNotInvalidatedForReadOps:
     """Verify that read-only methods do NOT flush the permission cache."""
 
@@ -332,6 +341,7 @@ class TestComprehensiveCUDCoverage:
             "update_scorer_permission": ("exp1", "scorer1", "user1", "MANAGE"),
             "delete_scorer_permission": ("exp1", "scorer1", "user1"),
             "delete_scorer_permissions_for_scorer": ("exp1", "scorer1"),
+            "delete_experiment_grant_rows": ({},),
             "create_group_scorer_permission": ("group1", "exp1", "scorer1", "READ"),
             "update_group_scorer_permission": ("group1", "exp1", "scorer1", "MANAGE"),
             "delete_group_scorer_permission": ("group1", "exp1", "scorer1"),
@@ -405,6 +415,16 @@ class TestComprehensiveCUDCoverage:
             "create_group_mcp_server_permission": ("group1", "com.example/server", "READ"),
             "update_group_mcp_server_permission": ("group1", "com.example/server", "MANAGE"),
             "delete_group_mcp_server_permission": ("group1", "com.example/server"),
+            # Skills
+            "create_skill_permission": ("@acme/reviewer", "user1", "READ"),
+            "update_skill_permission": ("@acme/reviewer", "user1", "MANAGE"),
+            "delete_skill_permission": ("@acme/reviewer", "user1"),
+            "wipe_skill_permissions": ("@acme/reviewer",),
+            "wipe_skill_permissions_except": ("@acme/reviewer", "user1"),
+            "reset_skill_permissions": (["@acme/reviewer"], "user1"),
+            "create_group_skill_permission": ("group1", "@acme/reviewer", "READ"),
+            "update_group_skill_permission": ("group1", "@acme/reviewer", "MANAGE"),
+            "delete_group_skill_permission": ("group1", "@acme/reviewer"),
             "create_group_gateway_model_definition_permission": (
                 "group1",
                 "model1",

@@ -122,7 +122,7 @@ def _groups(stack, mock_store):
 
 
 def _group_details(stack, mock_store):
-    mock_store.list_group_details.return_value = [{"group_name": n, "external_id": None, "member_count": 0} for n in NAMES]
+    mock_store.list_group_details.return_value = [{"group_name": n, "external_id": None, "member_count": 0, "directory_managed": False} for n in NAMES]
 
 
 def _users(stack, mock_store):

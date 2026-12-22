@@ -14,7 +14,7 @@ from mlflow.protos.databricks_pb2 import RESOURCE_DOES_NOT_EXIST
 from mlflow.store.entities.paged_list import PagedList
 
 from mlflow_oidc_auth.routers import trash as _trash
-from mlflow_oidc_auth.routers.trash import _parse_time_delta
+from mlflow_oidc_auth.trash_cleanup import parse_time_delta as _parse_time_delta
 from mlflow_oidc_auth.tests.contract import checked
 
 # Every handler these tests await directly is wrapped so its JSONResponse - success and the
@@ -1156,7 +1156,7 @@ class TestAdditionalTrashBehaviour:
     def test_parse_time_delta_more_cases(self):
         from mlflow.exceptions import MlflowException
 
-        from mlflow_oidc_auth.routers.trash import _parse_time_delta
+        from mlflow_oidc_auth.trash_cleanup import parse_time_delta as _parse_time_delta
 
         assert _parse_time_delta("1.5h") == int(1.5 * 3600 * 1000)
         assert _parse_time_delta("2d8h5m20s") == int((2 * 24 * 3600 + 8 * 3600 + 5 * 60 + 20) * 1000)
@@ -1463,7 +1463,7 @@ class TestAdditionalTrashBehaviour:
     def test_parse_time_delta_valid_and_invalid(self):
         from mlflow.exceptions import MlflowException
 
-        from mlflow_oidc_auth.routers.trash import _parse_time_delta, _split_csv
+        from mlflow_oidc_auth.trash_cleanup import parse_time_delta as _parse_time_delta, split_csv as _split_csv
 
         # valid
         assert _parse_time_delta("1s") == 1000
@@ -1824,9 +1824,9 @@ class TestCleanupOnTheTrackingStore:
 class TestResolveRunArtifactRepository:
     """Unit coverage for _resolve_run_artifact_repository (#239)."""
 
-    @patch("mlflow_oidc_auth.routers.trash.get_artifact_repository")
+    @patch("mlflow_oidc_auth.trash_cleanup.get_artifact_repository")
     def test_non_proxied_uri_passes_through_unchanged(self, mock_get_artifact_repo):
-        from mlflow_oidc_auth.routers.trash import _resolve_run_artifact_repository
+        from mlflow_oidc_auth.trash_cleanup import resolve_run_artifact_repository as _resolve_run_artifact_repository
 
         mock_get_artifact_repo.return_value = "repo"
         result = _resolve_run_artifact_repository("s3://bucket/exp/run/artifacts")
@@ -1834,13 +1834,13 @@ class TestResolveRunArtifactRepository:
         mock_get_artifact_repo.assert_called_once_with("s3://bucket/exp/run/artifacts")
         assert result == "repo"
 
-    @patch("mlflow_oidc_auth.routers.trash.get_artifact_repository")
+    @patch("mlflow_oidc_auth.trash_cleanup.get_artifact_repository")
     def test_proxied_uri_resolves_against_artifacts_destination(self, mock_get_artifact_repo, monkeypatch):
         import posixpath
 
         from mlflow.server import ARTIFACTS_DESTINATION_ENV_VAR
 
-        from mlflow_oidc_auth.routers.trash import _resolve_run_artifact_repository
+        from mlflow_oidc_auth.trash_cleanup import resolve_run_artifact_repository as _resolve_run_artifact_repository
 
         monkeypatch.setenv(ARTIFACTS_DESTINATION_ENV_VAR, "s3://bucket/dest")
         mock_get_artifact_repo.return_value = "repo"
@@ -1854,14 +1854,14 @@ class TestResolveRunArtifactRepository:
         from mlflow.exceptions import MlflowException
         from mlflow.server import ARTIFACTS_DESTINATION_ENV_VAR
 
-        from mlflow_oidc_auth.routers.trash import _resolve_run_artifact_repository
+        from mlflow_oidc_auth.trash_cleanup import resolve_run_artifact_repository as _resolve_run_artifact_repository
 
         monkeypatch.delenv(ARTIFACTS_DESTINATION_ENV_VAR, raising=False)
 
         with pytest.raises(MlflowException):
             _resolve_run_artifact_repository("mlflow-artifacts:/exp-1/run-1/artifacts")
 
-    @patch("mlflow_oidc_auth.routers.trash.get_artifact_repository")
+    @patch("mlflow_oidc_auth.trash_cleanup.get_artifact_repository")
     def test_proxied_uri_with_no_path_raises_instead_of_resolving_to_destination_root(self, mock_get_artifact_repo, monkeypatch):
         """A `mlflow-artifacts:` URI with no path of its own (e.g. "mlflow-artifacts:/") must
         not silently resolve to the whole --artifacts-destination root - that would treat every
@@ -1870,7 +1870,7 @@ class TestResolveRunArtifactRepository:
         from mlflow.exceptions import MlflowException
         from mlflow.server import ARTIFACTS_DESTINATION_ENV_VAR
 
-        from mlflow_oidc_auth.routers.trash import _resolve_run_artifact_repository
+        from mlflow_oidc_auth.trash_cleanup import resolve_run_artifact_repository as _resolve_run_artifact_repository
 
         monkeypatch.setenv(ARTIFACTS_DESTINATION_ENV_VAR, "s3://bucket/dest")
 

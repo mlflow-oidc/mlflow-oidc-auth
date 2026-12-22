@@ -439,4 +439,4 @@ class TestGroupsAreWrittenAsLoginWritesThem:
             store.has_user.return_value = False
             _mw()._maybe_provision_bearer_user("a@x.com", "tok", {"groups": ["mlflow-users"]})
 
-        apply_rules.assert_called_once_with(["partner:mlflow-users"], source="oidc:partner")
+        apply_rules.assert_called_once_with(["partner:mlflow-users"], source="oidc:partner", create_workspaces=True)

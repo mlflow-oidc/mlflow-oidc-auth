@@ -6,6 +6,8 @@ from mlflow_oidc_auth.validators.experiment import (
     validate_can_read_experiment,
     validate_can_read_experiment_artifact_proxy,
     validate_can_read_experiment_by_name,
+    validate_can_set_experiment_tag,
+    validate_can_delete_experiment_tag,
     validate_can_update_experiment,
     validate_can_update_experiment_artifact_proxy,
     validate_can_read_experiments_from_experiment_ids,
@@ -27,6 +29,7 @@ from mlflow_oidc_auth.validators.registered_model import (
     validate_can_read_trace_artifact,
 )
 from mlflow_oidc_auth.validators.run import (
+    validate_can_create_logged_model,
     validate_can_delete_run,
     validate_can_log_metrics,
     validate_can_update_run_or_logged_model,
@@ -46,6 +49,7 @@ from mlflow_oidc_auth.validators.scorers import (
     validate_can_manage_scorer,
     validate_can_manage_scorer_permission,
     validate_can_update_online_scoring_config,
+    validate_can_update_scorer_tags,
     validate_can_read_online_scoring_configs,
 )
 
@@ -116,7 +120,9 @@ from mlflow_oidc_auth.validators.issue import (
     validate_can_create_issue,
     validate_can_search_issues,
     validate_can_invoke_issue_detection,
+    validate_can_detect_issues,
     validate_can_invoke_genai_evaluate,
+    validate_can_sync_issue_detection_schedule,
 )
 
 from mlflow_oidc_auth.validators.review import (
@@ -141,6 +147,8 @@ from mlflow_oidc_auth.validators.job import (
 __all__ = [
     "validate_can_read_experiment",
     "validate_can_read_experiment_by_name",
+    "validate_can_set_experiment_tag",
+    "validate_can_delete_experiment_tag",
     "validate_can_update_experiment",
     "validate_can_create_experiment",
     "validate_can_delete_experiment",
@@ -165,6 +173,7 @@ __all__ = [
     "validate_can_update_logged_model",
     "validate_can_read_run",
     "validate_can_update_run",
+    "validate_can_create_logged_model",
     "validate_can_delete_run",
     "validate_can_read_metric_history_bulk_interval",
     "validate_can_read_traces_from_experiment_ids",
@@ -226,7 +235,9 @@ __all__ = [
     "validate_can_create_issue",
     "validate_can_search_issues",
     "validate_can_invoke_issue_detection",
+    "validate_can_detect_issues",
     "validate_can_invoke_genai_evaluate",
+    "validate_can_sync_issue_detection_schedule",
     "validate_can_read_label_schema",
     "validate_can_manage_label_schema",
     "validate_can_create_review_queue",
@@ -241,5 +252,6 @@ __all__ = [
     "validate_can_read_job",
     "validate_can_cancel_job",
     "validate_can_update_online_scoring_config",
+    "validate_can_update_scorer_tags",
     "validate_can_read_online_scoring_configs",
 ]

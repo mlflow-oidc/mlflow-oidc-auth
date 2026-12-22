@@ -1,26 +1,20 @@
-import os
-import posixpath
-import re
-import urllib.parse
-import warnings
-from datetime import timedelta
-from typing import Any, Callable, List, Optional, Set
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from mlflow.entities import ViewType
 from mlflow.entities.lifecycle_stage import LifecycleStage
-from mlflow.exceptions import InvalidUrlException, MlflowException
-from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE
+from mlflow.exceptions import MlflowException
 from mlflow.store.artifact.artifact_repository_registry import get_artifact_repository
 from mlflow.tracking import _get_store
-from mlflow.utils.time import get_current_time_millis
 
 from mlflow_oidc_auth.audit import emit_audit_event
 from mlflow_oidc_auth.dependencies import check_admin_permission
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.models.trash import (
+    PermissionSweepResponse,
     TRASH_CLEANUP_ERROR_RESPONSES,
+    TRASH_SWEEP_ERROR_RESPONSES,
     TRASH_ERROR_RESPONSES,
     DeletedExperimentListResponse,
     DeletedRunListResponse,
@@ -28,6 +22,18 @@ from mlflow_oidc_auth.models.trash import (
     RestoredRunResponse,
     TrashCleanupResponse,
 )
+from mlflow_oidc_auth.orphans import experiments_definitively_missing
+from mlflow_oidc_auth.trash_cleanup import (
+    AUDIT_ID_SAMPLE,
+    TrashPorts,
+    cleanup_trash,
+    parse_time_delta,
+    resolve_run_artifact_repository,
+    search_deleted_run_ids,
+    split_csv,
+    sweep_permissions,
+)
+from mlflow_oidc_auth.store import store
 from mlflow_oidc_auth.utils.data_fetching import fetch_all_experiments
 from mlflow_oidc_auth.utils.pagination import NO_PAGE, PageQuery, paginate_with_headers
 
@@ -50,6 +56,8 @@ RUNS = "/runs"
 CLEANUP = "/cleanup"
 RESTORE_EXPERIMENT = f"{EXPERIMENTS}/{{experiment_id}}/restore"
 RESTORE_RUN = f"{RUNS}/{{run_id}}/restore"
+PERMISSIONS_SWEEP = "/permissions/sweep"
+_AUDIT_ID_SAMPLE = AUDIT_ID_SAMPLE
 
 
 @trash_router.get(
@@ -156,10 +164,10 @@ async def list_deleted_runs(
         500 when the runs cannot be read.
     """
     backend_store = _get_store()
-    experiment_filter = _split_csv(experiment_ids)
+    experiment_filter = split_csv(experiment_ids)
 
     try:
-        time_delta = _parse_time_delta(older_than) if older_than else 0
+        time_delta = parse_time_delta(older_than) if older_than else 0
     except MlflowException as e:
         logger.error(f"Invalid time format '{older_than}': {str(e)}")
         return JSONResponse(status_code=400, content={"error": "Invalid time format"})
@@ -172,7 +180,7 @@ async def list_deleted_runs(
         else:
             # Fallback to search without age filtering when the backend lacks _get_deleted_runs. A
             # page that cannot be read fails the listing rather than show part of the trash.
-            run_ids = _search_deleted_run_ids(backend_store, experiment_filter or None)
+            run_ids = search_deleted_run_ids(backend_store, experiment_filter or None, fetch_all_experiments)
 
         runs_payload = []
         for run_id in run_ids:
@@ -221,7 +229,11 @@ async def list_deleted_runs(
         "Permanently deletes entities (experiments, runs) that are in the trash based on specified criteria. "
         "With `run_ids` or `experiment_ids`, only the named runs, and the named experiments with their own runs, are deleted; "
         "with neither, the whole trash is emptied (limited by `older_than` if given). "
-        "The response is 200 even when some named entities were kept: they are listed in `failed_runs` and `failed_experiments`."
+        "The response is 200 even when some named entities were kept: they are listed in `failed_runs` and `failed_experiments`. "
+        "An empty or malformed `older_than` (`older_than=`, `..d`) is a 400 `Invalid time format`; a zero duration such as `0d` is accepted "
+        "deliberately (every trashed entity is old enough), which the `mlflow-oidc-auth trash cleanup` command refuses. "
+        "A run whose artifact location may point outside the run's own root is kept and listed in `failed_runs` as "
+        "`Refused artifact location (...)`."
     ),
 )
 async def permanently_delete_all_trashed_entities(
@@ -270,262 +282,56 @@ async def permanently_delete_all_trashed_entities(
     HTTPException
         403 - If the user does not have admin permissions.
     """
-    try:
-        backend_store = _get_store()
+    result = cleanup_trash(admin_username, older_than=older_than, run_ids=run_ids, experiment_ids=experiment_ids, ports=_ports())
+    return JSONResponse(status_code=result.status_code, content=result.body)
 
-        if not hasattr(backend_store, "_hard_delete_run"):
-            logger.error("Backend store does not support hard deletion of runs")
-            return JSONResponse(
-                status_code=400,
-                content={"error": "Backend store does not support permanent deletion of runs"},
-            )
 
-        skip_experiments = False
-        if not hasattr(backend_store, "_hard_delete_experiment"):
-            warnings.warn(
-                "The backend store does not allow hard-deleting experiments. Experiments will be skipped.",
-                FutureWarning,
-                stacklevel=2,
-            )
-            skip_experiments = True
-            logger.warning("Backend store does not support hard deletion of experiments - skipping experiments")
+@trash_router.post(
+    PERMISSIONS_SWEEP,
+    response_model=PermissionSweepResponse,
+    responses=TRASH_SWEEP_ERROR_RESPONSES,
+    summary="Remove permission rows of experiments that no longer exist",
+    description=(
+        "Finds experiment and scorer grant rows whose experiment id is not in the tracking store (for example after "
+        "`mlflow gc`) and, unless `dry_run` is true, deletes them. An id is removed only when every workspace "
+        "reports it does not exist, in two passes over the same workspace set; any other answer or error keeps it, and it is listed in "
+        "`unresolved_experiments`. The workspaces asked are the ones MLflow lists united with every workspace this plugin records "
+        "grants for; if the listing changes between the passes, nothing is removed by that call. "
+        "A trashed experiment still exists and is kept. Regex grants are patterns and are never touched. `dry_run` defaults to true. "
+        "At most 1000 tracking-store lookups are made per call, over ids in ascending order (numeric when all ids are digits). "
+        "When the budget runs out `truncated` is true and `next_after` is the last id fully decided: call again with `after=<next_after>` "
+        "to continue with the ids after it. "
+        "Only rows that existed when the sweep started are deleted. On stores that reuse experiment ids (SQLite), an id removed by `mlflow gc` "
+        "and already reused by a new experiment looks like an existing experiment, so its stale grants cannot be told apart and are kept: "
+        "run the sweep promptly, or use the cleanup endpoint instead of `mlflow gc`. "
+        "A sweep with `dry_run=false` is refused with 409 when the tracking store reads from a read replica "
+        "(a lagging replica says an experiment that was just created does not exist) and, with workspaces enabled, "
+        "when the workspace store is not MLflow's built-in one (a third-party provider may hide workspaces from the listing); "
+        "a dry run still works and sets `replica_reads` when a replica is configured, since its results may then include false positives."
+    ),
+)
+def sweep_orphaned_experiment_permissions(
+    admin_username: str = Depends(check_admin_permission),
+    dry_run: bool = Query(True, description="Only report what would be removed (default). Pass false to delete."),
+    after: Optional[str] = Query(None, description="Resume cursor: only experiment ids after this one are checked. Pass the previous response's `next_after`."),
+) -> JSONResponse:
+    """Remove grant rows that name experiments the tracking store no longer has.
 
-        # Parse time delta if older_than is provided
-        time_delta = 0
-        if older_than is not None:
-            try:
-                time_delta = _parse_time_delta(older_than)
-            except MlflowException as e:
-                logger.error(f"Invalid time format '{older_than}': {str(e)}")
-                return JSONResponse(status_code=400, content={"error": f"Invalid time format"})
+    Parameters:
+        admin_username: The authenticated admin username (injected by dependency).
+        dry_run: When true (the default) nothing is deleted and no rows are snapshotted. False is refused with 409 when
+            the tracking store reads from a replica or, with workspaces enabled, the workspace store is not MLflow's built-in one.
+        after: The experiment id to resume after (the previous page's ``next_after``); None starts from the beginning.
 
-        # Neither run_ids nor experiment_ids given ("empty trash"): sweep every trashed run and
-        # experiment. Naming either limits the call to what was named, plus the named experiments'
-        # own runs - a trashed run or experiment elsewhere must stay restorable (#484). A parameter
-        # that is present but names nothing (``run_ids=``) deletes nothing; it never empties the
-        # trash. Both sweeps below are driven by this one flag so they cannot disagree.
-        empty_trash = run_ids is None and experiment_ids is None
-        named_experiment_ids = _split_csv(experiment_ids)
-        time_threshold = get_current_time_millis() - time_delta
+    Returns:
+        A ``PermissionSweepResponse`` body; a 409 ``{"error": ...}`` for a deleting sweep that cannot be trusted; a 500 ``{"error": ...}`` when the grant rows cannot be
+        listed or deleted.
 
-        # The named experiments are checked first: it is cheap, and an unknown or active experiment
-        # is the same 404/400 on every store, whatever a later lookup would do.
-        if named_experiment_ids:
-            experiments = []
-            for exp_id in named_experiment_ids:
-                try:
-                    exp = backend_store.get_experiment(exp_id)
-                    experiments.append(exp)
-                except Exception as e:
-                    logger.error(f"Could not fetch experiment {exp_id}: {str(e)}")
-                    return JSONResponse(
-                        status_code=404,
-                        content={"error": f"Experiment {exp_id} not found"},
-                    )
-
-            # Ensure experiments are deleted
-            active_experiment_ids = [e.experiment_id for e in experiments if e.lifecycle_stage != LifecycleStage.DELETED]
-            if active_experiment_ids:
-                return JSONResponse(
-                    status_code=400,
-                    content={"error": f"Experiments {active_experiment_ids} are not in deleted lifecycle stage"},
-                )
-
-            # Check age requirements
-            if older_than:
-                non_old_experiment_ids = [e.experiment_id for e in experiments if e.last_update_time is None or e.last_update_time >= time_threshold]
-                if non_old_experiment_ids:
-                    return JSONResponse(
-                        status_code=400,
-                        content={"error": f"Experiments {non_old_experiment_ids} are not older than {older_than}"},
-                    )
-
-        # Get deleted runs that match the time criteria: the empty-trash candidates, and the age
-        # check below. Neither is needed otherwise, so the scan over every trashed run is skipped.
-        # Without it the call cannot tell which runs to empty or which are old enough, so it stops
-        # before deleting anything rather than report every run as "not older than" or empty only
-        # part of the trash.
-        deleted_run_ids_older_than: Set[str] = set()
-        if empty_trash or older_than:
-            if hasattr(backend_store, "_get_deleted_runs"):
-                try:
-                    deleted_run_ids_older_than = set(backend_store._get_deleted_runs(older_than=time_delta))
-                except Exception:
-                    logger.exception("Could not fetch deleted runs by time criteria")
-                    raise _CandidateLookupError("Failed to retrieve deleted runs")
-            elif older_than:
-                # Without _get_deleted_runs a run's deletion time cannot be read at all.
-                return JSONResponse(
-                    status_code=400,
-                    content={"error": "Backend store does not support older_than for runs"},
-                )
-            else:
-                # Same fallback as listing deleted runs: every experiment's deleted runs.
-                deleted_run_ids_older_than = set(_search_deleted_run_ids(backend_store, None))
-
-        target_run_ids = list(deleted_run_ids_older_than) if empty_trash else _split_csv(run_ids)
-
-        # Handle experiment deletion
-        target_experiment_ids: List[str] = []
-        failed_experiments: List[dict] = []
-        if named_experiment_ids:
-            candidate_experiment_ids = named_experiment_ids
-        elif empty_trash:
-            # Sweep every deleted experiment. When run_ids is given without experiment_ids (e.g. the
-            # UI's "delete selected runs"), there is none - the caller asked for specific runs only.
-            filter_string = f"last_update_time < {time_threshold}" if older_than else None
-            experiment_list = _fetch_all_pages(
-                lambda token: backend_store.search_experiments(view_type=ViewType.DELETED_ONLY, filter_string=filter_string, page_token=token),
-                "Failed to retrieve deleted experiments",
-            )
-            candidate_experiment_ids = [exp.experiment_id for exp in experiment_list]
-        else:
-            candidate_experiment_ids = []
-
-        if skip_experiments:
-            # Neither these experiments nor their runs are touched: report them rather than answer as
-            # if they were deleted, whether they were named or found by emptying the trash.
-            failed_experiments = [{"experiment_id": exp_id, "error": "Store cannot permanently delete experiments"} for exp_id in candidate_experiment_ids]
-        else:
-            target_experiment_ids = candidate_experiment_ids
-
-        # Get runs from target experiments
-        if target_experiment_ids:
-            target_run_ids.extend(_search_deleted_run_ids(backend_store, target_experiment_ids))
-
-        # Delete runs
-        deleted_runs = []
-        failed_runs = []
-
-        for run_id in set(target_run_ids):
-            try:
-                run = backend_store.get_run(run_id)
-
-                # Validate run is deleted
-                if run.info.lifecycle_stage != LifecycleStage.DELETED:
-                    failed_runs.append(
-                        {
-                            "run_id": run_id,
-                            "error": "Run is not in deleted lifecycle stage",
-                        }
-                    )
-                    continue
-
-                # Check age requirement
-                if older_than and run_id not in deleted_run_ids_older_than:
-                    failed_runs.append(
-                        {
-                            "run_id": run_id,
-                            "error": f"Run is not older than {older_than}",
-                        }
-                    )
-                    continue
-
-                # Delete artifacts. Resolve proxied `mlflow-artifacts:` URIs to this server's
-                # configured artifact destination first (see _resolve_run_artifact_repository) so
-                # that hard-deleting the run's metadata does not orphan artifacts we never
-                # actually removed.
-                try:
-                    artifact_repo = _resolve_run_artifact_repository(run.info.artifact_uri)
-                    artifact_repo.delete_artifacts()
-                except InvalidUrlException as e:
-                    # The artifact URI itself is malformed or uses an unsupported scheme, so
-                    # there is no storage location to act on - matches `mlflow gc`'s own
-                    # behavior of bypassing artifact deletion and continuing.
-                    logger.warning(f"Could not delete artifacts for run {run_id}: {str(e)}")
-                except Exception as e:
-                    # A real resolution or deletion failure: the artifacts may still exist.
-                    # Fail safe by keeping the run's metadata and reporting the failure instead
-                    # of hard-deleting a run whose artifacts were not actually removed.
-                    logger.error(f"Error deleting artifacts for run {run_id}: {str(e)}")
-                    failed_runs.append({"run_id": run_id, "error": "Failed to delete artifacts"})
-                    continue
-
-                # Hard delete the run
-                backend_store._hard_delete_run(run_id)
-                deleted_runs.append(run_id)
-                logger.info(f"Permanently deleted run {run_id}")
-
-            except Exception as e:
-                logger.error(f"Error deleting run {run_id}: {str(e)}")
-                # The client gets a fixed, classified message; the exception text stays in the
-                # server log above because it can carry store or storage internals.
-                not_found = isinstance(e, MlflowException) and e.error_code == "RESOURCE_DOES_NOT_EXIST"
-                failed_runs.append({"run_id": run_id, "error": "Run not found" if not_found else "Failed to delete run"})
-
-        # Delete experiments
-        deleted_experiments = []
-
-        if not skip_experiments:
-            for experiment_id in target_experiment_ids:
-                # A run can be kept above for many reasons (artifact deletion failure, age
-                # requirement not met, wrong lifecycle stage, or a get_run error). Rather than track every one of those paths individually, check
-                # directly, right before hard-deleting the experiment, whether it still owns
-                # any run at all: MLflow's SqlRun -> SqlExperiment relationship cascades on
-                # delete, so hard-deleting an experiment that still has a run - kept for any
-                # reason - would delete that run's metadata along with it.
-                try:
-                    remaining_runs = backend_store.search_runs(
-                        experiment_ids=[experiment_id],
-                        filter_string="",
-                        run_view_type=ViewType.ALL,
-                        max_results=1,
-                    )
-                except Exception as e:
-                    # Can't confirm the experiment has no runs left - fail safe and skip it
-                    # rather than risk cascading a hard delete onto a run we never checked.
-                    logger.error(f"Could not verify experiment {experiment_id} has no remaining runs: {str(e)}")
-                    failed_experiments.append({"experiment_id": experiment_id, "error": "Could not verify no runs remain"})
-                    continue
-
-                if remaining_runs:
-                    logger.warning(f"Skipping hard delete of experiment {experiment_id}: run(s) remain")
-                    failed_experiments.append({"experiment_id": experiment_id, "error": "Run(s) remain in this experiment"})
-                    continue
-
-                try:
-                    backend_store._hard_delete_experiment(experiment_id)
-                    deleted_experiments.append(experiment_id)
-                    logger.info(f"Permanently deleted experiment {experiment_id}")
-                except Exception as e:
-                    logger.error(f"Error deleting experiment {experiment_id}: {str(e)}")
-                    failed_experiments.append({"experiment_id": experiment_id, "error": "Failed to delete experiment"})
-
-        # Prepare response
-        response_data = {
-            "deleted_runs": deleted_runs,
-            "deleted_experiments": deleted_experiments,
-            "total_deleted_runs": len(deleted_runs),
-            "total_deleted_experiments": len(deleted_experiments),
-        }
-
-        if failed_runs:
-            response_data["failed_runs"] = failed_runs
-
-        if failed_experiments:
-            response_data["failed_experiments"] = failed_experiments
-
-        logger.info(f"Admin user '{admin_username}' completed cleanup: " f"{len(deleted_runs)} runs, {len(deleted_experiments)} experiments deleted")
-
-        emit_audit_event(
-            "trash.cleanup",
-            admin_username,
-            resource_type="trash",
-            detail={
-                "deleted_runs_count": len(deleted_runs),
-                "deleted_experiments_count": len(deleted_experiments),
-                "older_than": older_than,
-            },
-        )
-
-        return JSONResponse(content=response_data)
-
-    except _CandidateLookupError as e:
-        # Raised before anything was deleted.
-        return JSONResponse(status_code=500, content={"error": e.message})
-    except Exception:
-        logger.exception("Error in cleanup operation for admin %s", admin_username)
-        return JSONResponse(status_code=500, content={"error": "Cleanup operation failed"})
+    Raises:
+        Nothing: failures are returned as the 500 body.
+    """
+    result = sweep_permissions(admin_username, dry_run=dry_run, after=after, ports=_ports())
+    return JSONResponse(status_code=result.status_code, content=result.body)
 
 
 @trash_router.post(
@@ -643,173 +449,14 @@ async def restore_run(
         raise HTTPException(status_code=500, detail="Failed to restore run")
 
 
-def _resolve_run_artifact_repository(artifact_uri: str):
-    """
-    Resolve the artifact repository backing a run's artifact root, translating a proxied
-    ``mlflow-artifacts:`` URI to this server's configured artifact destination.
-
-    A run's ``artifact_uri`` uses the ``mlflow-artifacts`` scheme when the tracking server
-    serves artifacts itself (``mlflow server --serve-artifacts``): the real storage location
-    (e.g. ``s3://bucket/...``) is rewritten to ``mlflow-artifacts:/<path>`` and resolved back
-    to the real location at request time using the server's ``--artifacts-destination`` root.
-    ``get_artifact_repository`` alone cannot do this translation here: it falls back to
-    resolving ``mlflow-artifacts:`` relative to the process-global tracking URI, which inside
-    this server process is the backend-store URI (a database), not an HTTP(S) endpoint, so it
-    raises. Resolve it the same way ``mlflow.server.handlers`` does when it serves or deletes
-    proxied artifacts instead.
-
-    Parameters
-    ----------
-    artifact_uri : str
-        The run's artifact root URI, as returned by the backend store.
-
-    Returns
-    -------
-    ArtifactRepository
-        The repository backing the run's real artifact storage location.
-
-    Raises
-    ------
-    MlflowException
-        If ``artifact_uri`` uses the ``mlflow-artifacts`` scheme but this server has no
-        ``--artifacts-destination`` configured, so the real storage location is unknown, or if
-        it has no path component of its own, so it cannot be mapped to anything narrower than
-        the whole ``--artifacts-destination`` root.
-    """
-    if urllib.parse.urlparse(artifact_uri).scheme != "mlflow-artifacts":
-        return get_artifact_repository(artifact_uri)
-
-    from mlflow.server import ARTIFACTS_DESTINATION_ENV_VAR
-    from mlflow.server.handlers import _get_proxied_run_artifact_destination_path
-
-    destination_root = os.environ.get(ARTIFACTS_DESTINATION_ENV_VAR)
-    if not destination_root:
-        raise MlflowException(
-            f"Cannot resolve proxied artifact URI '{artifact_uri}': this server is not "
-            "configured with --artifacts-destination, so the underlying storage location "
-            "for proxied artifacts is unknown.",
-            error_code=INVALID_PARAMETER_VALUE,
-        )
-
-    relative_path = _get_proxied_run_artifact_destination_path(artifact_uri)
-    if not relative_path:
-        # An empty relative path means the URI names no location under the destination root at
-        # all (e.g. "mlflow-artifacts:/" or "mlflow-artifacts://host"). Falling back to the
-        # destination root itself would treat every other run's artifacts under it as this
-        # run's own - raise instead so the run is kept rather than deleting unrelated artifacts.
-        raise MlflowException(
-            f"Cannot resolve proxied artifact URI '{artifact_uri}': it has no path component, "
-            "so it cannot be mapped to a location under --artifacts-destination without "
-            "resolving to the destination root itself.",
-            error_code=INVALID_PARAMETER_VALUE,
-        )
-
-    resolved_uri = posixpath.join(destination_root, relative_path)
-    return get_artifact_repository(resolved_uri)
-
-
-def _parse_time_delta(older_than: str) -> int:
-    """
-    Parse time delta string (e.g., '1d2h3m4s') and return milliseconds.
-
-    Parameters:
-    -----------
-    older_than : str
-        Time string in format #d#h#m#s
-
-    Returns:
-    --------
-    int
-        Time delta in milliseconds
-
-    Raises:
-    -------
-    MlflowException
-        If the time format is invalid
-    """
-    regex = re.compile(r"^((?P<days>[\.\d]+?)d)?((?P<hours>[\.\d]+?)h)?((?P<minutes>[\.\d]+?)m)" r"?((?P<seconds>[\.\d]+?)s)?$")
-    parts = regex.match(older_than)
-    if parts is None:
-        raise MlflowException(
-            f"Could not parse any time information from '{older_than}'. " "Examples of valid strings: '8h', '2d8h5m20s', '2m4s'",
-            error_code=INVALID_PARAMETER_VALUE,
-        )
-    time_params = {name: float(param) for name, param in parts.groupdict().items() if param}
-    time_delta = int(timedelta(**time_params).total_seconds() * 1000)
-    return time_delta
-
-
-def _split_csv(raw: Optional[str]) -> List[str]:
-    """Split a comma-separated query parameter into trimmed, non-empty, distinct values, in order."""
-    if not raw:
-        return []
-    return list(dict.fromkeys(value.strip() for value in raw.split(",") if value.strip()))
-
-
-class _CandidateLookupError(Exception):
-    """A lookup of cleanup candidates failed; ``message`` is the client-facing reason."""
-
-    def __init__(self, message: str) -> None:
-        super().__init__(message)
-        self.message = message
-
-
-def _fetch_all_pages(fetch_page: Callable[[Optional[str]], Any], error: str) -> List[Any]:
-    """Collect every page of a paged store search.
-
-    Parameters:
-        fetch_page: Returns the page for a page token (None for the first page).
-        error: The client-facing reason if the pages cannot all be fetched.
-
-    Returns:
-        The items of every page, in order.
-
-    Raises:
-        _CandidateLookupError: With ``error``, when a page fails or the store hands back a page
-            token it already gave - a partial list must never be taken for the whole.
-    """
-    items: List[Any] = []
-    seen_tokens: Set[str] = set()
-    token = None
-    while True:
-        try:
-            page = fetch_page(token)
-        except Exception:
-            logger.exception(error)
-            raise _CandidateLookupError(error)
-        items.extend(page)
-        # Only a real page token continues; anything else (a store that pages differently) ends
-        # the search.
-        token = getattr(page, "token", None)
-        if not isinstance(token, str) or not token:
-            return items
-        if token in seen_tokens:
-            logger.error(f"{error}: the store repeated a page token")
-            raise _CandidateLookupError(error)
-        seen_tokens.add(token)
-
-
-def _search_deleted_run_ids(backend_store: Any, experiment_ids: Optional[List[str]]) -> List[str]:
-    """The ids of the deleted runs of ``experiment_ids``, or of every experiment when None.
-
-    Raises:
-        _CandidateLookupError: When the experiments or any page of runs cannot be read.
-    """
-    if experiment_ids is None:
-        try:
-            experiment_ids = [exp.experiment_id for exp in fetch_all_experiments(view_type=ViewType.ALL)]
-        except Exception:
-            logger.exception("Could not list experiments")
-            raise _CandidateLookupError("Failed to retrieve deleted runs")
-    if not experiment_ids:
-        return []
-    runs = _fetch_all_pages(
-        lambda token: backend_store.search_runs(
-            experiment_ids=experiment_ids,
-            filter_string="",
-            run_view_type=ViewType.DELETED_ONLY,
-            page_token=token,
-        ),
-        "Failed to retrieve deleted runs",
+def _ports() -> TrashPorts:
+    """The collaborators of a trash operation, read from this module's names at call time."""
+    return TrashPorts(
+        get_backend_store=_get_store,
+        auth_store=store,
+        resolve_artifact_repository=lambda uri: resolve_run_artifact_repository(uri, get_artifact_repository),
+        search_deleted_run_ids=lambda backend_store, experiment_ids: search_deleted_run_ids(backend_store, experiment_ids, fetch_all_experiments),
+        emit=emit_audit_event,
+        definitively_missing=experiments_definitively_missing,
+        audit_id_sample=_AUDIT_ID_SAMPLE,
     )
-    return [run.info.run_id for run in runs]

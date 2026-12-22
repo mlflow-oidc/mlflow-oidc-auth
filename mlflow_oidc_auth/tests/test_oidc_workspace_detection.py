@@ -1,300 +1,261 @@
-"""Tests for OIDC workspace detection in _process_oidc_callback_fastapi().
+"""Workspace detection at login: ``_assign_login_workspaces`` in ``routers/auth.py``.
 
-Verifies:
-- Workspace detection disabled when MLFLOW_ENABLE_WORKSPACES=False
-- Plugin-based workspace detection via OIDC_WORKSPACE_DETECTION_PLUGIN
-- JWT claim fallback via OIDC_WORKSPACE_CLAIM_NAME
-- Auto-assign workspace membership via store.create_workspace_permission
-- Idempotent handling of existing permissions
-- Plugin error resilience (warning logged, login continues)
+Verifies, against the real function:
+- Plugin-based workspace detection via OIDC_WORKSPACE_DETECTION_PLUGIN (and only it, when set)
+- Claim fallback via OIDC_WORKSPACE_CLAIM_NAME: one string, or a list, each name once
+- Assignment via store.create_workspace_permission, only on a workspace that exists
+- Idempotent handling of existing permissions; other failures warned about
+- Plugin error resilience: the warning names the error type only, the login continues
 """
 
-from types import ModuleType
+import asyncio
+import sys
+import threading
+from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+import pytest
+from mlflow.exceptions import MlflowException
+from mlflow.protos.databricks_pb2 import RESOURCE_ALREADY_EXISTS
+
+from mlflow_oidc_auth.routers import auth as auth_router
+
+PLUGIN = "mlflow_oidc_auth_test_workspace_plugin"
 
 
-def _make_config(**overrides):
-    """Build a mock config object with defaults for workspace detection tests."""
-    cfg = MagicMock()
-    cfg.MLFLOW_ENABLE_WORKSPACES = overrides.get("MLFLOW_ENABLE_WORKSPACES", True)
-    cfg.OIDC_WORKSPACE_DETECTION_PLUGIN = overrides.get("OIDC_WORKSPACE_DETECTION_PLUGIN", None)
-    cfg.OIDC_WORKSPACE_CLAIM_NAME = overrides.get("OIDC_WORKSPACE_CLAIM_NAME", "workspace")
-    cfg.OIDC_WORKSPACE_DEFAULT_PERMISSION = overrides.get("OIDC_WORKSPACE_DEFAULT_PERMISSION", "NO_PERMISSIONS")
-    cfg.OIDC_GROUP_DETECTION_PLUGIN = overrides.get("OIDC_GROUP_DETECTION_PLUGIN", None)
-    cfg.OIDC_GROUPS_ATTRIBUTE = overrides.get("OIDC_GROUPS_ATTRIBUTE", "groups")
-    cfg.OIDC_GROUP_NAME = overrides.get("OIDC_GROUP_NAME", ["mlflow"])
-    cfg.OIDC_ADMIN_GROUP_NAME = overrides.get("OIDC_ADMIN_GROUP_NAME", ["mlflow-admin"])
-    cfg.DEFAULT_LANDING_PAGE_IS_PERMISSIONS = True
-    cfg.OIDC_PROVIDER_DISPLAY_NAME = "Test OIDC"
-    cfg.OIDC_REDIRECT_URI = None
-    return cfg
+@pytest.fixture
+def assigned(monkeypatch):
+    """Every workspace exists; returns the ``create_workspace_permission`` mock."""
+    from mlflow.server import handlers
+
+    import mlflow_oidc_auth.store as store_module
+
+    monkeypatch.setattr(handlers, "_get_workspace_store", lambda *a, **k: SimpleNamespace(get_workspace=lambda name: SimpleNamespace(name=name)))
+    plugin_store = MagicMock()
+    monkeypatch.setattr(store_module, "store", plugin_store)
+    for name, value in {
+        "OIDC_WORKSPACE_DETECTION_PLUGIN": None,
+        "OIDC_WORKSPACE_CLAIM_NAME": "workspace",
+        "OIDC_WORKSPACE_DEFAULT_PERMISSION": "NO_PERMISSIONS",
+        "OIDC_WORKSPACE_AUTO_CREATE_LIMIT": 10,
+    }.items():
+        monkeypatch.setattr(auth_router.config, name, value, raising=False)
+    return plugin_store.create_workspace_permission
 
 
-def _run_workspace_detection(
-    *,
-    config_overrides: dict | None = None,
-    userinfo: dict | None = None,
-    access_token: str = "tok-123",
-    plugin_module: ModuleType | None = None,
-    plugin_raises: Exception | None = None,
-    store_side_effect=None,
-):
-    """
-    Exercise the workspace-detection section of _process_oidc_callback_fastapi()
-    by extracting only the workspace logic into a controlled test harness.
-
-    Returns (mock_store, mock_logger) for assertions.
-    """
-    import importlib as real_importlib
-
-    cfg = _make_config(**(config_overrides or {}))
-    if userinfo is None:
-        userinfo = {
-            "email": "alice@example.com",
-            "name": "Alice",
-            "groups": ["mlflow"],
-        }
-
-    email = userinfo.get("email", "alice@example.com")
-    mock_store = MagicMock()
-    if store_side_effect:
-        mock_store.create_workspace_permission.side_effect = store_side_effect
-    mock_logger = MagicMock()
-
-    # Simulate the workspace-detection block from auth.py
-    config = cfg
-    logger = mock_logger
-
-    if config.MLFLOW_ENABLE_WORKSPACES:
-        user_workspaces: list[str] = []
-        if config.OIDC_WORKSPACE_DETECTION_PLUGIN:
-            try:
-                if plugin_raises:
-                    raise plugin_raises
-                assert plugin_module is not None
-                user_workspaces = plugin_module.get_user_workspaces(access_token)
-            except Exception as ws_plugin_err:
-                logger.warning(f"Workspace detection plugin error: {ws_plugin_err}")
-        else:
-            # JWT claim fallback
-            claim_value = userinfo.get(config.OIDC_WORKSPACE_CLAIM_NAME, [])
-            if isinstance(claim_value, str):
-                user_workspaces = [claim_value]
-            elif isinstance(claim_value, list):
-                user_workspaces = [str(w) for w in claim_value]
-
-        # Auto-assign workspace memberships
-        ws_store = mock_store
-        for ws_name in user_workspaces:
-            if not ws_name:
-                continue
-            try:
-                ws_store.create_workspace_permission(
-                    ws_name,
-                    email.lower(),
-                    config.OIDC_WORKSPACE_DEFAULT_PERMISSION,
-                )
-                logger.info(f"Auto-assigned user {email} to workspace '{ws_name}' with {config.OIDC_WORKSPACE_DEFAULT_PERMISSION}")
-            except Exception:
-                logger.debug(f"Workspace permission already exists for {email} in '{ws_name}'")
-
-    return mock_store, mock_logger
+@pytest.fixture
+def plugin(monkeypatch):
+    module = ModuleType(PLUGIN)
+    module.get_user_workspaces = MagicMock(return_value=["ws-alpha", "ws-beta"])
+    monkeypatch.setitem(sys.modules, PLUGIN, module)
+    monkeypatch.setattr(auth_router.config, "OIDC_WORKSPACE_DETECTION_PLUGIN", PLUGIN, raising=False)
+    return module
 
 
-# ---------------------------------------------------------------------------
-# Tests
-# ---------------------------------------------------------------------------
-
-
-class TestWorkspaceDetectionDisabled:
-    """When MLFLOW_ENABLE_WORKSPACES=False, no workspace detection occurs."""
-
-    def test_no_store_calls_when_workspaces_disabled(self):
-        """No store calls should be made when workspaces are disabled."""
-        mock_store, _ = _run_workspace_detection(
-            config_overrides={"MLFLOW_ENABLE_WORKSPACES": False},
-            userinfo={
-                "email": "alice@example.com",
-                "name": "Alice",
-                "groups": ["mlflow"],
-                "workspace": ["ws-1"],
-            },
-        )
-        mock_store.create_workspace_permission.assert_not_called()
+def _assign(userinfo=None, access_token="tok-123", username="alice@example.com"):
+    """As the OIDC callback does it: the plugin (when configured) off the event loop first, then the assignment."""
+    detected = None
+    if auth_router.config.OIDC_WORKSPACE_DETECTION_PLUGIN:
+        detected = asyncio.run(auth_router._detect_login_workspaces(access_token))
+    auth_router._assign_login_workspaces(userinfo or {}, detected, username, actor="oidc:default")
 
 
 class TestWorkspaceDetectionPlugin:
-    """Plugin-based workspace detection via OIDC_WORKSPACE_DETECTION_PLUGIN."""
+    def test_plugin_called_with_access_token(self, assigned, plugin):
+        _assign({"workspace": ["ignored"]}, access_token="my-token")
 
-    def test_plugin_called_with_access_token(self):
-        """When plugin is configured, calls get_user_workspaces(access_token)."""
-        plugin_mod = MagicMock()
-        plugin_mod.get_user_workspaces.return_value = ["ws-alpha", "ws-beta"]
+        plugin.get_user_workspaces.assert_called_once_with("my-token")
+        assert [c.args for c in assigned.call_args_list] == [
+            ("ws-alpha", "alice@example.com", "NO_PERMISSIONS"),
+            ("ws-beta", "alice@example.com", "NO_PERMISSIONS"),
+        ]
 
-        mock_store, _ = _run_workspace_detection(
-            config_overrides={"OIDC_WORKSPACE_DETECTION_PLUGIN": "my_ws_plugin"},
-            plugin_module=plugin_mod,
-            access_token="my-token",
-        )
+    def test_without_an_access_token_the_plugin_assigns_nothing_and_the_claim_is_not_used(self, assigned, plugin):
+        _assign({"workspace": ["claimed"]}, access_token=None)
 
-        plugin_mod.get_user_workspaces.assert_called_once_with("my-token")
-        assert mock_store.create_workspace_permission.call_count == 2
-        mock_store.create_workspace_permission.assert_any_call("ws-alpha", "alice@example.com", "NO_PERMISSIONS")
-        mock_store.create_workspace_permission.assert_any_call("ws-beta", "alice@example.com", "NO_PERMISSIONS")
+        plugin.get_user_workspaces.assert_not_called()
+        assigned.assert_not_called()
 
-    def test_plugin_error_logged_as_warning(self):
-        """Plugin errors are logged as warnings and don't prevent login."""
-        mock_store, mock_logger = _run_workspace_detection(
-            config_overrides={"OIDC_WORKSPACE_DETECTION_PLUGIN": "broken_plugin"},
-            plugin_raises=ImportError("module not found"),
-        )
+    def test_plugin_error_logged_as_a_warning_without_its_message(self, assigned, plugin, caplog):
+        plugin.get_user_workspaces.side_effect = ValueError("bad token tok-123")
 
-        mock_logger.warning.assert_called_once()
-        assert "Workspace detection plugin error" in mock_logger.warning.call_args[0][0]
-        # No store calls because plugin failed
-        mock_store.create_workspace_permission.assert_not_called()
+        with caplog.at_level("WARNING"):
+            _assign()
+
+        assigned.assert_not_called()
+        [record] = [r for r in caplog.records if "Workspace detection plugin error" in r.getMessage()]
+        assert "ValueError" in record.getMessage() and "tok-123" not in record.getMessage()
+
+    def test_a_plugin_returning_one_string_is_one_workspace(self, assigned, plugin):
+        plugin.get_user_workspaces.return_value = "acme"
+
+        _assign()
+
+        assigned.assert_called_once_with("acme", "alice@example.com", "NO_PERMISSIONS")
+
+    @pytest.mark.parametrize("value", [None, 42, {"acme": 1}])
+    def test_a_plugin_returning_anything_else_assigns_nothing(self, assigned, plugin, value):
+        plugin.get_user_workspaces.return_value = value
+
+        _assign()
+
+        assigned.assert_not_called()
+
+    def test_the_plugin_never_runs_on_the_event_loop_thread(self, assigned, plugin):
+        seen = []
+        plugin.get_user_workspaces.side_effect = lambda token: seen.append(threading.current_thread().name) or ["acme"]
+
+        _assign()
+
+        assert seen == ["mlflow-oidc-workspace-plugin"]
+        assigned.assert_called_once_with("acme", "alice@example.com", "NO_PERMISSIONS")
+
+    def test_a_hung_plugin_is_abandoned_and_the_login_goes_on_without_its_workspaces(self, assigned, plugin, monkeypatch, caplog):
+        from mlflow_oidc_auth.middleware import auth_middleware
+
+        release = threading.Event()
+        plugin.get_user_workspaces.side_effect = lambda token: release.wait(5) and ["late"]
+        monkeypatch.setattr(auth_middleware, "PROVISION_WAIT_SECONDS", 0.2)
+
+        with caplog.at_level("WARNING"):
+            _assign()
+        release.set()
+
+        assigned.assert_not_called()
+        assert any("did not finish in time" in r.getMessage() for r in caplog.records)
+
+    def test_a_result_that_fails_while_being_read_gives_no_workspaces_and_never_fails_the_login(self, assigned, plugin):
+        def failing():
+            yield "acme"
+            raise ConnectionError("page 2 failed")
+
+        plugin.get_user_workspaces.side_effect = lambda token: failing()
+
+        _assign()
+
+        assigned.assert_not_called()
+
+    def test_a_full_workspace_budget_skips_the_plugin_and_never_takes_a_group_slot(self, assigned, plugin, monkeypatch, caplog):
+        from mlflow_oidc_auth.middleware import auth_middleware
+
+        monkeypatch.setattr(auth_middleware.WORKSPACE_PLUGIN_SLOTS, "alive", auth_middleware.WORKSPACE_PLUGIN_SLOTS.limit)
+        group_slots_before = auth_middleware._plugin_alive
+
+        with caplog.at_level("WARNING"):
+            _assign()
+
+        skipped = [r for r in caplog.records if "workspace-detection calls" in r.getMessage()]
+        assert [r.levelname for r in skipped] == ["WARNING"], "logged once, as a warning: the login goes on"
+
+        plugin.get_user_workspaces.assert_not_called()
+        assigned.assert_not_called()
+        assert auth_middleware._plugin_alive == group_slots_before
+
+    def test_a_workspace_call_uses_its_own_budget(self, assigned, plugin):
+        from mlflow_oidc_auth.middleware import auth_middleware
+
+        seen = []
+        plugin.get_user_workspaces.side_effect = lambda token: seen.append((auth_middleware._plugin_alive, auth_middleware.WORKSPACE_PLUGIN_SLOTS.alive)) or [
+            "acme"
+        ]
+
+        _assign()
+
+        assert seen == [(0, 1)]
+        assert auth_middleware.WORKSPACE_PLUGIN_SLOTS.alive == 0
+
+    def test_a_saml_login_with_a_plugin_configured_gets_no_workspaces(self, assigned, plugin):
+        """SAML has no access token: the plugin is not run, and the claim is not used instead."""
+        auth_router._assign_login_workspaces({"workspace": ["claimed"]}, None, "alice@example.com", actor="saml:default")
+
+        plugin.get_user_workspaces.assert_not_called()
+        assigned.assert_not_called()
 
 
-class TestWorkspaceDetectionJWTClaim:
-    """JWT claim fallback when no plugin is configured."""
+class TestWorkspaceDetectionClaim:
+    def test_string_claim_converted_to_list(self, assigned):
+        _assign({"workspace": "single-ws"}, username="bob@example.com")
 
-    def test_string_claim_converted_to_list(self):
-        """A single string claim value is wrapped into a list."""
-        mock_store, _ = _run_workspace_detection(
-            userinfo={
-                "email": "bob@example.com",
-                "name": "Bob",
-                "groups": ["mlflow"],
-                "workspace": "single-ws",
-            },
-        )
+        assigned.assert_called_once_with("single-ws", "bob@example.com", "NO_PERMISSIONS")
 
-        mock_store.create_workspace_permission.assert_called_once_with("single-ws", "bob@example.com", "NO_PERMISSIONS")
+    def test_list_claim_used_in_order_each_name_once(self, assigned):
+        _assign({"workspace": ["ws-1", "ws-2", "ws-1"]})
 
-    def test_list_claim_used_as_is(self):
-        """A list claim value is used directly."""
-        mock_store, _ = _run_workspace_detection(
-            userinfo={
-                "email": "carol@example.com",
-                "name": "Carol",
-                "groups": ["mlflow"],
-                "workspace": ["ws-1", "ws-2"],
-            },
-        )
+        assert [c.args[0] for c in assigned.call_args_list] == ["ws-1", "ws-2"]
 
-        assert mock_store.create_workspace_permission.call_count == 2
-        mock_store.create_workspace_permission.assert_any_call("ws-1", "carol@example.com", "NO_PERMISSIONS")
-        mock_store.create_workspace_permission.assert_any_call("ws-2", "carol@example.com", "NO_PERMISSIONS")
+    def test_custom_claim_name(self, assigned, monkeypatch):
+        monkeypatch.setattr(auth_router.config, "OIDC_WORKSPACE_CLAIM_NAME", "org", raising=False)
 
-    def test_custom_claim_name(self):
-        """Uses configured OIDC_WORKSPACE_CLAIM_NAME to extract claim."""
-        mock_store, _ = _run_workspace_detection(
-            config_overrides={"OIDC_WORKSPACE_CLAIM_NAME": "org"},
-            userinfo={
-                "email": "dave@example.com",
-                "name": "Dave",
-                "groups": ["mlflow"],
-                "org": ["my-org"],
-            },
-        )
+        _assign({"org": "my-org", "workspace": "other"})
 
-        mock_store.create_workspace_permission.assert_called_once_with("my-org", "dave@example.com", "NO_PERMISSIONS")
+        assigned.assert_called_once_with("my-org", "alice@example.com", "NO_PERMISSIONS")
 
-    def test_missing_claim_results_in_no_workspaces(self):
-        """When the configured claim is absent, no workspace assignments are made."""
-        mock_store, _ = _run_workspace_detection(
-            userinfo={"email": "eve@example.com", "name": "Eve", "groups": ["mlflow"]},
-        )
+    @pytest.mark.parametrize("userinfo", [{}, {"workspace": []}, {"workspace": ""}, {"workspace": ["", None]}])
+    def test_no_names_no_workspaces(self, assigned, userinfo):
+        _assign(userinfo)
 
-        mock_store.create_workspace_permission.assert_not_called()
-
-    def test_empty_list_claim_results_in_no_workspaces(self):
-        """An empty list claim results in no workspace assignments."""
-        mock_store, _ = _run_workspace_detection(
-            userinfo={
-                "email": "frank@example.com",
-                "name": "Frank",
-                "groups": ["mlflow"],
-                "workspace": [],
-            },
-        )
-
-        mock_store.create_workspace_permission.assert_not_called()
+        assigned.assert_not_called()
 
 
 class TestWorkspaceAutoAssign:
-    """Auto-assign workspace membership tests."""
+    def test_default_permission_configurable(self, assigned, monkeypatch):
+        monkeypatch.setattr(auth_router.config, "OIDC_WORKSPACE_DEFAULT_PERMISSION", "READ", raising=False)
 
-    def test_default_permission_configurable(self):
-        """Uses OIDC_WORKSPACE_DEFAULT_PERMISSION value for auto-assign."""
-        mock_store, _ = _run_workspace_detection(
-            config_overrides={"OIDC_WORKSPACE_DEFAULT_PERMISSION": "READ"},
-            userinfo={
-                "email": "grace@example.com",
-                "name": "Grace",
-                "groups": ["mlflow"],
-                "workspace": ["ws-x"],
-            },
-        )
+        _assign({"workspace": "ws-x"})
 
-        mock_store.create_workspace_permission.assert_called_once_with("ws-x", "grace@example.com", "READ")
+        assigned.assert_called_once_with("ws-x", "alice@example.com", "READ")
 
-    def test_existing_permission_silently_ignored(self):
-        """Duplicate workspace permission (re-login) is silently ignored."""
-        mock_store, mock_logger = _run_workspace_detection(
-            userinfo={
-                "email": "heidi@example.com",
-                "name": "Heidi",
-                "groups": ["mlflow"],
-                "workspace": ["ws-dup"],
-            },
-            store_side_effect=Exception("IntegrityError: UNIQUE constraint failed"),
-        )
+    def test_existing_permission_silently_ignored(self, assigned, caplog):
+        assigned.side_effect = MlflowException("exists", RESOURCE_ALREADY_EXISTS)
 
-        # Store was called but exception was caught
-        mock_store.create_workspace_permission.assert_called_once()
-        # Should log at debug level, not error
-        mock_logger.debug.assert_called_once()
-        assert "already exists" in mock_logger.debug.call_args[0][0]
+        with caplog.at_level("WARNING"):
+            _assign({"workspace": "ws-x"})
 
-    def test_empty_workspace_names_skipped(self):
-        """Empty workspace names in the list are skipped."""
-        mock_store, _ = _run_workspace_detection(
-            userinfo={
-                "email": "ivan@example.com",
-                "name": "Ivan",
-                "groups": ["mlflow"],
-                "workspace": ["", "valid-ws", ""],
-            },
-        )
+        assert not [r for r in caplog.records if "Could not assign" in r.getMessage()]
 
-        mock_store.create_workspace_permission.assert_called_once_with("valid-ws", "ivan@example.com", "NO_PERMISSIONS")
+    def test_any_other_assignment_failure_is_warned_about(self, assigned, caplog):
+        assigned.side_effect = RuntimeError("database is locked")
+
+        with caplog.at_level("WARNING"):
+            _assign({"workspace": "ws-x"})
+
+        assert [r for r in caplog.records if "Could not assign" in r.getMessage()]
+
+    def test_an_unreachable_workspace_store_assigns_nothing_and_says_so(self, assigned, monkeypatch, caplog):
+        from mlflow.server import handlers
+
+        def unreachable(*a, **k):
+            raise RuntimeError("not configured")
+
+        monkeypatch.setattr(handlers, "_get_workspace_store", unreachable)
+
+        with caplog.at_level("WARNING"):
+            _assign({"workspace": ["acme", "beta"]})
+
+        assigned.assert_not_called()
+        [record] = [r for r in caplog.records if "Cannot access MLflow's workspace store" in r.getMessage()]
+        assert "do not exist" not in record.getMessage()
 
 
 class TestConfigEntries:
-    """Verify new config entries exist with correct defaults."""
+    """Verify config entries exist with correct defaults."""
 
     def test_oidc_workspace_claim_name_default(self):
-        """OIDC_WORKSPACE_CLAIM_NAME defaults to 'workspace'."""
         from mlflow_oidc_auth.config import config
 
-        assert hasattr(config, "OIDC_WORKSPACE_CLAIM_NAME")
         assert config.OIDC_WORKSPACE_CLAIM_NAME == "workspace"
 
     def test_oidc_workspace_detection_plugin_default(self):
-        """OIDC_WORKSPACE_DETECTION_PLUGIN defaults to None."""
         from mlflow_oidc_auth.config import config
 
-        assert hasattr(config, "OIDC_WORKSPACE_DETECTION_PLUGIN")
         assert config.OIDC_WORKSPACE_DETECTION_PLUGIN is None
 
     def test_oidc_workspace_default_permission_default(self):
-        """OIDC_WORKSPACE_DEFAULT_PERMISSION defaults to 'NO_PERMISSIONS'."""
         from mlflow_oidc_auth.config import config
 
-        assert hasattr(config, "OIDC_WORKSPACE_DEFAULT_PERMISSION")
         assert config.OIDC_WORKSPACE_DEFAULT_PERMISSION == "NO_PERMISSIONS"
+
+    def test_oidc_workspace_auto_create_limit_default(self):
+        from mlflow_oidc_auth.config import config
+
+        assert config.OIDC_WORKSPACE_AUTO_CREATE_LIMIT == 10

@@ -14,7 +14,7 @@ from typing import Collection, Dict, Iterable, List, Optional, Set, Tuple
 
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import RESOURCE_ALREADY_EXISTS, RESOURCE_DOES_NOT_EXIST
-from sqlalchemy import or_
+from sqlalchemy import or_, true
 from sqlalchemy.exc import IntegrityError
 
 from mlflow_oidc_auth.db.models.user import SqlGroup
@@ -22,11 +22,10 @@ from mlflow_oidc_auth.db.models.workspace import SqlWorkspaceGroupPermission
 from mlflow_oidc_auth.db.models.workspace_rule import SqlWorkspaceGroupRule
 from mlflow_oidc_auth.entities.workspace_rule import RuleGrantChange, WorkspaceGroupRule
 from mlflow_oidc_auth.logger import get_logger
+from mlflow_oidc_auth.repository.row_locks import lock_rows
+from mlflow_oidc_auth.repository.utils import chunks as _chunks
 
 logger = get_logger()
-
-# Keeps every IN (...) list well under SQLite's bound-parameter limit on large directories.
-_CHUNK = 500
 
 Pair = Tuple[str, str]  # (workspace, group_name)
 
@@ -55,11 +54,6 @@ def _semantics(rule: WorkspaceGroupRule) -> Tuple:
 
 def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
-
-
-def _chunks(values: List, size: int = _CHUNK) -> Iterable[List]:
-    for start in range(0, len(values), size):
-        yield values[start : start + size]
 
 
 class WorkspaceGroupRuleRepository:
@@ -107,7 +101,7 @@ class WorkspaceGroupRuleRepository:
         with self.ManagedSessionMaker() as session:
             query = session.query(SqlWorkspaceGroupRule)
             if enabled_only:
-                query = query.filter(SqlWorkspaceGroupRule.enabled.is_(True))
+                query = query.filter(SqlWorkspaceGroupRule.enabled == true())
             return [r.to_mlflow_entity() for r in query.order_by(SqlWorkspaceGroupRule.id).all()]
 
     def update(self, rule_id: int, fields: Dict[str, object], *, clear_grants: bool = False) -> Tuple[WorkspaceGroupRule, List[RuleGrantChange]]:
@@ -246,7 +240,7 @@ class WorkspaceGroupRuleRepository:
 
         with self.ManagedSessionMaker(read_only=dry_run) as session:
             if not dry_run and expected is not None:
-                current = session.query(SqlWorkspaceGroupRule).filter(SqlWorkspaceGroupRule.id == rule_id).with_for_update().one_or_none()
+                current = lock_rows(session.query(SqlWorkspaceGroupRule).filter(SqlWorkspaceGroupRule.id == rule_id), SqlWorkspaceGroupRule).one_or_none()
                 if current is None or _semantics(current.to_mlflow_entity()) != _semantics(expected):
                     logger.info("Workspace group rule %s changed while its grants were being computed; not writing a stale plan", rule_id)
                     return []

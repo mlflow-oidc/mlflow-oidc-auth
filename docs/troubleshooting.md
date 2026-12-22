@@ -1,5 +1,25 @@
 # Troubleshooting
 
+## Large responses fail behind a proxy with a response size limit
+
+**Symptom.** Opening a large experiment, run comparison, metric chart or trace, or downloading a
+large artifact, fails with a 5xx from the proxy, while smaller ones work. Cloud Run, for one,
+refuses non-streamed HTTP/1 responses over [32 MiB](https://docs.cloud.google.com/run/quotas).
+
+**Cause.** MLflow pages its reads by item count, not by size, so one page of runs with many tags,
+or a single large trace, can go past the limit.
+
+**What the plugin does.** A successful (`200`) response from MLflow that declares more than
+16 MiB is sent without `Content-Length`, on any route, so [Uvicorn sends it chunked](https://uvicorn.dev/server-behavior/#http-headers)
+and the proxy streams it through. The header is removed after the plugin's response filtering
+has run, so the body, page token and authorization are unchanged. Smaller responses, `HEAD`,
+range replies (`206`) and errors keep their length. A large download therefore shows no total
+size in the browser while it runs.
+
+MLflow still builds the whole page in memory; lower `max_results` if the server, not the proxy,
+is the limit. A proxy that buffers whole responses rather than streaming chunks needs its own
+limit raised.
+
 ## Login fails after returning from the identity provider
 
 **Symptom.** Signing in at the identity provider works, but back on MLflow the login fails. The log
@@ -39,7 +59,8 @@ the original error.
 
 ## Microsoft Entra ID (Azure AD)
 
-A working minimal configuration:
+A working minimal configuration, with groups from the ID token's *groups* claim (see *Groups* below
+for names instead of IDs, which changes the last three lines):
 
 ```bash
 OIDC_DISCOVERY_URL=https://login.microsoftonline.com/<tenant-id>/v2.0/.well-known/openid-configuration
@@ -59,25 +80,103 @@ OIDC_ADMIN_GROUP_NAME=<object id of the admin group>
   [Public clients](configuration#public-clients) if you run without a client secret. Entra accepts
   `http://localhost` for development only.
 - **Scopes** may be space- or comma-separated; both are sent to Entra space-separated (since 7.4.3).
-- **Groups arrive as object IDs.** After adding the *groups* claim under *Token configuration*, Entra
-  sends each group's object ID (a GUID), not its name. Either list object IDs in `OIDC_GROUP_NAME`
-  and `OIDC_ADMIN_GROUP_NAME` (the local groups are then named by ID too), or use group names with the
-  bundled Microsoft Graph plugin:
+- **Groups: by object ID or by name.** `OIDC_GROUP_NAME` and `OIDC_ADMIN_GROUP_NAME` must hold
+  whatever the plugin receives, and that depends on where the groups come from:
+
+  | Groups come from | Put in `OIDC_GROUP_NAME` and `OIDC_ADMIN_GROUP_NAME` |
+  |---|---|
+  | The ID token's *groups* claim (*Token configuration*) | Object IDs (GUIDs), which is what Entra sends. The local groups are then named by ID too |
+  | The bundled Microsoft Graph plugin | Display names, exactly as Entra shows them. Object IDs never match |
+
+  To use the plugin, grant the app two **delegated** Microsoft Graph permissions, `User.Read` and
+  `GroupMember.Read.All` (this one needs admin consent), and request both in `OIDC_SCOPE`:
 
   ```bash
   OIDC_GROUP_DETECTION_PLUGIN=mlflow_oidc_auth.plugins.group_detection_microsoft_entra_id
+  OIDC_SCOPE="openid profile email User.Read GroupMember.Read.All"
+  OIDC_GROUP_NAME="MLflow Users"
+  OIDC_ADMIN_GROUP_NAME="MLflow Admins"
   ```
 
-  The plugin reads the signed-in user's groups from Microsoft Graph (`/me/memberOf`, all pages) and
-  uses their display names. The login's access token must be a Graph token allowed to read group
-  memberships — grant the app a delegated Graph permission such as `GroupMember.Read.All` (admin
-  consent required) and request it in `OIDC_SCOPE`.
+  > **Entra group names are not unique.** Anyone who can create a group in your tenant can create
+  > another one called "MLflow Users" or "MLflow Admins", join it, and sign in, in the second case as
+  > an MLflow administrator. The same goes for any name `OIDC_GROUP_NAME_PATTERN` matches, and for
+  > any group with permissions in MLflow. With this plugin, restrict group creation in Entra to
+  > people you trust with that. If you cannot, use the *groups* claim with object IDs instead.
+
+  Switching an existing deployment from one source to the other changes the names of the local
+  groups. Permissions granted to the old ones no longer reach anyone, so grant them again to the new
+  ones.
+
+  The plugin reads the signed-in user's groups from Microsoft Graph (`/me/memberOf`, all pages) with
+  the login's access token. If Graph refuses, usually because a permission is not granted, not
+  consented to or not in `OIDC_SCOPE`, the login fails with "Failed to update user/groups" and the
+  server logs `Group detection plugin error`. A group whose name Graph does not return is skipped.
 - **More than 200 groups.** Entra leaves the groups claim out of the ID token for users in too many
   groups and sends only a pointer to Graph. Those users fail the group check unless the Graph plugin
   above is configured.
 - **Username.** The default `OIDC_USERNAME_FIELD=email,preferred_username` uses `email` when the
   account has one and falls back to the UPN in `preferred_username`. Accounts without a mailbox
   therefore log in under their UPN.
+
+## Basic-auth requests are refused with 401
+
+The client always receives the same generic 401, whatever went wrong, so a caller cannot tell a
+wrong secret from an unknown account. The operator can: every rejected access-token credential is
+logged at INFO (`Basic auth credentials rejected for '<username>' (<reason>)`) and recorded as an
+`auth.denied_bad_credentials` audit event with `detail.reason` set to one of:
+
+| Reason | Meaning |
+|---|---|
+| `unknown_user` | No such account |
+| `unknown_token` | The account exists but holds no token with the presented prefix |
+| `hash_mismatch` | The prefix matched a token of that user, but the secret is wrong |
+| `expired` | The token matched but has expired |
+| `malformed` | An empty or non-string secret |
+| `invalid` | The store returned a plain failure with no reason (a store that predates the reasons) |
+
+The username is the one the caller claimed; it may not exist or may belong to someone else, so
+it is recorded as `detail.claimed_username` only when the store says the name is a real account. For an unknown account, or an empty secret (`malformed`), the field is `redacted(len=<16)`, `redacted(len=16-63)` or `redacted(len=64+)` — a length bucket only; no hash (a digest of a short string is a verifier) and no leading characters — in the log as well as the audit event. People paste passwords and tokens into the username field and no text heuristic can tell those from a name, so the rule is by fact; it costs no query, because the account lookup already happens in the credential check. The value is recorded in `detail`, never as the event's actor (which is `anonymous`) or
+resource. `detail.client` carries the caller's address when known: the address forwarded by a trusted proxy when `TRUSTED_PROXIES` is configured and the connection comes from one, otherwise the direct peer (which behind a proxy is the proxy itself). The secret is never logged.
+
+Audit events are rate-limited, separately from the other `auth.denied_*` events
+(`auth.denied_unknown_user`, `auth.denied_inactive`, `auth.denied_lookup_error`,
+`auth.denied_service_account_source`) so that rotating usernames cannot push those out: at most
+one event per (claimed username, reason) per 60 seconds (the next event for that key carries `detail.repeats`, the number of failures suppressed since the previous one, so the volume of a guessing run against one account stays visible), and at most 30 events per 60 seconds in
+total across all names. Failures for real accounts (300 events per window) and for made-up names (30) have separate budgets and
+separate memory (`detail.accounts` on a suppression marker says which), so a flood of invented
+usernames cannot hide repeated failures against a real account. The INFO log line is written only when an event is emitted; suppressed
+repeats are logged at DEBUG.
+
+The total cap exists so that rotating through made-up usernames cannot flood the log, but it could
+also hide a real brute force among them. So when the cap is first exceeded in a window, one
+`auth.denied_bad_credentials_suppressed` event (`detail.state` = `budget_exceeded`) is written with a
+WARNING, and a second one (`detail.state` = `window_closed`, `detail.suppressed` = how many events were
+dropped) is written by the first failed credential *after* that window has closed (there is no
+timer, so on a quiet system it appears only when the next failure does). Seeing either means failed credentials
+exceeded the budget: check the request log and the identity of the client addresses, not just the
+audit trail.
+
+## Bearer requests fail with 503 TEMPORARILY_UNAVAILABLE
+
+The token was not judged, so nothing was granted and the client should retry (the response carries
+`Retry-After`). An expired or malformed token is a 401, and so is a bad signature, except inside the 5-second key refresh window under the conditions stated below, where the token is not judged yet. The 503 means the identity
+provider's signing keys could not be had, for one of these reasons:
+
+- the discovery or JWKS fetch failed transiently (a connection error, a timeout, a handshake reset or broken body, a 5xx, 408, 425 or 429 answer from the key source, or a 200 whose body is not JSON or not the expected shape) — and callers fail
+  fast with that error for up to 5 seconds afterwards rather than each retrying against an IdP
+  that is down;
+- a request waited longer than `2 * OIDC_HTTP_TIMEOUT_SECONDS + 5` seconds on a fetch already in
+  progress;
+- the bounded pool that performs fetches is full;
+- only if you set them (both default to `0`, unbounded): the basic-auth verification queue (`BASIC_AUTH_MAX_QUEUED`) or the database-lookup queue (`AUTH_DB_MAX_QUEUED`) is full. A flood of bad credentials is what fills the first; under one, set `BASIC_AUTH_MAX_QUEUED` (for example `512`) so excess requests are shed with a 503 instead of queueing.
+
+A key source that is misconfigured (an invalid URL, a certificate that does not verify or a hostname mismatch, a proxy authentication fault, a JSON discovery document without `jwks_uri`, or an answer with a 3xx status or a 4xx status other than 401, 403, 404, 408, 425 and 429, which is what a wrong URL looks like) is not retryable: tokens are refused with a 401 and an ERROR line (once a minute per source) names the provider; for a status answer it reads `the key source for ... answered <status>; check the URL`. Fix the provider's discovery or JWKS URL. A 5xx, 408, 425 or 429 answer, a connection failure and a 200 whose body is not JSON (an HTML page from a gateway in front of the source) stay retryable: a 503. A 401, 403 or 404 from a key source is also a 503 for the first 3 consecutive answers of that source (a gateway or an API server can answer them while its backend restarts or a route is not yet registered); from the 4th on, until the source serves a key set once, it is treated as a wrong URL (a 401 and the ERROR line above).
+
+**An identity provider outage longer than `OIDC_JWKS_CACHE_TTL_SECONDS`** stops bearer traffic with `503` (not a `401`): when the cached keys expire and the source cannot be reached, no key is granted, because honouring keys past their time to live would keep accepting tokens signed by a key the provider may have retired. Clients that retry recover when the provider does. To ride out longer outages, raise `OIDC_JWKS_CACHE_TTL_SECONDS`; a larger value also delays how soon a retired signing key stops being accepted.
+
+Tokens whose keys are already cached are unaffected, and the keys are refreshed at most once per key per 5 seconds (whether the fetch succeeded or failed). A token is a 401 only when a key set fetched after the request began still rejects it. The request whose own refresh fetch fails is not judged (503). Inside the window a token the held keys reject is answered `503` with `Retry-After` only if it could have been signed by a key rotated since they were fetched: its `iat`/`nbf` is within 60 seconds of the fetch or later, or its `kid` is unknown to them and it has no readable `iat`/`nbf`. A token whose time claims are all from before the fetch (with an unknown `kid`, a retired key), or a known `kid` with no `iat`/`nbf`, is a `401` at once. Clients should cap their retries on a `503` with `TEMPORARILY_UNAVAILABLE`: a token that keeps getting `503` for longer than one window (about 5 seconds) is answered `401`. A token signed with a newly rotated key can therefore wait up to 5 seconds after a previous refresh, and retries succeed. The window starts only when a refresh fetch actually runs (a refused attempt never renews it), so a sustained probe with tampered tokens delays a just-rotated key by at most one window (about 5 seconds) plus one fetch. Check that the IdP's discovery and JWKS URLs
+are reachable from the server and `OIDC_HTTP_TIMEOUT_SECONDS`.
 
 ## Artifact downloads are slow
 

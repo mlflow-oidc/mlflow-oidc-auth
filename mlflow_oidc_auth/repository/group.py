@@ -30,6 +30,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE, RESOURCE_ALREADY_EXISTS, RESOURCE_DOES_NOT_EXIST, INVALID_STATE
+from sqlalchemy import false
 from sqlalchemy.exc import IntegrityError, MultipleResultsFound, NoResultFound
 from sqlalchemy.orm import Session
 
@@ -103,11 +104,11 @@ def audit_membership_conflicts(
     Called only once the write has committed (or, for a refused targeted write, once nothing was
     written): the record must not claim a removal a rollback undid.
     """
-    from mlflow_oidc_auth.audit import emit_audit_event
+    from mlflow_oidc_auth.audit import emit_audit_event_after_commit
 
     for conflict in outcome.conflicts:
         decision = conflict.decision
-        emit_audit_event(
+        emit_audit_event_after_commit(
             "user.ownership_conflict",
             actor=actor or written_by or MANUAL,
             resource_type="user",
@@ -185,9 +186,9 @@ class GroupWriteRefused(MlflowException):
 
 def audit_group_conflict(group_name: str, decision: OwnershipDecision, written_by: Optional[str], *, actor: Optional[str], operation: str) -> None:
     """Record a write to a group owned by another source as ``group.ownership_conflict``."""
-    from mlflow_oidc_auth.audit import emit_audit_event
+    from mlflow_oidc_auth.audit import emit_audit_event_after_commit
 
-    emit_audit_event(
+    emit_audit_event_after_commit(
         "group.ownership_conflict",
         actor=actor or written_by or MANUAL,
         resource_type="group",
@@ -575,7 +576,7 @@ class GroupRepository:
             .filter(SqlUserGroup.group_id.in_(list(group_ids)))
         )
         if not include_service_accounts:
-            q = q.filter(SqlUser.is_service_account.is_(False))
+            q = q.filter(SqlUser.is_service_account == false())
         for group_id, username, display_name, managed_by in q.order_by(SqlUserGroup.id).all():
             members[group_id].append({"username": username, "display_name": display_name, "managed_by": managed_by or MANUAL})
         return members
@@ -738,7 +739,7 @@ class GroupRepository:
                         user.id: (row, user)
                         for row, user in session.query(SqlUserGroup, SqlUser)
                         .join(SqlUser, SqlUser.id == SqlUserGroup.user_id)
-                        .filter(SqlUserGroup.group_id == group.id, SqlUser.is_service_account.is_(False))
+                        .filter(SqlUserGroup.group_id == group.id, SqlUser.is_service_account == false())
                         .order_by(SqlUserGroup.id)
                         .all()
                     }
@@ -828,6 +829,7 @@ class GroupRepository:
             SqlRegisteredModelGroupRegexPermission,
             SqlScorerGroupPermission,
             SqlScorerGroupRegexPermission,
+            SqlSkillGroupPermission,
             SqlWorkspaceGroupPermission,
             SqlWorkspaceGroupRegexPermission,
         )
@@ -872,6 +874,7 @@ class GroupRepository:
                     SqlGatewaySecretGroupPermission,
                     SqlGatewaySecretGroupRegexPermission,
                     SqlMCPServerGroupPermission,
+                    SqlSkillGroupPermission,
                     SqlWorkspaceGroupPermission,
                     SqlWorkspaceGroupRegexPermission,
                 ):

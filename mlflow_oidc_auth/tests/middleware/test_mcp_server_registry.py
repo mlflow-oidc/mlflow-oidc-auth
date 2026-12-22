@@ -359,6 +359,30 @@ class TestCreate:
         assert response.status_code == 403
         assert registry.servers == {}
 
+    def test_edit_on_the_workspace_creates_when_the_creation_threshold_is_edit(self, api, store, members, registry, monkeypatch):
+        """OIDC_WORKSPACE_CREATION_PERMISSION=EDIT lowers the gate; the creator still gets MANAGE."""
+        monkeypatch.setattr(config, "OIDC_WORKSPACE_CREATION_PERMISSION", "EDIT")
+        store.update_workspace_permission("team-a", BOB, "EDIT")
+        _clear_cache()
+
+        response = api.bob.post(API, json={"name": SERVER}, headers=ws("team-a"))
+        assert response.status_code == 200, response.text
+        assert _grants(store) == [(BOB, SERVER, "team-a", "MANAGE")]
+
+    def test_manage_on_the_workspace_still_creates_when_the_creation_threshold_is_edit(self, api, store, members, registry, monkeypatch):
+        monkeypatch.setattr(config, "OIDC_WORKSPACE_CREATION_PERMISSION", "EDIT")
+
+        response = api.alice.post(API, json={"name": SERVER}, headers=ws("team-a"))
+        assert response.status_code == 200, response.text
+        assert _grants(store) == [(ALICE, SERVER, "team-a", "MANAGE")]
+
+    def test_read_on_the_workspace_cannot_create_when_the_creation_threshold_is_edit(self, api, store, members, registry, monkeypatch):
+        monkeypatch.setattr(config, "OIDC_WORKSPACE_CREATION_PERMISSION", "EDIT")
+
+        response = api.bob.post(API, json={"name": SERVER}, headers=ws("team-a"))
+        assert response.status_code == 403
+        assert registry.servers == {}
+
     def test_read_on_the_workspace_cannot_create(self, api, store, members, registry):
         response = api.bob.post(API, json={"name": SERVER}, headers=ws("team-a"))
 
@@ -681,6 +705,31 @@ class TestSearchNeedsTheWorkspace:
         response = api.bob.get(API, headers=ws("team-a"))
         assert response.status_code == 200, response.text
         assert [s["name"] for s in response.json()["mcp_servers"]] == [SERVER]
+
+
+class TestHeaderlessRegistryChecksUseTheServedWorkspace:
+    """Pins the intentional exception: search and creation judge the workspace MLflow serves, header or not."""
+
+    def test_a_header_less_search_needs_read_on_the_served_workspace(self, api, store, registry, monkeypatch):
+        monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", "MANAGE")  # a permissive default opens nothing
+        assert api.alice.get(API).status_code == 403
+        assert api.alice.get(f"{API}/endpoints").status_code == 403
+
+        store.create_workspace_permission("default", ALICE, "READ")
+        _clear_cache()
+        assert api.alice.get(API).status_code == 200
+
+    def test_a_header_less_creation_needs_the_creation_permission_on_the_served_workspace(self, api, store, registry, monkeypatch):
+        monkeypatch.setattr(config, "DEFAULT_MLFLOW_PERMISSION", "MANAGE")
+        assert api.alice.post(API, json={"name": "reviewer"}).status_code == 403
+
+        store.create_workspace_permission("default", ALICE, "READ")
+        _clear_cache()
+        assert api.alice.post(API, json={"name": "reviewer"}).status_code == 403
+
+        store.create_workspace_permission("default", BOB, "MANAGE")
+        _clear_cache()
+        assert api.bob.post(API, json={"name": "reviewer"}).status_code == 200
 
 
 class TestSearchIsFiltered:

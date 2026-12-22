@@ -123,3 +123,62 @@ def emit_audit_event(
     logger = _get_audit_logger()
     level = _resolve_level()
     logger.log(level, json.dumps(record, default=str))
+
+
+def emit_audit_event_after_commit(
+    event: str,
+    actor: str,
+    *,
+    resource_type: Optional[str] = None,
+    resource_id: Optional[str] = None,
+    detail: Optional[Dict[str, Any]] = None,
+    status: str = "success",
+) -> None:
+    """Emit an audit event for a change that is already committed, and never raise.
+
+    A failing audit sink must not turn a committed change into an error response. When the emit
+    fails, the full record is written to the application log at ERROR, so the action is still
+    recorded somewhere.
+
+    Parameters:
+        event: Short action identifier, e.g. ``"group.delete"``.
+        actor: Username that performed the action.
+        resource_type: Kind of resource affected.
+        resource_id: Identifier of the affected resource.
+        detail: Additional context as a dict.
+        status: ``"success"`` (default) or ``"denied"``.
+    """
+    try:
+        emit_audit_event(event, actor, resource_type=resource_type, resource_id=resource_id, detail=detail, status=status)
+    except Exception:
+        from mlflow_oidc_auth.logger import get_logger
+
+        get_logger().error(
+            "Audit event could not be emitted for a committed change: %s",
+            json.dumps(
+                {"event": event, "actor": actor, "resource_type": resource_type, "resource_id": resource_id, "detail": detail or {}, "status": status},
+                default=str,
+            ),
+            exc_info=True,
+        )
+
+
+MAX_AUDITED_MEMBERS = 100
+"""How many usernames a group-delete audit record lists before it is truncated."""
+
+
+def members_removed_detail(usernames: list) -> Dict[str, Any]:
+    """The ``members_removed`` fields of a group-delete audit record, capped.
+
+    Parameters:
+        usernames: Every username the delete removed from the group.
+
+    Returns:
+        ``members_removed`` (at most :data:`MAX_AUDITED_MEMBERS` names), ``members_removed_count``
+        (the real total) and ``members_truncated`` (true when names were left out).
+    """
+    return {
+        "members_removed": list(usernames[:MAX_AUDITED_MEMBERS]),
+        "members_removed_count": len(usernames),
+        "members_truncated": len(usernames) > MAX_AUDITED_MEMBERS,
+    }

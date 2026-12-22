@@ -163,7 +163,11 @@ describe("EntityListTable", () => {
     describe("client mode", () => {
       it("shows the first page of 20 by default", () => {
         render(
-          <EntityListTable data={many(45)} columns={nameColumns} searchTerm="" />,
+          <EntityListTable
+            data={many(45)}
+            columns={nameColumns}
+            searchTerm=""
+          />,
         );
         expect(bodyRowCount()).toBe(20);
         expect(screen.getByText("Row 1")).toBeInTheDocument();
@@ -173,7 +177,11 @@ describe("EntityListTable", () => {
 
       it("slices the next page", () => {
         render(
-          <EntityListTable data={many(45)} columns={nameColumns} searchTerm="" />,
+          <EntityListTable
+            data={many(45)}
+            columns={nameColumns}
+            searchTerm=""
+          />,
         );
         fireEvent.click(screen.getByRole("button", { name: "Next page" }));
         expect(screen.getByText("Row 21")).toBeInTheDocument();
@@ -187,7 +195,11 @@ describe("EntityListTable", () => {
 
       it("goes back to page 1 when the search changes", () => {
         const { rerender } = render(
-          <EntityListTable data={many(45)} columns={nameColumns} searchTerm="" />,
+          <EntityListTable
+            data={many(45)}
+            columns={nameColumns}
+            searchTerm=""
+          />,
         );
         fireEvent.click(screen.getByRole("button", { name: "Next page" }));
         expect(range()).toHaveTextContent("21–40 of 45");
@@ -205,13 +217,21 @@ describe("EntityListTable", () => {
 
       it("clamps the page when the data shrinks", () => {
         const { rerender } = render(
-          <EntityListTable data={many(45)} columns={nameColumns} searchTerm="" />,
+          <EntityListTable
+            data={many(45)}
+            columns={nameColumns}
+            searchTerm=""
+          />,
         );
         fireEvent.click(screen.getByRole("button", { name: "Last page" }));
         expect(range()).toHaveTextContent("41–45 of 45");
 
         rerender(
-          <EntityListTable data={many(25)} columns={nameColumns} searchTerm="" />,
+          <EntityListTable
+            data={many(25)}
+            columns={nameColumns}
+            searchTerm=""
+          />,
         );
         expect(range()).toHaveTextContent("21–25 of 25");
         expect(screen.getByText("Row 21")).toBeInTheDocument();
@@ -249,7 +269,11 @@ describe("EntityListTable", () => {
 
       it("renders every row with All", async () => {
         render(
-          <EntityListTable data={many(45)} columns={nameColumns} searchTerm="" />,
+          <EntityListTable
+            data={many(45)}
+            columns={nameColumns}
+            searchTerm=""
+          />,
         );
         await userEvent.selectOptions(
           screen.getByLabelText("Rows per page"),
@@ -263,7 +287,9 @@ describe("EntityListTable", () => {
       });
 
       it("shows 0 of 0 and the empty state for no data", () => {
-        render(<EntityListTable data={[]} columns={nameColumns} searchTerm="" />);
+        render(
+          <EntityListTable data={[]} columns={nameColumns} searchTerm="" />,
+        );
         expect(range()).toHaveTextContent("0 of 0");
         expect(screen.getByText("No items found")).toBeInTheDocument();
       });

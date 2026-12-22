@@ -15,7 +15,7 @@ Changing a grant needs MANAGE on the server (or admin), as for registered models
 the creator of a server holds MANAGE and may share it.
 """
 
-from typing import List
+from typing import Callable, List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path
 from fastapi.responses import JSONResponse
@@ -35,6 +35,7 @@ from mlflow_oidc_auth.utils import get_is_admin, get_username
 from mlflow_oidc_auth.utils.data_fetching import fetch_all_mcp_servers
 from mlflow_oidc_auth.utils.pagination import NO_PAGE, PageQuery, paginate_with_headers
 from mlflow_oidc_auth.utils.permissions import can_manage_mcp_server, effective_mcp_server_permission
+from mlflow_oidc_auth.utils.workspace_grant_guard import GRANTEE_GROUP, GRANTEE_USER, enforce_grantee_in_workspace, request_grant_workspace
 
 logger = get_logger()
 
@@ -68,6 +69,40 @@ def _http_error(e: Exception, action: str) -> HTTPException:
         return HTTPException(status_code=status, detail=_ERROR_DETAIL[status])
     logger.error("MCP server permission API: failed to %s: %s", action, type(e).__name__)
     return HTTPException(status_code=500, detail=f"Failed to {action}")
+
+
+async def _guard_grant(
+    kind: str, grantee: str, name: str, *, actor: str, is_admin: bool, op: str, permission: str, existing: Callable[[], Optional[str]]
+) -> None:
+    """Refuse a non-admin's __L__ grant to a principal outside the workspace (``RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS``).
+
+    Parameters:
+        kind: ``GRANTEE_USER`` or ``GRANTEE_GROUP``.
+        grantee: The user or group being granted.
+        name: The __L__.
+        actor: The caller.
+        is_admin: Whether the caller is an admin.
+        op: ``"create"`` or ``"update"``.
+        permission: The permission being set.
+        existing: Reads the grantee's current permission on the __L__.
+
+    Raises:
+        MlflowException: ``PERMISSION_DENIED`` when the grant is refused.
+    """
+    group = kind == GRANTEE_GROUP
+    await enforce_grantee_in_workspace(
+        kind,
+        grantee,
+        request_grant_workspace,
+        is_admin=is_admin,
+        actor=actor,
+        op=op,
+        resource_type=f"{'group_' if group else ''}mcp_server_permission",
+        resource_id=name,
+        requested=permission,
+        detail={"group_name" if group else "username": grantee, "permission": permission},
+        existing=existing,
+    )
 
 
 # ----------------------------------------------------------------------------------------
@@ -170,7 +205,18 @@ async def create_user_mcp_server_permission(
     name: str = Path(..., description="MCP server name"),
     permission_data: GatewayPermission = Body(...),
     actor: str = Depends(check_mcp_server_manage_permission),
+    is_admin: bool = Depends(get_is_admin),
 ) -> NamedPermissionSummary:
+    await _guard_grant(
+        GRANTEE_USER,
+        username,
+        name,
+        actor=actor,
+        is_admin=is_admin,
+        op="create",
+        permission=permission_data.permission,
+        existing=lambda: store.get_mcp_server_permission(name, username).permission,
+    )
     try:
         perm = store.create_mcp_server_permission(name, username, permission_data.permission)
     except Exception as e:
@@ -212,7 +258,18 @@ async def update_user_mcp_server_permission(
     name: str = Path(..., description="MCP server name"),
     permission_data: GatewayPermission = Body(...),
     actor: str = Depends(check_mcp_server_manage_permission),
+    is_admin: bool = Depends(get_is_admin),
 ) -> StatusMessageResponse:
+    await _guard_grant(
+        GRANTEE_USER,
+        username,
+        name,
+        actor=actor,
+        is_admin=is_admin,
+        op="update",
+        permission=permission_data.permission,
+        existing=lambda: store.get_mcp_server_permission(name, username).permission,
+    )
     try:
         store.update_mcp_server_permission(name, username, permission_data.permission)
     except Exception as e:
@@ -279,7 +336,18 @@ async def create_group_mcp_server_permission(
     name: str = Path(..., description="MCP server name"),
     permission_data: GatewayPermission = Body(...),
     actor: str = Depends(check_mcp_server_manage_permission),
+    is_admin: bool = Depends(get_is_admin),
 ) -> GroupNamedPermissionItem:
+    await _guard_grant(
+        GRANTEE_GROUP,
+        group_name,
+        name,
+        actor=actor,
+        is_admin=is_admin,
+        op="create",
+        permission=permission_data.permission,
+        existing=lambda: store.get_group_mcp_server_permission(group_name, name).permission,
+    )
     try:
         perm = store.create_group_mcp_server_permission(group_name, name, permission_data.permission)
     except Exception as e:
@@ -321,7 +389,18 @@ async def update_group_mcp_server_permission(
     name: str = Path(..., description="MCP server name"),
     permission_data: GatewayPermission = Body(...),
     actor: str = Depends(check_mcp_server_manage_permission),
+    is_admin: bool = Depends(get_is_admin),
 ) -> StatusMessageResponse:
+    await _guard_grant(
+        GRANTEE_GROUP,
+        group_name,
+        name,
+        actor=actor,
+        is_admin=is_admin,
+        op="update",
+        permission=permission_data.permission,
+        existing=lambda: store.get_group_mcp_server_permission(group_name, name).permission,
+    )
     try:
         store.update_group_mcp_server_permission(group_name, name, permission_data.permission)
     except Exception as e:

@@ -75,6 +75,14 @@ class AppConfig:
         # When enabled, a user needs EDIT+ (via name regex / group-regex, with a workspace
         # fallback) to create. Off by default, matching upstream MLflow (anyone can create).
         self.RESTRICT_RESOURCE_CREATION = config_manager.get_bool("RESTRICT_RESOURCE_CREATION", default=False)
+        # Opt-in: non-admins list only themselves, their groups and the members of the workspaces
+        # they manage, so tenants sharing one server cannot list each other's users and groups
+        # (docs/permissions.md#restricting-user-and-group-listing).
+        self.RESTRICT_USER_AND_GROUP_LISTING = config_manager.get_bool("RESTRICT_USER_AND_GROUP_LISTING", default=False)
+        # Opt-in, workspaces only: a non-admin may create or update a user or group grant on a
+        # workspace-scoped resource only for a grantee holding READ on the resource's workspace, so a
+        # resource's owner cannot share it beyond its workspace (docs/permissions.md#keeping-grants-within-a-workspace).
+        self.RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS = config_manager.get_bool("RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS", default=False)
         self.PERMISSION_SOURCE_ORDER = config_manager.get_list("PERMISSION_SOURCE_ORDER", default=["user", "group", "regex", "group-regex"])
 
         # Security settings (secrets - may come from Secrets Manager/Key Vault)
@@ -155,9 +163,22 @@ class AppConfig:
         # this, a hung IdP can block request threads until the OS-level TCP
         # timeout (~2 minutes), causing cascading auth failures.
         self.OIDC_HTTP_TIMEOUT_SECONDS = config_manager.get_int("OIDC_HTTP_TIMEOUT_SECONDS", default=10)
+        # Opt-in bounds on the authentication queues. 0 (the default) is unbounded.
+        self.BASIC_AUTH_MAX_QUEUED = config_manager.get_int("BASIC_AUTH_MAX_QUEUED", default=0)
+        self.AUTH_DB_MAX_QUEUED = config_manager.get_int("AUTH_DB_MAX_QUEUED", default=0)
+        self.AUTH_PROVISION_MAX_QUEUED = config_manager.get_int("AUTH_PROVISION_MAX_QUEUED", default=0)
+        for name in ("BASIC_AUTH_MAX_QUEUED", "AUTH_DB_MAX_QUEUED", "AUTH_PROVISION_MAX_QUEUED"):
+            if getattr(self, name) < 0:
+                raise ValueError(f"{name} must be 0 (unbounded) or a positive number, got {getattr(self, name)}")
         # TLS verification for OIDC discovery/JWKS and the token endpoint. Default True;
         # only disable for providers with self-signed certs in trusted networks.
         self.OIDC_VERIFY_SSL = config_manager.get_bool("OIDC_VERIFY_SSL", default=True)
+        # RP-initiated logout (OIDC RP-Initiated Logout 1.0): whether to send post_logout_redirect_uri to the
+        # provider's end_session_endpoint. Default True. Set false for providers that offer no way to register
+        # a post-logout redirect URI and show an error page for an unregistered one; the provider then ends
+        # its session and shows its own logged-out page. client_id / id_token_hint are sent either way.
+        # Only an explicit false spelling disables it: a default-true flag must not turn off on a typo.
+        self.OIDC_POST_LOGOUT_REDIRECT = config_manager.get_bool_default_on("OIDC_POST_LOGOUT_REDIRECT")
         # PKCE (RFC 7636), on by default since #312. Binding the authorization code to a
         # per-attempt secret is what stops a code intercepted from a redirect — through a
         # browser log, a proxy, a shared machine — from being redeemed by anyone else.
@@ -245,6 +266,10 @@ class AppConfig:
         # only by raising this, and is warned about at startup. Normalised by
         # _resolve_workspace_rules_max_permission below.
         self.WORKSPACE_RULES_MAX_PERMISSION = config_manager.get("WORKSPACE_RULES_MAX_PERMISSION", "EDIT")
+        # Let a workspace group rule create the workspace a group names when the group arrives. Needs MLFLOW_ENABLE_WORKSPACES.
+        self.WORKSPACE_RULES_AUTO_CREATE = config_manager.get_bool("WORKSPACE_RULES_AUTO_CREATE", default=False)
+        # The most workspaces one arrival (a SCIM or admin group create, a login, a first bearer request) may create.
+        self.WORKSPACE_RULES_AUTO_CREATE_LIMIT = config_manager.get_non_negative_int("WORKSPACE_RULES_AUTO_CREATE_LIMIT", 10)
 
         # Proxy trust settings
         self.TRUSTED_PROXIES = config_manager.get_list("TRUSTED_PROXIES", default=[])
@@ -262,12 +287,24 @@ class AppConfig:
         self.DB_POOL_MAX_OVERFLOW = config_manager.get_int("OIDC_DB_POOL_MAX_OVERFLOW", default=0)
         self.DB_POOL_RECYCLE_SECONDS = config_manager.get_int("OIDC_DB_POOL_RECYCLE_SECONDS", default=0)
 
+        # Threads per process that run MLflow's Flask requests (middleware/auth_aware_wsgi_middleware.py,
+        # issue #482). Each request in flight holds its response in memory, and Python runs one
+        # thread's code at a time: a few threads let short requests pass a long one, more mostly add memory.
+        self.WSGI_THREADS = config_manager.get_positive_int("WSGI_THREADS", default=4)
+
         # OIDC workspace detection settings
         self.OIDC_WORKSPACE_CLAIM_NAME = config_manager.get("OIDC_WORKSPACE_CLAIM_NAME", "workspace")
+        # The most workspaces one login's workspace claim (or detection plugin) may create; the rest are
+        # created at later logins. Grants on workspaces that exist are not limited.
+        self.OIDC_WORKSPACE_AUTO_CREATE_LIMIT = config_manager.get_non_negative_int("OIDC_WORKSPACE_AUTO_CREATE_LIMIT", 10)
         self.OIDC_WORKSPACE_DETECTION_PLUGIN = config_manager.get("OIDC_WORKSPACE_DETECTION_PLUGIN")
         self.OIDC_WORKSPACE_DEFAULT_PERMISSION = config_manager.get("OIDC_WORKSPACE_DEFAULT_PERMISSION", "NO_PERMISSIONS")
         self.OIDC_WORKSPACE_REQUIRE_CREATION_CONTEXT = config_manager.get_bool("OIDC_WORKSPACE_REQUIRE_CREATION_CONTEXT", default=False)
         self.OIDC_WORKSPACE_DENY_DEFAULT_CREATION = config_manager.get_bool("OIDC_WORKSPACE_DENY_DEFAULT_CREATION", default=False)
+        # The workspace permission needed to create experiments, models, gateway resources, MCP
+        # servers and skills in a workspace: MANAGE (default) or EDIT. Normalised by
+        # _resolve_workspace_creation_permission below.
+        self.OIDC_WORKSPACE_CREATION_PERMISSION = config_manager.get("OIDC_WORKSPACE_CREATION_PERMISSION", "MANAGE")
 
         # Audit logging settings
         self.AUDIT_LOG_ENABLED = config_manager.get_bool("AUDIT_LOG_ENABLED", default=True)
@@ -295,6 +332,15 @@ class AppConfig:
         self.SCIM_ACTIVITY_RETENTION_DAYS = config_manager.get_int("SCIM_ACTIVITY_RETENTION_DAYS", default=30)
         # Provisioning counts as healthy while a SCIM request succeeded within this many seconds.
         self.SCIM_ACTIVITY_HEALTHY_WINDOW_SECONDS = config_manager.get_int("SCIM_ACTIVITY_HEALTHY_WINDOW_SECONDS", default=86400)
+        # MLflow 3.18 recurring issue detection. The guard re-checks every stored schedule this
+        # often (and shortly after any permission change) and pauses one whose recorded writer
+        # could no longer write it. 0 turns the background check off; schedules are then checked
+        # only when written and when an administrator runs the check from the admin UI.
+        self.ISSUE_DETECTION_SCHEDULE_GUARD_INTERVAL_SECONDS = config_manager.get_int("ISSUE_DETECTION_SCHEDULE_GUARD_INTERVAL_SECONDS", default=300)
+        # When true, only administrators may run issue detection on the MLflow server's own
+        # provider credentials (its environment): everyone else must name a gateway endpoint or a
+        # gateway secret they have USE on, for a one-off run, a job, or a recurring schedule.
+        self.ISSUE_DETECTION_SERVER_CREDENTIALS_ADMIN_ONLY = config_manager.get_bool("ISSUE_DETECTION_SERVER_CREDENTIALS_ADMIN_ONLY", default=False)
         # When set, resources a hard-deleted user was the last MANAGE holder of are granted MANAGE
         # to this username before the delete cascades. Unset means orphans are only reported.
         self.ORPHAN_FALLBACK_PRINCIPAL = config_manager.get("ORPHAN_FALLBACK_PRINCIPAL")
@@ -311,6 +357,8 @@ class AppConfig:
 
         # Run last: these read settings loaded above.
         self._resolve_workspace_rules_max_permission()
+        self._warn_if_workspace_rules_auto_create()
+        self._resolve_workspace_creation_permission()
         self._warn_if_resource_creation_restriction_is_inert()
         self._warn_if_default_permission_is_permissive()
         self._warn_if_username_field_unusable()
@@ -512,6 +560,39 @@ class AppConfig:
             logger.warning(
                 "WORKSPACE_RULES_MAX_PERMISSION=MANAGE lets workspace group rules grant MANAGE, which can update or delete a workspace "
                 "and grant MANAGE onward. Anyone who can create a group whose name matches such a rule gains that. Prefer EDIT."
+            )
+
+    def _warn_if_workspace_rules_auto_create(self) -> None:
+        """Warn at startup that a matching group name can now bring a workspace into being."""
+        if self.WORKSPACE_RULES_AUTO_CREATE and not self.MLFLOW_ENABLE_WORKSPACES:
+            logger.warning("WORKSPACE_RULES_AUTO_CREATE has no effect without MLFLOW_ENABLE_WORKSPACES.")
+        elif self.WORKSPACE_RULES_AUTO_CREATE and self.MLFLOW_ENABLE_WORKSPACES:
+            logger.warning(
+                "WORKSPACE_RULES_AUTO_CREATE is on: anyone who can create a group matching an enforcing workspace group rule "
+                "can create its workspace (at most %d per arrival, WORKSPACE_RULES_AUTO_CREATE_LIMIT). Keep rule patterns narrow.",
+                self.WORKSPACE_RULES_AUTO_CREATE_LIMIT,
+            )
+
+    def _resolve_workspace_creation_permission(self) -> None:
+        """Normalise OIDC_WORKSPACE_CREATION_PERMISSION to EDIT or MANAGE.
+
+        EDIT lets workspace members create resources without the workspace-level rights MANAGE
+        carries (update or delete the workspace, grant access onward). An unrecognised value is
+        treated as MANAGE: a typo in a creation threshold must not lower it.
+        """
+        raw = str(self.OIDC_WORKSPACE_CREATION_PERMISSION or "")
+        value = raw.strip().upper()
+        if value not in ("EDIT", "MANAGE"):
+            # The value is not echoed: configuration can come from a secret provider, and a value set
+            # by mistake may be one.
+            logger.warning("OIDC_WORKSPACE_CREATION_PERMISSION must be EDIT or MANAGE (got %d characters, not shown); treating it as MANAGE.", len(raw))
+            value = "MANAGE"
+        self.OIDC_WORKSPACE_CREATION_PERMISSION = value
+        if value == "EDIT" and self.MLFLOW_ENABLE_WORKSPACES:
+            logger.warning(
+                "OIDC_WORKSPACE_CREATION_PERMISSION=EDIT: every workspace EDIT grant also creates resources, and the creator "
+                "holds MANAGE on each, which can share it beyond the workspace. That includes EDIT given by workspace group "
+                "rules (WORKSPACE_RULES_MAX_PERMISSION, EDIT by default) and by OIDC_WORKSPACE_DEFAULT_PERMISSION."
             )
 
     def _warn_if_group_name_unusable(self) -> None:

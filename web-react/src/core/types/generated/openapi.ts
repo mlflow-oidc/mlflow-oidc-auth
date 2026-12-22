@@ -288,6 +288,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/2.0/mlflow/permissions/groups/{group_name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a group
+         * @description Deletes a group, its memberships and every permission granted to it. Only admins can delete groups. A group, or a membership, that another source owns (SCIM, for example) is refused with 409 under MANAGED_BY_ENFORCEMENT=enforce unless the request says admin_override: true.
+         */
+        delete: operations["delete_group_api_2_0_mlflow_permissions_groups__group_name__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/2.0/mlflow/permissions/groups/{group_name}/experiment-patterns": {
         parameters: {
             query?: never;
@@ -296,14 +316,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get group experiment pattern permissions
-         * @description Retrieves all experiment regex pattern permissions for a specific group.
+         * List experiment pattern permissions for a group
+         * @description Retrieves a list of regex-based experiment permission patterns for the specified group.
          */
         get: operations["get_group_experiment_pattern_permissions_api_2_0_mlflow_permissions_groups__group_name__experiment_patterns_get"];
         put?: never;
         /**
          * Create experiment pattern permission for a group
-         * @description Creates a new regex pattern permission for a group to access experiments.
+         * @description Creates a regex-based experiment permission pattern for a group.
          */
         post: operations["create_group_experiment_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__experiment_patterns_post"];
         delete?: never;
@@ -320,22 +340,22 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get specific experiment pattern permission for a group
-         * @description Retrieves a specific experiment regex pattern permission for a group.
+         * Get experiment pattern permission for a group
+         * @description Gets a regex-based experiment permission pattern for a group.
          */
         get: operations["get_group_experiment_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__experiment_patterns__id__get"];
         put?: never;
         post?: never;
         /**
          * Delete experiment pattern permission for a group
-         * @description Deletes a specific experiment regex pattern permission for a group.
+         * @description Deletes a regex-based experiment permission pattern for a group.
          */
         delete: operations["delete_group_experiment_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__experiment_patterns__id__delete"];
         options?: never;
         head?: never;
         /**
          * Update experiment pattern permission for a group
-         * @description Updates a specific experiment regex pattern permission for a group.
+         * @description Updates a regex-based experiment permission pattern for a group.
          */
         patch: operations["update_group_experiment_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__experiment_patterns__id__patch"];
         trace?: never;
@@ -371,19 +391,19 @@ export interface paths {
         put?: never;
         /**
          * Create experiment permission for a group
-         * @description Creates a new permission for a group to access a specific experiment.
+         * @description Creates the experiment permission for a group.
          */
         post: operations["create_group_experiment_permission_api_2_0_mlflow_permissions_groups__group_name__experiments__experiment_id__post"];
         /**
          * Delete experiment permission for a group
-         * @description Deletes the permission for a group on a specific experiment.
+         * @description Deletes the experiment permission for a group.
          */
         delete: operations["delete_group_experiment_permission_api_2_0_mlflow_permissions_groups__group_name__experiments__experiment_id__delete"];
         options?: never;
         head?: never;
         /**
          * Update experiment permission for a group
-         * @description Updates the permission for a group on a specific experiment.
+         * @description Updates the experiment permission for a group.
          */
         patch: operations["update_group_experiment_permission_api_2_0_mlflow_permissions_groups__group_name__experiments__experiment_id__patch"];
         trace?: never;
@@ -423,7 +443,7 @@ export interface paths {
         put?: never;
         /**
          * Create gateway endpoint pattern permission for a group
-         * @description Creates a new regex-based permission pattern for gateway endpoint access.
+         * @description Creates a regex-based gateway endpoint permission pattern for a group.
          */
         post: operations["create_group_gateway_endpoint_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_endpoints_patterns_post"];
         delete?: never;
@@ -441,21 +461,21 @@ export interface paths {
         };
         /**
          * Get gateway endpoint pattern permission for a group
-         * @description Retrieves a specific regex-based gateway endpoint permission pattern for the specified group.
+         * @description Gets a regex-based gateway endpoint permission pattern for a group.
          */
         get: operations["get_group_gateway_endpoint_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_endpoints_patterns__id__get"];
         put?: never;
         post?: never;
         /**
          * Delete gateway endpoint pattern permission for a group
-         * @description Deletes a specific regex-based gateway endpoint permission pattern for the specified group.
+         * @description Deletes a regex-based gateway endpoint permission pattern for a group.
          */
         delete: operations["delete_group_gateway_endpoint_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_endpoints_patterns__id__delete"];
         options?: never;
         head?: never;
         /**
          * Update gateway endpoint pattern permission for a group
-         * @description Updates a specific regex-based gateway endpoint permission pattern for the specified group.
+         * @description Updates a regex-based gateway endpoint permission pattern for a group.
          */
         patch: operations["update_group_gateway_endpoint_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_endpoints_patterns__id__patch"];
         trace?: never;
@@ -469,25 +489,25 @@ export interface paths {
         };
         /**
          * Get gateway endpoint permission for a group
-         * @description Retrieves the permission for a group on a specific gateway endpoint.
+         * @description Gets the gateway endpoint permission for a group.
          */
         get: operations["get_group_gateway_endpoint_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_endpoints__name__get"];
         put?: never;
         /**
          * Create gateway endpoint permission for a group
-         * @description Creates a new permission for a group to access a specific gateway endpoint.
+         * @description Creates the gateway endpoint permission for a group.
          */
         post: operations["create_group_gateway_endpoint_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_endpoints__name__post"];
         /**
          * Delete gateway endpoint permission for a group
-         * @description Deletes the permission for a group on a specific gateway endpoint.
+         * @description Deletes the gateway endpoint permission for a group.
          */
         delete: operations["delete_group_gateway_endpoint_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_endpoints__name__delete"];
         options?: never;
         head?: never;
         /**
          * Update gateway endpoint permission for a group
-         * @description Updates the permission for a group on a specific gateway endpoint.
+         * @description Updates the gateway endpoint permission for a group.
          */
         patch: operations["update_group_gateway_endpoint_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_endpoints__name__patch"];
         trace?: never;
@@ -527,7 +547,7 @@ export interface paths {
         put?: never;
         /**
          * Create gateway model definition pattern permission for a group
-         * @description Creates a new regex-based permission pattern for gateway model definition access.
+         * @description Creates a regex-based gateway model definition permission pattern for a group.
          */
         post: operations["create_group_gateway_model_definition_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_model_definitions_patterns_post"];
         delete?: never;
@@ -545,21 +565,21 @@ export interface paths {
         };
         /**
          * Get gateway model definition pattern permission for a group
-         * @description Retrieves a specific regex-based gateway model definition permission pattern for the specified group.
+         * @description Gets a regex-based gateway model definition permission pattern for a group.
          */
         get: operations["get_group_gateway_model_definition_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_model_definitions_patterns__id__get"];
         put?: never;
         post?: never;
         /**
          * Delete gateway model definition pattern permission for a group
-         * @description Deletes a specific regex-based gateway model definition permission pattern for the specified group.
+         * @description Deletes a regex-based gateway model definition permission pattern for a group.
          */
         delete: operations["delete_group_gateway_model_definition_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_model_definitions_patterns__id__delete"];
         options?: never;
         head?: never;
         /**
          * Update gateway model definition pattern permission for a group
-         * @description Updates a specific regex-based gateway model definition permission pattern for the specified group.
+         * @description Updates a regex-based gateway model definition permission pattern for a group.
          */
         patch: operations["update_group_gateway_model_definition_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_model_definitions_patterns__id__patch"];
         trace?: never;
@@ -573,25 +593,25 @@ export interface paths {
         };
         /**
          * Get gateway model definition permission for a group
-         * @description Retrieves the permission for a group on a specific gateway model definition.
+         * @description Gets the gateway model definition permission for a group.
          */
         get: operations["get_group_gateway_model_definition_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_model_definitions__name__get"];
         put?: never;
         /**
          * Create gateway model definition permission for a group
-         * @description Creates a new permission for a group to access a specific gateway model definition.
+         * @description Creates the gateway model definition permission for a group.
          */
         post: operations["create_group_gateway_model_definition_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_model_definitions__name__post"];
         /**
          * Delete gateway model definition permission for a group
-         * @description Deletes the permission for a group on a specific gateway model definition.
+         * @description Deletes the gateway model definition permission for a group.
          */
         delete: operations["delete_group_gateway_model_definition_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_model_definitions__name__delete"];
         options?: never;
         head?: never;
         /**
          * Update gateway model definition permission for a group
-         * @description Updates the permission for a group on a specific gateway model definition.
+         * @description Updates the gateway model definition permission for a group.
          */
         patch: operations["update_group_gateway_model_definition_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_model_definitions__name__patch"];
         trace?: never;
@@ -631,7 +651,7 @@ export interface paths {
         put?: never;
         /**
          * Create gateway secret pattern permission for a group
-         * @description Creates a new regex-based permission pattern for gateway secret access.
+         * @description Creates a regex-based gateway secret permission pattern for a group.
          */
         post: operations["create_group_gateway_secret_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_secrets_patterns_post"];
         delete?: never;
@@ -649,21 +669,21 @@ export interface paths {
         };
         /**
          * Get gateway secret pattern permission for a group
-         * @description Retrieves a specific regex-based gateway secret permission pattern for the specified group.
+         * @description Gets a regex-based gateway secret permission pattern for a group.
          */
         get: operations["get_group_gateway_secret_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_secrets_patterns__id__get"];
         put?: never;
         post?: never;
         /**
          * Delete gateway secret pattern permission for a group
-         * @description Deletes a specific regex-based gateway secret permission pattern for the specified group.
+         * @description Deletes a regex-based gateway secret permission pattern for a group.
          */
         delete: operations["delete_group_gateway_secret_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_secrets_patterns__id__delete"];
         options?: never;
         head?: never;
         /**
          * Update gateway secret pattern permission for a group
-         * @description Updates a specific regex-based gateway secret permission pattern for the specified group.
+         * @description Updates a regex-based gateway secret permission pattern for a group.
          */
         patch: operations["update_group_gateway_secret_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_secrets_patterns__id__patch"];
         trace?: never;
@@ -677,25 +697,25 @@ export interface paths {
         };
         /**
          * Get gateway secret permission for a group
-         * @description Retrieves the permission for a group on a specific gateway secret.
+         * @description Gets the gateway secret permission for a group.
          */
         get: operations["get_group_gateway_secret_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_secrets__name__get"];
         put?: never;
         /**
          * Create gateway secret permission for a group
-         * @description Creates a new permission for a group to access a specific gateway secret.
+         * @description Creates the gateway secret permission for a group.
          */
         post: operations["create_group_gateway_secret_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_secrets__name__post"];
         /**
          * Delete gateway secret permission for a group
-         * @description Deletes the permission for a group on a specific gateway secret.
+         * @description Deletes the gateway secret permission for a group.
          */
         delete: operations["delete_group_gateway_secret_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_secrets__name__delete"];
         options?: never;
         head?: never;
         /**
          * Update gateway secret permission for a group
-         * @description Updates the permission for a group on a specific gateway secret.
+         * @description Updates the gateway secret permission for a group.
          */
         patch: operations["update_group_gateway_secret_permission_api_2_0_mlflow_permissions_groups__group_name__gateways_secrets__name__patch"];
         trace?: never;
@@ -768,14 +788,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get group prompt pattern permissions
-         * @description Retrieves all prompt regex pattern permissions for a specific group.
+         * List prompt pattern permissions for a group
+         * @description Retrieves a list of regex-based prompt permission patterns for the specified group.
          */
         get: operations["get_group_prompt_pattern_permissions_api_2_0_mlflow_permissions_groups__group_name__prompts_patterns_get"];
         put?: never;
         /**
          * Create prompt pattern permission for a group
-         * @description Creates a new regex pattern permission for a group to access prompts.
+         * @description Creates a regex-based prompt permission pattern for a group.
          */
         post: operations["create_group_prompt_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__prompts_patterns_post"];
         delete?: never;
@@ -792,22 +812,22 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get specific prompt pattern permission for a group
-         * @description Retrieves a specific prompt regex pattern permission for a group.
+         * Get prompt pattern permission for a group
+         * @description Gets a regex-based prompt permission pattern for a group.
          */
         get: operations["get_group_prompt_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__prompts_patterns__id__get"];
         put?: never;
         post?: never;
         /**
          * Delete prompt pattern permission for a group
-         * @description Deletes a specific prompt regex pattern permission for a group.
+         * @description Deletes a regex-based prompt permission pattern for a group.
          */
         delete: operations["delete_group_prompt_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__prompts_patterns__id__delete"];
         options?: never;
         head?: never;
         /**
          * Update prompt pattern permission for a group
-         * @description Updates a specific prompt regex pattern permission for a group.
+         * @description Updates a regex-based prompt permission pattern for a group.
          */
         patch: operations["update_group_prompt_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__prompts_patterns__id__patch"];
         trace?: never;
@@ -823,19 +843,19 @@ export interface paths {
         put?: never;
         /**
          * Create prompt permission for a group
-         * @description Creates a new permission for a group to access a specific prompt.
+         * @description Creates the prompt permission for a group.
          */
         post: operations["create_group_prompt_permission_api_2_0_mlflow_permissions_groups__group_name__prompts__prompt_name__post"];
         /**
          * Delete prompt permission for a group
-         * @description Deletes the permission for a group on a specific prompt.
+         * @description Deletes the prompt permission for a group.
          */
         delete: operations["delete_group_prompt_permission_api_2_0_mlflow_permissions_groups__group_name__prompts__prompt_name__delete"];
         options?: never;
         head?: never;
         /**
          * Update prompt permission for a group
-         * @description Updates the permission for a group on a specific prompt.
+         * @description Updates the prompt permission for a group.
          */
         patch: operations["update_group_prompt_permission_api_2_0_mlflow_permissions_groups__group_name__prompts__prompt_name__patch"];
         trace?: never;
@@ -868,14 +888,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get group registered model pattern permissions
-         * @description Retrieves all registered model regex pattern permissions for a specific group.
+         * List registered model pattern permissions for a group
+         * @description Retrieves a list of regex-based registered model permission patterns for the specified group.
          */
         get: operations["get_group_registered_model_pattern_permissions_api_2_0_mlflow_permissions_groups__group_name__registered_models_patterns_get"];
         put?: never;
         /**
          * Create registered model pattern permission for a group
-         * @description Creates a new regex pattern permission for a group to access registered models.
+         * @description Creates a regex-based registered model permission pattern for a group.
          */
         post: operations["create_group_registered_model_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__registered_models_patterns_post"];
         delete?: never;
@@ -892,22 +912,22 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get specific registered model pattern permission for a group
-         * @description Retrieves a specific registered model regex pattern permission for a group.
+         * Get registered model pattern permission for a group
+         * @description Gets a regex-based registered model permission pattern for a group.
          */
         get: operations["get_group_registered_model_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__registered_models_patterns__id__get"];
         put?: never;
         post?: never;
         /**
          * Delete registered model pattern permission for a group
-         * @description Deletes a specific registered model regex pattern permission for a group.
+         * @description Deletes a regex-based registered model permission pattern for a group.
          */
         delete: operations["delete_group_registered_model_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__registered_models_patterns__id__delete"];
         options?: never;
         head?: never;
         /**
          * Update registered model pattern permission for a group
-         * @description Updates a specific registered model regex pattern permission for a group.
+         * @description Updates a regex-based registered model permission pattern for a group.
          */
         patch: operations["update_group_registered_model_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__registered_models_patterns__id__patch"];
         trace?: never;
@@ -923,19 +943,19 @@ export interface paths {
         put?: never;
         /**
          * Create registered model permission for a group
-         * @description Creates a new permission for a group to access a specific registered model.
+         * @description Creates the registered model permission for a group.
          */
         post: operations["create_group_registered_model_permission_api_2_0_mlflow_permissions_groups__group_name__registered_models__name__post"];
         /**
          * Delete registered model permission for a group
-         * @description Deletes the permission for a group on a specific registered model.
+         * @description Deletes the registered model permission for a group.
          */
         delete: operations["delete_group_registered_model_permission_api_2_0_mlflow_permissions_groups__group_name__registered_models__name__delete"];
         options?: never;
         head?: never;
         /**
          * Update registered model permission for a group
-         * @description Updates the permission for a group on a specific registered model.
+         * @description Updates the registered model permission for a group.
          */
         patch: operations["update_group_registered_model_permission_api_2_0_mlflow_permissions_groups__group_name__registered_models__name__patch"];
         trace?: never;
@@ -948,14 +968,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get group scorer pattern permissions
-         * @description Retrieves all scorer regex pattern permissions for a specific group.
+         * List scorer pattern permissions for a group
+         * @description Retrieves a list of regex-based scorer permission patterns for the specified group.
          */
         get: operations["get_group_scorer_pattern_permissions_api_2_0_mlflow_permissions_groups__group_name__scorer_patterns_get"];
         put?: never;
         /**
          * Create scorer pattern permission for a group
-         * @description Creates a new regex pattern permission for a group to access scorers.
+         * @description Creates a regex-based scorer permission pattern for a group.
          */
         post: operations["create_group_scorer_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__scorer_patterns_post"];
         delete?: never;
@@ -972,22 +992,22 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get specific scorer pattern permission for a group
-         * @description Retrieves a specific scorer regex pattern permission for a group.
+         * Get scorer pattern permission for a group
+         * @description Gets a regex-based scorer permission pattern for a group.
          */
         get: operations["get_group_scorer_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__scorer_patterns__id__get"];
         put?: never;
         post?: never;
         /**
          * Delete scorer pattern permission for a group
-         * @description Deletes a specific scorer regex pattern permission for a group.
+         * @description Deletes a regex-based scorer permission pattern for a group.
          */
         delete: operations["delete_group_scorer_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__scorer_patterns__id__delete"];
         options?: never;
         head?: never;
         /**
          * Update scorer pattern permission for a group
-         * @description Updates a specific scorer regex pattern permission for a group.
+         * @description Updates a regex-based scorer permission pattern for a group.
          */
         patch: operations["update_group_scorer_pattern_permission_api_2_0_mlflow_permissions_groups__group_name__scorer_patterns__id__patch"];
         trace?: never;
@@ -1023,21 +1043,61 @@ export interface paths {
         put?: never;
         /**
          * Create scorer permission for a group
-         * @description Creates a new permission for a group to access a specific scorer.
+         * @description Creates the scorer permission for a group.
          */
         post: operations["create_group_scorer_permission_api_2_0_mlflow_permissions_groups__group_name__scorers__experiment_id___scorer_name__post"];
         /**
          * Delete scorer permission for a group
-         * @description Deletes the permission for a group on a specific scorer.
+         * @description Deletes the scorer permission for a group.
          */
         delete: operations["delete_group_scorer_permission_api_2_0_mlflow_permissions_groups__group_name__scorers__experiment_id___scorer_name__delete"];
         options?: never;
         head?: never;
         /**
          * Update scorer permission for a group
-         * @description Updates the permission for a group on a specific scorer.
+         * @description Updates the scorer permission for a group.
          */
         patch: operations["update_group_scorer_permission_api_2_0_mlflow_permissions_groups__group_name__scorers__experiment_id___scorer_name__patch"];
+        trace?: never;
+    };
+    "/api/2.0/mlflow/permissions/groups/{group_name}/skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a group's skill grants
+         * @description The group's grants in the request's workspace: all of them for an admin, otherwise those on skills the caller can MANAGE.
+         */
+        get: operations["get_group_skill_permissions_api_2_0_mlflow_permissions_groups__group_name__skills_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/2.0/mlflow/permissions/groups/{group_name}/skills/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a group's grant on a skill */
+        get: operations["get_group_skill_permission_api_2_0_mlflow_permissions_groups__group_name__skills__name__get"];
+        put?: never;
+        /** Grant a group a permission on a skill */
+        post: operations["create_group_skill_permission_api_2_0_mlflow_permissions_groups__group_name__skills__name__post"];
+        /** Revoke a group's grant on a skill */
+        delete: operations["delete_group_skill_permission_api_2_0_mlflow_permissions_groups__group_name__skills__name__delete"];
+        options?: never;
+        head?: never;
+        /** Change a group's grant on a skill */
+        patch: operations["update_group_skill_permission_api_2_0_mlflow_permissions_groups__group_name__skills__name__patch"];
         trace?: never;
     };
     "/api/2.0/mlflow/permissions/groups/{group_name}/users": {
@@ -1234,6 +1294,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/2.0/mlflow/permissions/skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List skills the caller may manage
+         * @description Skills of the request's workspace: all of them for an admin, otherwise those the caller can MANAGE.
+         */
+        get: operations["list_skills_api_2_0_mlflow_permissions_skills_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/2.0/mlflow/permissions/skills/{name}/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List groups with a grant on a skill */
+        get: operations["get_skill_groups_api_2_0_mlflow_permissions_skills__name__groups_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/2.0/mlflow/permissions/skills/{name}/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List users with a grant on a skill */
+        get: operations["get_skill_users_api_2_0_mlflow_permissions_skills__name__users_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/2.0/mlflow/permissions/users/{username}/experiment-patterns": {
         parameters: {
             query?: never;
@@ -1248,8 +1362,8 @@ export interface paths {
         get: operations["list_user_experiment_pattern_permissions_api_2_0_mlflow_permissions_users__username__experiment_patterns_get"];
         put?: never;
         /**
-         * Create experiment pattern permission
-         * @description Creates a new regex-based permission pattern for experiment access.
+         * Create experiment pattern permission for a user
+         * @description Creates a regex-based experiment permission pattern for a user.
          */
         post: operations["create_user_experiment_pattern_permission_api_2_0_mlflow_permissions_users__username__experiment_patterns_post"];
         delete?: never;
@@ -1267,21 +1381,21 @@ export interface paths {
         };
         /**
          * Get experiment pattern permission for a user
-         * @description Retrieves a specific regex-based experiment permission pattern for the specified user.
+         * @description Gets a regex-based experiment permission pattern for a user.
          */
         get: operations["get_user_experiment_pattern_permission_api_2_0_mlflow_permissions_users__username__experiment_patterns__id__get"];
         put?: never;
         post?: never;
         /**
          * Delete experiment pattern permission for a user
-         * @description Deletes a specific regex-based experiment permission pattern for the specified user.
+         * @description Deletes a regex-based experiment permission pattern for a user.
          */
         delete: operations["delete_user_experiment_pattern_permission_api_2_0_mlflow_permissions_users__username__experiment_patterns__id__delete"];
         options?: never;
         head?: never;
         /**
          * Update experiment pattern permission for a user
-         * @description Updates a specific regex-based experiment permission pattern for the specified user.
+         * @description Updates a regex-based experiment permission pattern for a user.
          */
         patch: operations["update_user_experiment_pattern_permission_api_2_0_mlflow_permissions_users__username__experiment_patterns__id__patch"];
         trace?: never;
@@ -1315,25 +1429,25 @@ export interface paths {
         };
         /**
          * Get experiment permission for a user
-         * @description Retrieves the permission for a user on a specific experiment.
+         * @description Gets the experiment permission for a user.
          */
         get: operations["get_user_experiment_permission_api_2_0_mlflow_permissions_users__username__experiments__experiment_id__get"];
         put?: never;
         /**
          * Create experiment permission for a user
-         * @description Creates a permission for a user to access a specific experiment.
+         * @description Creates the experiment permission for a user.
          */
         post: operations["create_user_experiment_permission_api_2_0_mlflow_permissions_users__username__experiments__experiment_id__post"];
         /**
          * Delete experiment permission for a user
-         * @description Deletes the permission for a user on a specific experiment.
+         * @description Deletes the experiment permission for a user.
          */
         delete: operations["delete_user_experiment_permission_api_2_0_mlflow_permissions_users__username__experiments__experiment_id__delete"];
         options?: never;
         head?: never;
         /**
          * Update experiment permission for a user
-         * @description Updates the permission for a user on a specific experiment.
+         * @description Updates the experiment permission for a user.
          */
         patch: operations["update_user_experiment_permission_api_2_0_mlflow_permissions_users__username__experiments__experiment_id__patch"];
         trace?: never;
@@ -1373,7 +1487,7 @@ export interface paths {
         put?: never;
         /**
          * Create gateway endpoint pattern permission for a user
-         * @description Creates a new regex-based permission pattern for gateway endpoint access.
+         * @description Creates a regex-based gateway endpoint permission pattern for a user.
          */
         post: operations["create_user_gateway_endpoint_pattern_permission_api_2_0_mlflow_permissions_users__username__gateways_endpoints_patterns_post"];
         delete?: never;
@@ -1391,21 +1505,21 @@ export interface paths {
         };
         /**
          * Get gateway endpoint pattern permission for a user
-         * @description Retrieves a specific regex-based gateway endpoint permission pattern for the specified user.
+         * @description Gets a regex-based gateway endpoint permission pattern for a user.
          */
         get: operations["get_user_gateway_endpoint_pattern_permission_api_2_0_mlflow_permissions_users__username__gateways_endpoints_patterns__id__get"];
         put?: never;
         post?: never;
         /**
          * Delete gateway endpoint pattern permission for a user
-         * @description Deletes a specific regex-based gateway endpoint permission pattern for the specified user.
+         * @description Deletes a regex-based gateway endpoint permission pattern for a user.
          */
         delete: operations["delete_user_gateway_endpoint_pattern_permission_api_2_0_mlflow_permissions_users__username__gateways_endpoints_patterns__id__delete"];
         options?: never;
         head?: never;
         /**
          * Update gateway endpoint pattern permission for a user
-         * @description Updates a specific regex-based gateway endpoint permission pattern for the specified user.
+         * @description Updates a regex-based gateway endpoint permission pattern for a user.
          */
         patch: operations["update_user_gateway_endpoint_pattern_permission_api_2_0_mlflow_permissions_users__username__gateways_endpoints_patterns__id__patch"];
         trace?: never;
@@ -1419,25 +1533,25 @@ export interface paths {
         };
         /**
          * Get gateway endpoint permission for a user
-         * @description Retrieves the permission for a user on a specific gateway endpoint.
+         * @description Gets the gateway endpoint permission for a user.
          */
         get: operations["get_user_gateway_endpoint_permission_api_2_0_mlflow_permissions_users__username__gateways_endpoints__name__get"];
         put?: never;
         /**
          * Create gateway endpoint permission for a user
-         * @description Creates a new permission for a user to access a specific gateway endpoint.
+         * @description Creates the gateway endpoint permission for a user.
          */
         post: operations["create_user_gateway_endpoint_permission_api_2_0_mlflow_permissions_users__username__gateways_endpoints__name__post"];
         /**
          * Delete gateway endpoint permission for a user
-         * @description Deletes the permission for a user on a specific gateway endpoint.
+         * @description Deletes the gateway endpoint permission for a user.
          */
         delete: operations["delete_user_gateway_endpoint_permission_api_2_0_mlflow_permissions_users__username__gateways_endpoints__name__delete"];
         options?: never;
         head?: never;
         /**
          * Update gateway endpoint permission for a user
-         * @description Updates the permission for a user on a specific gateway endpoint.
+         * @description Updates the gateway endpoint permission for a user.
          */
         patch: operations["update_user_gateway_endpoint_permission_api_2_0_mlflow_permissions_users__username__gateways_endpoints__name__patch"];
         trace?: never;
@@ -1477,7 +1591,7 @@ export interface paths {
         put?: never;
         /**
          * Create gateway model definition pattern permission for a user
-         * @description Creates a new regex-based permission pattern for gateway model definition access.
+         * @description Creates a regex-based gateway model definition permission pattern for a user.
          */
         post: operations["create_user_gateway_model_definition_pattern_permission_api_2_0_mlflow_permissions_users__username__gateways_model_definitions_patterns_post"];
         delete?: never;
@@ -1495,21 +1609,21 @@ export interface paths {
         };
         /**
          * Get gateway model definition pattern permission for a user
-         * @description Retrieves a specific regex-based gateway model definition permission pattern for the specified user.
+         * @description Gets a regex-based gateway model definition permission pattern for a user.
          */
         get: operations["get_user_gateway_model_definition_pattern_permission_api_2_0_mlflow_permissions_users__username__gateways_model_definitions_patterns__id__get"];
         put?: never;
         post?: never;
         /**
          * Delete gateway model definition pattern permission for a user
-         * @description Deletes a specific regex-based gateway model definition permission pattern for the specified user.
+         * @description Deletes a regex-based gateway model definition permission pattern for a user.
          */
         delete: operations["delete_user_gateway_model_definition_pattern_permission_api_2_0_mlflow_permissions_users__username__gateways_model_definitions_patterns__id__delete"];
         options?: never;
         head?: never;
         /**
          * Update gateway model definition pattern permission for a user
-         * @description Updates a specific regex-based gateway model definition permission pattern for the specified user.
+         * @description Updates a regex-based gateway model definition permission pattern for a user.
          */
         patch: operations["update_user_gateway_model_definition_pattern_permission_api_2_0_mlflow_permissions_users__username__gateways_model_definitions_patterns__id__patch"];
         trace?: never;
@@ -1523,25 +1637,25 @@ export interface paths {
         };
         /**
          * Get gateway model definition permission for a user
-         * @description Retrieves the permission for a user on a specific gateway model definition.
+         * @description Gets the gateway model definition permission for a user.
          */
         get: operations["get_user_gateway_model_definition_permission_api_2_0_mlflow_permissions_users__username__gateways_model_definitions__name__get"];
         put?: never;
         /**
          * Create gateway model definition permission for a user
-         * @description Creates a new permission for a user to access a specific gateway model definition.
+         * @description Creates the gateway model definition permission for a user.
          */
         post: operations["create_user_gateway_model_definition_permission_api_2_0_mlflow_permissions_users__username__gateways_model_definitions__name__post"];
         /**
          * Delete gateway model definition permission for a user
-         * @description Deletes the permission for a user on a specific gateway model definition.
+         * @description Deletes the gateway model definition permission for a user.
          */
         delete: operations["delete_user_gateway_model_definition_permission_api_2_0_mlflow_permissions_users__username__gateways_model_definitions__name__delete"];
         options?: never;
         head?: never;
         /**
          * Update gateway model definition permission for a user
-         * @description Updates the permission for a user on a specific gateway model definition.
+         * @description Updates the gateway model definition permission for a user.
          */
         patch: operations["update_user_gateway_model_definition_permission_api_2_0_mlflow_permissions_users__username__gateways_model_definitions__name__patch"];
         trace?: never;
@@ -1581,7 +1695,7 @@ export interface paths {
         put?: never;
         /**
          * Create gateway secret pattern permission for a user
-         * @description Creates a new regex-based permission pattern for gateway secret access.
+         * @description Creates a regex-based gateway secret permission pattern for a user.
          */
         post: operations["create_user_gateway_secret_pattern_permission_api_2_0_mlflow_permissions_users__username__gateways_secrets_patterns_post"];
         delete?: never;
@@ -1599,21 +1713,21 @@ export interface paths {
         };
         /**
          * Get gateway secret pattern permission for a user
-         * @description Retrieves a specific regex-based gateway secret permission pattern for the specified user.
+         * @description Gets a regex-based gateway secret permission pattern for a user.
          */
         get: operations["get_user_gateway_secret_pattern_permission_api_2_0_mlflow_permissions_users__username__gateways_secrets_patterns__id__get"];
         put?: never;
         post?: never;
         /**
          * Delete gateway secret pattern permission for a user
-         * @description Deletes a specific regex-based gateway secret permission pattern for the specified user.
+         * @description Deletes a regex-based gateway secret permission pattern for a user.
          */
         delete: operations["delete_user_gateway_secret_pattern_permission_api_2_0_mlflow_permissions_users__username__gateways_secrets_patterns__id__delete"];
         options?: never;
         head?: never;
         /**
          * Update gateway secret pattern permission for a user
-         * @description Updates a specific regex-based gateway secret permission pattern for the specified user.
+         * @description Updates a regex-based gateway secret permission pattern for a user.
          */
         patch: operations["update_user_gateway_secret_pattern_permission_api_2_0_mlflow_permissions_users__username__gateways_secrets_patterns__id__patch"];
         trace?: never;
@@ -1627,25 +1741,25 @@ export interface paths {
         };
         /**
          * Get gateway secret permission for a user
-         * @description Retrieves the permission for a user on a specific gateway secret.
+         * @description Gets the gateway secret permission for a user.
          */
         get: operations["get_user_gateway_secret_permission_api_2_0_mlflow_permissions_users__username__gateways_secrets__name__get"];
         put?: never;
         /**
          * Create gateway secret permission for a user
-         * @description Creates a new permission for a user to access a specific gateway secret.
+         * @description Creates the gateway secret permission for a user.
          */
         post: operations["create_user_gateway_secret_permission_api_2_0_mlflow_permissions_users__username__gateways_secrets__name__post"];
         /**
          * Delete gateway secret permission for a user
-         * @description Deletes the permission for a user on a specific gateway secret.
+         * @description Deletes the gateway secret permission for a user.
          */
         delete: operations["delete_user_gateway_secret_permission_api_2_0_mlflow_permissions_users__username__gateways_secrets__name__delete"];
         options?: never;
         head?: never;
         /**
          * Update gateway secret permission for a user
-         * @description Updates the permission for a user on a specific gateway secret.
+         * @description Updates the gateway secret permission for a user.
          */
         patch: operations["update_user_gateway_secret_permission_api_2_0_mlflow_permissions_users__username__gateways_secrets__name__patch"];
         trace?: never;
@@ -1725,7 +1839,7 @@ export interface paths {
         put?: never;
         /**
          * Create prompt pattern permission for a user
-         * @description Creates a new regex-based permission pattern for prompt access.
+         * @description Creates a regex-based prompt permission pattern for a user.
          */
         post: operations["create_user_prompt_regex_permission_api_2_0_mlflow_permissions_users__username__prompts_patterns_post"];
         delete?: never;
@@ -1743,21 +1857,21 @@ export interface paths {
         };
         /**
          * Get prompt pattern permission for a user
-         * @description Retrieves a specific regex-based prompt permission pattern for the specified user.
+         * @description Gets a regex-based prompt permission pattern for a user.
          */
         get: operations["get_user_prompt_regex_permission_api_2_0_mlflow_permissions_users__username__prompts_patterns__id__get"];
         put?: never;
         post?: never;
         /**
          * Delete prompt pattern permission for a user
-         * @description Deletes a specific regex-based prompt permission pattern for the specified user.
+         * @description Deletes a regex-based prompt permission pattern for a user.
          */
         delete: operations["delete_user_prompt_regex_permission_api_2_0_mlflow_permissions_users__username__prompts_patterns__id__delete"];
         options?: never;
         head?: never;
         /**
          * Update prompt pattern permission for a user
-         * @description Updates a specific regex-based prompt permission pattern for the specified user.
+         * @description Updates a regex-based prompt permission pattern for a user.
          */
         patch: operations["update_user_prompt_regex_permission_api_2_0_mlflow_permissions_users__username__prompts_patterns__id__patch"];
         trace?: never;
@@ -1771,25 +1885,25 @@ export interface paths {
         };
         /**
          * Get prompt permission for a user
-         * @description Retrieves the permission for a user on a specific prompt.
+         * @description Gets the prompt permission for a user.
          */
         get: operations["get_user_prompt_permission_api_2_0_mlflow_permissions_users__username__prompts__name__get"];
         put?: never;
         /**
          * Create prompt permission for a user
-         * @description Creates a new permission for a user to access a specific prompt.
+         * @description Creates the prompt permission for a user.
          */
         post: operations["create_user_prompt_permission_api_2_0_mlflow_permissions_users__username__prompts__name__post"];
         /**
          * Delete prompt permission for a user
-         * @description Deletes the permission for a user on a specific prompt.
+         * @description Deletes the prompt permission for a user.
          */
         delete: operations["delete_user_prompt_permission_api_2_0_mlflow_permissions_users__username__prompts__name__delete"];
         options?: never;
         head?: never;
         /**
          * Update prompt permission for a user
-         * @description Updates the permission for a user on a specific prompt.
+         * @description Updates the prompt permission for a user.
          */
         patch: operations["update_user_prompt_permission_api_2_0_mlflow_permissions_users__username__prompts__name__patch"];
         trace?: never;
@@ -1829,7 +1943,7 @@ export interface paths {
         put?: never;
         /**
          * Create registered model pattern permission for a user
-         * @description Creates a new regex-based permission pattern for registered model access.
+         * @description Creates a regex-based registered model permission pattern for a user.
          */
         post: operations["create_user_registered_model_regex_permission_api_2_0_mlflow_permissions_users__username__registered_models_patterns_post"];
         delete?: never;
@@ -1847,21 +1961,21 @@ export interface paths {
         };
         /**
          * Get registered model pattern permission for a user
-         * @description Retrieves a specific regex-based registered model permission pattern for the specified user.
+         * @description Gets a regex-based registered model permission pattern for a user.
          */
         get: operations["get_user_registered_model_regex_permission_api_2_0_mlflow_permissions_users__username__registered_models_patterns__id__get"];
         put?: never;
         post?: never;
         /**
          * Delete registered model pattern permission for a user
-         * @description Deletes a specific regex-based registered model permission pattern for the specified user.
+         * @description Deletes a regex-based registered model permission pattern for a user.
          */
         delete: operations["delete_user_registered_model_regex_permission_api_2_0_mlflow_permissions_users__username__registered_models_patterns__id__delete"];
         options?: never;
         head?: never;
         /**
          * Update registered model pattern permission for a user
-         * @description Updates a specific regex-based registered model permission pattern for the specified user.
+         * @description Updates a regex-based registered model permission pattern for a user.
          */
         patch: operations["update_user_registered_model_regex_permission_api_2_0_mlflow_permissions_users__username__registered_models_patterns__id__patch"];
         trace?: never;
@@ -1875,25 +1989,25 @@ export interface paths {
         };
         /**
          * Get registered model permission for a user
-         * @description Retrieves the permission for a user on a specific registered model.
+         * @description Gets the registered model permission for a user.
          */
         get: operations["get_user_registered_model_permission_api_2_0_mlflow_permissions_users__username__registered_models__name__get"];
         put?: never;
         /**
          * Create registered model permission for a user
-         * @description Creates a new permission for a user to access a specific registered model.
+         * @description Creates the registered model permission for a user.
          */
         post: operations["create_user_registered_model_permission_api_2_0_mlflow_permissions_users__username__registered_models__name__post"];
         /**
          * Delete registered model permission for a user
-         * @description Deletes the permission for a user on a specific registered model.
+         * @description Deletes the registered model permission for a user.
          */
         delete: operations["delete_user_registered_model_permission_api_2_0_mlflow_permissions_users__username__registered_models__name__delete"];
         options?: never;
         head?: never;
         /**
          * Update registered model permission for a user
-         * @description Updates the permission for a user on a specific registered model.
+         * @description Updates the registered model permission for a user.
          */
         patch: operations["update_user_registered_model_permission_api_2_0_mlflow_permissions_users__username__registered_models__name__patch"];
         trace?: never;
@@ -1913,7 +2027,7 @@ export interface paths {
         put?: never;
         /**
          * Create scorer pattern permission for a user
-         * @description Creates a new regex-based permission pattern for scorer access.
+         * @description Creates a regex-based scorer permission pattern for a user.
          */
         post: operations["create_user_scorer_regex_permission_api_2_0_mlflow_permissions_users__username__scorer_patterns_post"];
         delete?: never;
@@ -1930,22 +2044,22 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get specific scorer pattern permission for a user
-         * @description Retrieves a specific scorer regex pattern permission for a user.
+         * Get scorer pattern permission for a user
+         * @description Gets a regex-based scorer permission pattern for a user.
          */
         get: operations["get_user_scorer_pattern_permission_api_2_0_mlflow_permissions_users__username__scorer_patterns__id__get"];
         put?: never;
         post?: never;
         /**
          * Delete scorer pattern permission for a user
-         * @description Deletes a specific scorer regex pattern permission for a user.
+         * @description Deletes a regex-based scorer permission pattern for a user.
          */
         delete: operations["delete_user_scorer_pattern_permission_api_2_0_mlflow_permissions_users__username__scorer_patterns__id__delete"];
         options?: never;
         head?: never;
         /**
          * Update scorer pattern permission for a user
-         * @description Updates a specific scorer regex pattern permission for a user.
+         * @description Updates a regex-based scorer permission pattern for a user.
          */
         patch: operations["update_user_scorer_pattern_permission_api_2_0_mlflow_permissions_users__username__scorer_patterns__id__patch"];
         trace?: never;
@@ -1979,27 +2093,67 @@ export interface paths {
         };
         /**
          * Get scorer permission for a user
-         * @description Retrieves the permission for a user on a specific scorer.
+         * @description Gets the scorer permission for a user.
          */
         get: operations["get_user_scorer_permission_api_2_0_mlflow_permissions_users__username__scorers__experiment_id___scorer_name__get"];
         put?: never;
         /**
          * Create scorer permission for a user
-         * @description Creates a new permission for a user to access a specific scorer.
+         * @description Creates the scorer permission for a user.
          */
         post: operations["create_user_scorer_permission_api_2_0_mlflow_permissions_users__username__scorers__experiment_id___scorer_name__post"];
         /**
          * Delete scorer permission for a user
-         * @description Deletes the permission for a user on a specific scorer.
+         * @description Deletes the scorer permission for a user.
          */
         delete: operations["delete_user_scorer_permission_api_2_0_mlflow_permissions_users__username__scorers__experiment_id___scorer_name__delete"];
         options?: never;
         head?: never;
         /**
          * Update scorer permission for a user
-         * @description Updates the permission for a user on a specific scorer.
+         * @description Updates the scorer permission for a user.
          */
         patch: operations["update_user_scorer_permission_api_2_0_mlflow_permissions_users__username__scorers__experiment_id___scorer_name__patch"];
+        trace?: never;
+    };
+    "/api/2.0/mlflow/permissions/users/{username}/skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a user's skill permissions
+         * @description Effective permissions of a user on the skills of the request's workspace.
+         */
+        get: operations["get_user_skill_permissions_api_2_0_mlflow_permissions_users__username__skills_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/2.0/mlflow/permissions/users/{username}/skills/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a user's grant on a skill */
+        get: operations["get_user_skill_permission_api_2_0_mlflow_permissions_users__username__skills__name__get"];
+        put?: never;
+        /** Grant a user a permission on a skill */
+        post: operations["create_user_skill_permission_api_2_0_mlflow_permissions_users__username__skills__name__post"];
+        /** Revoke a user's grant on a skill */
+        delete: operations["delete_user_skill_permission_api_2_0_mlflow_permissions_users__username__skills__name__delete"];
+        options?: never;
+        head?: never;
+        /** Change a user's grant on a skill */
+        patch: operations["update_user_skill_permission_api_2_0_mlflow_permissions_users__username__skills__name__patch"];
         trace?: never;
     };
     "/api/2.0/mlflow/scim/activity": {
@@ -2238,6 +2392,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/2.0/mlflow/users/names": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List users with their display names
+         * @description Lists the users GET /users lists, each with its display name.
+         */
+        get: operations["list_user_names_api_2_0_mlflow_users_names_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/2.0/mlflow/users/ownership": {
         parameters: {
             query?: never;
@@ -2449,6 +2623,46 @@ export interface paths {
          * @description Deletes one access token of a user. It stops working immediately. Admins only.
          */
         delete: operations["delete_user_token_api_2_0_mlflow_users__username__tokens__token_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/3.0/mlflow/issue-detection-schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List issue detection schedules
+         * @description Every stored schedule on an active experiment, in every workspace, with its recorded writer.
+         */
+        get: operations["list_issue_detection_schedules_api_3_0_mlflow_issue_detection_schedules_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/3.0/mlflow/issue-detection-schedules/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check issue detection schedules now
+         * @description Run the schedule guard's check once, now, and pause every schedule that may not keep running.
+         */
+        post: operations["check_issue_detection_schedules_api_3_0_mlflow_issue_detection_schedules_check_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -3098,7 +3312,7 @@ export interface paths {
         put?: never;
         /**
          * Permanently delete trashed entities
-         * @description Permanently deletes entities (experiments, runs) that are in the trash based on specified criteria. With `run_ids` or `experiment_ids`, only the named runs, and the named experiments with their own runs, are deleted; with neither, the whole trash is emptied (limited by `older_than` if given). The response is 200 even when some named entities were kept: they are listed in `failed_runs` and `failed_experiments`.
+         * @description Permanently deletes entities (experiments, runs) that are in the trash based on specified criteria. With `run_ids` or `experiment_ids`, only the named runs, and the named experiments with their own runs, are deleted; with neither, the whole trash is emptied (limited by `older_than` if given). The response is 200 even when some named entities were kept: they are listed in `failed_runs` and `failed_experiments`. An empty or malformed `older_than` (`older_than=`, `..d`) is a 400 `Invalid time format`; a zero duration such as `0d` is accepted deliberately (every trashed entity is old enough), which the `mlflow-oidc-auth trash cleanup` command refuses. A run whose artifact location may point outside the run's own root is kept and listed in `failed_runs` as `Refused artifact location (...)`.
          */
         post: operations["permanently_delete_all_trashed_entities_oidc_trash_cleanup_post"];
         delete?: never;
@@ -3141,6 +3355,26 @@ export interface paths {
          * @description Restores a soft-deleted experiment and all of its runs.
          */
         post: operations["restore_experiment_oidc_trash_experiments__experiment_id__restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/oidc/trash/permissions/sweep": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove permission rows of experiments that no longer exist
+         * @description Finds experiment and scorer grant rows whose experiment id is not in the tracking store (for example after `mlflow gc`) and, unless `dry_run` is true, deletes them. An id is removed only when every workspace reports it does not exist, in two passes over the same workspace set; any other answer or error keeps it, and it is listed in `unresolved_experiments`. The workspaces asked are the ones MLflow lists united with every workspace this plugin records grants for; if the listing changes between the passes, nothing is removed by that call. A trashed experiment still exists and is kept. Regex grants are patterns and are never touched. `dry_run` defaults to true. At most 1000 tracking-store lookups are made per call, over ids in ascending order (numeric when all ids are digits). When the budget runs out `truncated` is true and `next_after` is the last id fully decided: call again with `after=<next_after>` to continue with the ids after it. Only rows that existed when the sweep started are deleted. On stores that reuse experiment ids (SQLite), an id removed by `mlflow gc` and already reused by a new experiment looks like an existing experiment, so its stale grants cannot be told apart and are kept: run the sweep promptly, or use the cleanup endpoint instead of `mlflow gc`. A sweep with `dry_run=false` is refused with 409 when the tracking store reads from a read replica (a lagging replica says an experiment that was just created does not exist) and, with workspaces enabled, when the workspace store is not MLflow's built-in one (a third-party provider may hide workspaces from the listing); a dry run still works and sets `replica_reads` when a replica is configured, since its results may then include false positives.
+         */
+        post: operations["sweep_orphaned_experiment_permissions_oidc_trash_permissions_sweep_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3654,6 +3888,15 @@ export interface components {
             /** Username */
             username: string | null;
         };
+        /** Body_delete_group_api_2_0_mlflow_permissions_groups__group_name__delete */
+        Body_delete_group_api_2_0_mlflow_permissions_groups__group_name__delete: {
+            /**
+             * Admin Override
+             * @description Break glass: delete a group or memberships another source owns. Always audited.
+             * @default false
+             */
+            admin_override?: boolean;
+        };
         /** Body_delete_user_api_2_0_mlflow_users_delete */
         Body_delete_user_api_2_0_mlflow_users_delete: {
             /**
@@ -4064,6 +4307,16 @@ export interface components {
             experiment_id: string;
         };
         /**
+         * FailedPermissionCleanup
+         * @description An experiment that was permanently deleted but whose permission rows could not be removed.
+         */
+        FailedPermissionCleanup: {
+            /** Error */
+            error: string;
+            /** Experiment Id */
+            experiment_id: string;
+        };
+        /**
          * FailedRun
          * @description A run the cleanup could not delete.
          */
@@ -4072,6 +4325,57 @@ export interface components {
             error: string;
             /** Run Id */
             run_id: string;
+        };
+        /**
+         * GatewayEndpointListItem
+         * @description A gateway endpoint the caller may manage (``GET /permissions/gateways/endpoints``).
+         */
+        GatewayEndpointListItem: {
+            /**
+             * Auth Type
+             * @deprecated
+             * @description Auth type. Deprecated: MLflow's GatewayEndpoint has no such attribute, so this is always an empty string
+             */
+            auth_type: string;
+            /**
+             * Description
+             * @deprecated
+             * @description Endpoint description. Deprecated: MLflow's GatewayEndpoint has no such attribute, so this is always an empty string
+             */
+            description: string;
+            /**
+             * Name
+             * @description Endpoint name
+             */
+            name: string;
+            /**
+             * Route Type
+             * @deprecated
+             * @description Route type. Deprecated: MLflow's GatewayEndpoint has no such attribute, so this is always an empty string
+             */
+            route_type: string;
+            /**
+             * Type
+             * @deprecated
+             * @description Endpoint type. Deprecated: MLflow's GatewayEndpoint has no such attribute, so this is always an empty string
+             */
+            type: string;
+        };
+        /**
+         * GatewayModelDefinitionListItem
+         * @description A gateway model definition the caller may manage (``GET /permissions/gateways/model-definitions``).
+         */
+        GatewayModelDefinitionListItem: {
+            /**
+             * Name
+             * @description Model definition name
+             */
+            name: string;
+            /**
+             * Source
+             * @description Model provider: MLflow's GatewayModelDefinition has no source field, so this is its provider (empty for none)
+             */
+            source: string;
         };
         /**
          * GatewayPermission
@@ -4106,10 +4410,27 @@ export interface components {
             regex: string;
         };
         /**
+         * GatewaySecretListItem
+         * @description A gateway secret the caller may manage (``GET /permissions/gateways/secrets``). Never carries the secret value.
+         */
+        GatewaySecretListItem: {
+            /**
+             * Key
+             * @description Secret name
+             */
+            key: string;
+        };
+        /**
          * GroupDetail
          * @description A group with its external id and member count (``GET /permissions/groups/details``).
          */
         GroupDetail: {
+            /**
+             * Directory Managed
+             * @description The group, or any of its memberships, is owned by a source other than manual (SCIM or a login)
+             * @default false
+             */
+            directory_managed: boolean;
             /**
              * External Id
              * @description Directory id, when provisioned
@@ -4522,6 +4843,127 @@ export interface components {
             status: string;
         };
         /**
+         * IssueDetectionScheduleEntry
+         * @description One experiment's stored issue detection schedule and what the guard knows about it.
+         */
+        IssueDetectionScheduleEntry: {
+            /**
+             * Author
+             * @description Recorded writer of the schedule
+             */
+            author?: string | null;
+            /** Experiment Id */
+            experiment_id: string;
+            /** Experiment Name */
+            experiment_name: string;
+            /**
+             * Guard Paused At
+             * @description When the guard last paused this schedule
+             */
+            guard_paused_at?: string | null;
+            /**
+             * Guard Reason
+             * @description Why the guard last paused it
+             */
+            guard_reason?: string | null;
+            model?: components["schemas"]["IssueDetectionScheduleModel"] | null;
+            /** Paused */
+            paused: boolean;
+            /**
+             * Readable
+             * @description Whether MLflow's scheduler reads this value as a schedule
+             */
+            readable: boolean;
+            /** Recorded At */
+            recorded_at?: string | null;
+            /**
+             * Uses Server Credentials
+             * @description Runs on the MLflow server's own provider credentials
+             */
+            uses_server_credentials: boolean;
+            /**
+             * Violation
+             * @description Why the guard would pause this running schedule now, if it would
+             */
+            violation?: string | null;
+            /** Workspace */
+            workspace?: string | null;
+        };
+        /** IssueDetectionScheduleListResponse */
+        IssueDetectionScheduleListResponse: {
+            /** Guard Interval Seconds */
+            guard_interval_seconds: number;
+            /**
+             * Guard Running
+             * @description Whether this server process runs the background check
+             */
+            guard_running: boolean;
+            /** Schedules */
+            schedules: components["schemas"]["IssueDetectionScheduleEntry"][];
+            /** Server Credentials Admin Only */
+            server_credentials_admin_only: boolean;
+            /**
+             * Supported
+             * @description Whether this MLflow has recurring issue detection
+             */
+            supported: boolean;
+        };
+        /**
+         * IssueDetectionScheduleModel
+         * @description The model a stored schedule names, as stored.
+         */
+        IssueDetectionScheduleModel: {
+            /**
+             * Endpoint Name
+             * @description AI Gateway endpoint the schedule runs through
+             */
+            endpoint_name?: string | null;
+            /**
+             * Model
+             * @description Model of a direct model selection
+             */
+            model?: string | null;
+            /**
+             * Provider
+             * @description Provider of a direct model selection
+             */
+            provider?: string | null;
+            /**
+             * Secret Id
+             * @description Gateway secret a direct selection runs with
+             */
+            secret_id?: string | null;
+            /**
+             * Secret Name
+             * @description Name of that secret, when it still resolves
+             */
+            secret_name?: string | null;
+        };
+        /** IssueDetectionSchedulePaused */
+        IssueDetectionSchedulePaused: {
+            /** Experiment Id */
+            experiment_id: string;
+            /** Reason */
+            reason: string;
+            /** Workspace */
+            workspace?: string | null;
+        };
+        /** IssueDetectionScheduleSweepResponse */
+        IssueDetectionScheduleSweepResponse: {
+            /**
+             * Checked
+             * @description Running schedules checked
+             */
+            checked: number;
+            /**
+             * Failed
+             * @description Experiments whose schedule could not be checked or paused
+             */
+            failed: string[];
+            /** Paused */
+            paused: components["schemas"]["IssueDetectionSchedulePaused"][];
+        };
+        /**
          * McpServerListItem
          * @description An MCP server of the request's workspace.
          */
@@ -4586,6 +5028,42 @@ export interface components {
              * @description Permission name
              */
             permission: string;
+        };
+        /**
+         * PermissionSweepResponse
+         * @description ``POST /oidc/trash/permissions/sweep``.
+         *
+         *     Attributes:
+         *         dry_run: True when nothing was deleted.
+         *         checked_experiments: Experiment ids decided in this call (those after the `after` cursor, up to the lookup budget).
+         *         missing_experiments: Ids the tracking store definitively does not have (in any workspace).
+         *         unresolved_experiments: Ids whose existence could not be established; their rows are kept.
+         *         truncated: True when the lookup budget ran out before the last id; call again with `after=next_after`.
+         *         next_after: When truncated, the last id fully decided in this call; None otherwise.
+         *         removed_rows: Grant rows deleted (always 0 for a dry run).
+         *         replica_reads: True when the tracking store reads from a read replica: a lagging replica reports a just-created experiment
+         *             as missing, so `missing_experiments` of a dry run may include false positives (a deleting sweep is refused with 409).
+         */
+        PermissionSweepResponse: {
+            /** Checked Experiments */
+            checked_experiments: number;
+            /** Dry Run */
+            dry_run: boolean;
+            /** Missing Experiments */
+            missing_experiments: string[];
+            /** Next After */
+            next_after: string | null;
+            /** Removed Rows */
+            removed_rows: number;
+            /**
+             * Replica Reads
+             * @default false
+             */
+            replica_reads: boolean;
+            /** Truncated */
+            truncated: boolean;
+            /** Unresolved Experiments */
+            unresolved_experiments: string[];
         };
         /**
          * PromptPermission
@@ -5247,6 +5725,36 @@ export interface components {
             username: string;
         };
         /**
+         * SkillListItem
+         * @description A skill of the request's workspace.
+         */
+        SkillListItem: {
+            /** Description */
+            description: string | null;
+            /** Latest Version */
+            latest_version: number | null;
+            /**
+             * Name
+             * @description Skill key: <name> or @<organization>/<name>
+             */
+            name: string;
+            /**
+             * Organization
+             * @description Organization, empty for none
+             * @default
+             */
+            organization: string;
+            /**
+             * Skill Name
+             * @description Skill name within the organization
+             */
+            skill_name: string;
+            /** Status */
+            status: string | null;
+            /** Workspace */
+            workspace: string | null;
+        };
+        /**
          * StartupResponse
          * @description ``GET /health/startup`` (200 once started, 503 while initializing).
          */
@@ -5316,6 +5824,8 @@ export interface components {
             deleted_runs: string[];
             /** Failed Experiments */
             failed_experiments?: components["schemas"]["FailedExperiment"][] | null;
+            /** Failed Permission Cleanups */
+            failed_permission_cleanups?: components["schemas"]["FailedPermissionCleanup"][] | null;
             /** Failed Runs */
             failed_runs?: components["schemas"]["FailedRun"][] | null;
             /** Total Deleted Experiments */
@@ -5344,6 +5854,8 @@ export interface components {
             gen_ai_gateway_enabled: boolean;
             /** Provider */
             provider: string;
+            /** Restrict User And Group Listing */
+            restrict_user_and_group_listing: boolean;
             /** Uipath */
             uiPath: string;
             /** Workspaces Enabled */
@@ -5441,6 +5953,19 @@ export interface components {
             provider_id: string;
             /** Subject */
             subject: string;
+        };
+        /**
+         * UserName
+         * @description A user as a picker shows it (``GET /users/names``).
+         */
+        UserName: {
+            /**
+             * Display Name
+             * @description The name shown beside the username; null when there is none
+             */
+            display_name: string | null;
+            /** Username */
+            username: string;
         };
         /**
          * UserOwnershipResponse
@@ -5652,6 +6177,17 @@ export interface components {
              * @description URL endpoint for the webhook
              */
             url: string;
+        };
+        /**
+         * WebhookDeleteResponse
+         * @description The body of ``DELETE /oidc/webhook/{webhook_id}``.
+         */
+        WebhookDeleteResponse: {
+            /**
+             * Message
+             * @description Human-readable confirmation
+             */
+            message: string;
         };
         /**
          * WebhookListResponse
@@ -6311,9 +6847,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["GatewayEndpointListItem"][];
                 };
             };
             /** @description Forbidden - Insufficient permissions */
@@ -6455,9 +6989,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["GatewayModelDefinitionListItem"][];
                 };
             };
             /** @description Forbidden - Insufficient permissions */
@@ -6599,9 +7131,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["GatewaySecretListItem"][];
                 };
             };
             /** @description Forbidden - Insufficient permissions */
@@ -6868,6 +7398,63 @@ export interface operations {
             };
         };
     };
+    delete_group_api_2_0_mlflow_permissions_groups__group_name__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of the group to delete */
+                group_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["Body_delete_group_api_2_0_mlflow_permissions_groups__group_name__delete"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusMessageResponse"];
+                };
+            };
+            /** @description Forbidden - Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Refused by the ownership guard */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_group_experiment_pattern_permissions_api_2_0_mlflow_permissions_groups__group_name__experiment_patterns_get: {
         parameters: {
             query?: never;
@@ -6969,9 +7556,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name */
+                /** @description The group name to get experiment pattern permission for */
                 group_name: string;
-                /** @description The pattern ID */
+                /** @description The pattern ID to get */
                 id: number;
             };
             cookie?: never;
@@ -7017,9 +7604,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name */
+                /** @description The group name to delete experiment pattern permission for */
                 group_name: string;
-                /** @description The pattern ID */
+                /** @description The pattern ID to delete */
                 id: number;
             };
             cookie?: never;
@@ -7065,9 +7652,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name */
+                /** @description The group name to update experiment pattern permission for */
                 group_name: string;
-                /** @description The pattern ID */
+                /** @description The pattern ID to update */
                 id: number;
             };
             cookie?: never;
@@ -7163,7 +7750,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name to grant experiment permission to */
+                /** @description The group name to create experiment permission for */
                 group_name: string;
                 /** @description The experiment ID */
                 experiment_id: string;
@@ -7361,7 +7948,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name to list gateway endpoint pattern permissions for */
+                /** @description The group name to get gateway endpoint pattern permissions for */
                 group_name: string;
             };
             cookie?: never;
@@ -7459,7 +8046,7 @@ export interface operations {
             path: {
                 /** @description The group name to get gateway endpoint pattern permission for */
                 group_name: string;
-                /** @description The pattern ID to retrieve */
+                /** @description The pattern ID to get */
                 id: number;
             };
             cookie?: never;
@@ -7653,9 +8240,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name to grant gateway endpoint permission to */
+                /** @description The group name to create gateway endpoint permission for */
                 group_name: string;
-                /** @description The gateway endpoint name to set permissions for */
+                /** @description The gateway endpoint name to create permissions for */
                 name: string;
             };
             cookie?: never;
@@ -7851,7 +8438,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name to list gateway model definition pattern permissions for */
+                /** @description The group name to get gateway model definition pattern permissions for */
                 group_name: string;
             };
             cookie?: never;
@@ -7949,7 +8536,7 @@ export interface operations {
             path: {
                 /** @description The group name to get gateway model definition pattern permission for */
                 group_name: string;
-                /** @description The pattern ID to retrieve */
+                /** @description The pattern ID to get */
                 id: number;
             };
             cookie?: never;
@@ -8143,9 +8730,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name to grant gateway model definition permission to */
+                /** @description The group name to create gateway model definition permission for */
                 group_name: string;
-                /** @description The gateway model definition name to set permissions for */
+                /** @description The gateway model definition name to create permissions for */
                 name: string;
             };
             cookie?: never;
@@ -8341,7 +8928,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name to list gateway secret pattern permissions for */
+                /** @description The group name to get gateway secret pattern permissions for */
                 group_name: string;
             };
             cookie?: never;
@@ -8439,7 +9026,7 @@ export interface operations {
             path: {
                 /** @description The group name to get gateway secret pattern permission for */
                 group_name: string;
-                /** @description The pattern ID to retrieve */
+                /** @description The pattern ID to get */
                 id: number;
             };
             cookie?: never;
@@ -8633,9 +9220,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name to grant gateway secret permission to */
+                /** @description The group name to create gateway secret permission for */
                 group_name: string;
-                /** @description The gateway secret name to set permissions for */
+                /** @description The gateway secret name to create permissions for */
                 name: string;
             };
             cookie?: never;
@@ -9173,9 +9760,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name */
+                /** @description The group name to get prompt pattern permission for */
                 group_name: string;
-                /** @description The pattern ID */
+                /** @description The pattern ID to get */
                 id: number;
             };
             cookie?: never;
@@ -9221,9 +9808,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name */
+                /** @description The group name to delete prompt pattern permission for */
                 group_name: string;
-                /** @description The pattern ID */
+                /** @description The pattern ID to delete */
                 id: number;
             };
             cookie?: never;
@@ -9269,9 +9856,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name */
+                /** @description The group name to update prompt pattern permission for */
                 group_name: string;
-                /** @description The pattern ID */
+                /** @description The pattern ID to update */
                 id: number;
             };
             cookie?: never;
@@ -9321,9 +9908,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name to grant prompt permission to */
+                /** @description The group name to create prompt permission for */
                 group_name: string;
-                /** @description The prompt name to set permissions for */
+                /** @description The prompt name to create permissions for */
                 prompt_name: string;
             };
             cookie?: never;
@@ -9615,9 +10202,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name */
+                /** @description The group name to get registered model pattern permission for */
                 group_name: string;
-                /** @description The pattern ID */
+                /** @description The pattern ID to get */
                 id: number;
             };
             cookie?: never;
@@ -9663,9 +10250,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name */
+                /** @description The group name to delete registered model pattern permission for */
                 group_name: string;
-                /** @description The pattern ID */
+                /** @description The pattern ID to delete */
                 id: number;
             };
             cookie?: never;
@@ -9711,9 +10298,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name */
+                /** @description The group name to update registered model pattern permission for */
                 group_name: string;
-                /** @description The pattern ID */
+                /** @description The pattern ID to update */
                 id: number;
             };
             cookie?: never;
@@ -9763,9 +10350,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name to grant registered model permission to */
+                /** @description The group name to create registered model permission for */
                 group_name: string;
-                /** @description The registered model name to set permissions for */
+                /** @description The registered model name to create permissions for */
                 name: string;
             };
             cookie?: never;
@@ -10011,9 +10598,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name */
+                /** @description The group name to get scorer pattern permission for */
                 group_name: string;
-                /** @description The pattern ID */
+                /** @description The pattern ID to get */
                 id: number;
             };
             cookie?: never;
@@ -10059,9 +10646,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name */
+                /** @description The group name to delete scorer pattern permission for */
                 group_name: string;
-                /** @description The pattern ID */
+                /** @description The pattern ID to delete */
                 id: number;
             };
             cookie?: never;
@@ -10107,9 +10694,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name */
+                /** @description The group name to update scorer pattern permission for */
                 group_name: string;
-                /** @description The pattern ID */
+                /** @description The pattern ID to update */
                 id: number;
             };
             cookie?: never;
@@ -10205,7 +10792,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group name to grant scorer permission to */
+                /** @description The group name to create scorer permission for */
                 group_name: string;
                 /** @description The experiment ID */
                 experiment_id: string;
@@ -10321,6 +10908,252 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ScorerPermission"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusMessageResponse"];
+                };
+            };
+            /** @description Forbidden - Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_group_skill_permissions_api_2_0_mlflow_permissions_groups__group_name__skills_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The group */
+                group_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupNamedPermissionItem"][];
+                };
+            };
+            /** @description Forbidden - Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_group_skill_permission_api_2_0_mlflow_permissions_groups__group_name__skills__name__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The group */
+                group_name: string;
+                /** @description Skill key: <name> or @<organization>/<name> */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupNamedPermissionItem"];
+                };
+            };
+            /** @description Forbidden - Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_group_skill_permission_api_2_0_mlflow_permissions_groups__group_name__skills__name__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The group to grant */
+                group_name: string;
+                /** @description Skill key: <name> or @<organization>/<name> */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatewayPermission"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupNamedPermissionItem"];
+                };
+            };
+            /** @description Forbidden - Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_group_skill_permission_api_2_0_mlflow_permissions_groups__group_name__skills__name__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The group */
+                group_name: string;
+                /** @description Skill key: <name> or @<organization>/<name> */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusMessageResponse"];
+                };
+            };
+            /** @description Forbidden - Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_group_skill_permission_api_2_0_mlflow_permissions_groups__group_name__skills__name__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The group */
+                group_name: string;
+                /** @description Skill key: <name> or @<organization>/<name> */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatewayPermission"];
             };
         };
         responses: {
@@ -10830,12 +11663,154 @@ export interface operations {
             };
         };
     };
+    list_skills_api_2_0_mlflow_permissions_skills_get: {
+        parameters: {
+            query?: {
+                /** @description Page size (1..500). Omit for the full list. */
+                limit?: number | null;
+                /** @description Items to skip before the page. Ignored without limit. */
+                offset?: number;
+                /** @description Case-insensitive substring match on the item's name. */
+                search?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillListItem"][];
+                };
+            };
+            /** @description Forbidden - Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_skill_groups_api_2_0_mlflow_permissions_skills__name__groups_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Skill key: <name> or @<organization>/<name> */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupPermissionEntry"][];
+                };
+            };
+            /** @description Forbidden - Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_skill_users_api_2_0_mlflow_permissions_skills__name__users_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Skill key: <name> or @<organization>/<name> */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserPermission"][];
+                };
+            };
+            /** @description Forbidden - Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_user_experiment_pattern_permissions_api_2_0_mlflow_permissions_users__username__experiment_patterns_get: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                /** @description The username to list pattern permissions for */
+                /** @description The username to get experiment pattern permissions for */
                 username: string;
             };
             cookie?: never;
@@ -10881,7 +11856,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username to create pattern permission for */
+                /** @description The username to create experiment pattern permission for */
                 username: string;
             };
             cookie?: never;
@@ -10931,9 +11906,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username to get pattern permission for */
+                /** @description The username to get experiment pattern permission for */
                 username: string;
-                /** @description The pattern ID to retrieve */
+                /** @description The pattern ID to get */
                 id: string;
             };
             cookie?: never;
@@ -10979,7 +11954,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username to delete pattern permission for */
+                /** @description The username to delete experiment pattern permission for */
                 username: string;
                 /** @description The pattern ID to delete */
                 id: string;
@@ -11027,7 +12002,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username to update pattern permission for */
+                /** @description The username to update experiment pattern permission for */
                 username: string;
                 /** @description The pattern ID to update */
                 id: string;
@@ -11125,7 +12100,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username to grant permissions to */
+                /** @description The username to get experiment permission for */
                 username: string;
                 /** @description The experiment ID */
                 experiment_id: string;
@@ -11173,7 +12148,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username to grant permissions to */
+                /** @description The username to create experiment permission for */
                 username: string;
                 /** @description The experiment ID */
                 experiment_id: string;
@@ -11225,7 +12200,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username to revoke permissions from */
+                /** @description The username to delete experiment permission for */
                 username: string;
                 /** @description The experiment ID */
                 experiment_id: string;
@@ -11273,7 +12248,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username to grant permissions to */
+                /** @description The username to update experiment permission for */
                 username: string;
                 /** @description The experiment ID */
                 experiment_id: string;
@@ -11371,7 +12346,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username to list gateway endpoint pattern permissions for */
+                /** @description The username to get gateway endpoint pattern permissions for */
                 username: string;
             };
             cookie?: never;
@@ -11469,7 +12444,7 @@ export interface operations {
             path: {
                 /** @description The username to get gateway endpoint pattern permission for */
                 username: string;
-                /** @description The pattern ID to retrieve */
+                /** @description The pattern ID to get */
                 id: number;
             };
             cookie?: never;
@@ -11663,9 +12638,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username to grant gateway endpoint permission to */
+                /** @description The username to create gateway endpoint permission for */
                 username: string;
-                /** @description The gateway endpoint name to set permissions for */
+                /** @description The gateway endpoint name to create permissions for */
                 name: string;
             };
             cookie?: never;
@@ -11861,7 +12836,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username to list gateway model definition pattern permissions for */
+                /** @description The username to get gateway model definition pattern permissions for */
                 username: string;
             };
             cookie?: never;
@@ -11959,7 +12934,7 @@ export interface operations {
             path: {
                 /** @description The username to get gateway model definition pattern permission for */
                 username: string;
-                /** @description The pattern ID to retrieve */
+                /** @description The pattern ID to get */
                 id: number;
             };
             cookie?: never;
@@ -12153,9 +13128,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username to grant gateway model definition permission to */
+                /** @description The username to create gateway model definition permission for */
                 username: string;
-                /** @description The gateway model definition name to set permissions for */
+                /** @description The gateway model definition name to create permissions for */
                 name: string;
             };
             cookie?: never;
@@ -12351,7 +13326,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username to list gateway secret pattern permissions for */
+                /** @description The username to get gateway secret pattern permissions for */
                 username: string;
             };
             cookie?: never;
@@ -12449,7 +13424,7 @@ export interface operations {
             path: {
                 /** @description The username to get gateway secret pattern permission for */
                 username: string;
-                /** @description The pattern ID to retrieve */
+                /** @description The pattern ID to get */
                 id: number;
             };
             cookie?: never;
@@ -12643,9 +13618,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username to grant gateway secret permission to */
+                /** @description The username to create gateway secret permission for */
                 username: string;
-                /** @description The gateway secret name to set permissions for */
+                /** @description The gateway secret name to create permissions for */
                 name: string;
             };
             cookie?: never;
@@ -13087,7 +14062,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username to list prompt pattern permissions for */
+                /** @description The username to get prompt pattern permissions for */
                 username: string;
             };
             cookie?: never;
@@ -13185,7 +14160,7 @@ export interface operations {
             path: {
                 /** @description The username to get prompt pattern permission for */
                 username: string;
-                /** @description The pattern ID to retrieve */
+                /** @description The pattern ID to get */
                 id: string;
             };
             cookie?: never;
@@ -13379,7 +14354,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username to grant prompt permission to */
+                /** @description The username to create prompt permission for */
                 username: string;
                 /** @description Registered model or prompt name */
                 name: string;
@@ -13577,7 +14552,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username to list registered model pattern permissions for */
+                /** @description The username to get registered model pattern permissions for */
                 username: string;
             };
             cookie?: never;
@@ -13675,7 +14650,7 @@ export interface operations {
             path: {
                 /** @description The username to get registered model pattern permission for */
                 username: string;
-                /** @description The pattern ID to retrieve */
+                /** @description The pattern ID to get */
                 id: string;
             };
             cookie?: never;
@@ -13869,7 +14844,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username to grant registered model permission to */
+                /** @description The username to create registered model permission for */
                 username: string;
                 /** @description Registered model or prompt name */
                 name: string;
@@ -14021,7 +14996,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username to list scorer pattern permissions for */
+                /** @description The username to get scorer pattern permissions for */
                 username: string;
             };
             cookie?: never;
@@ -14117,9 +15092,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username */
+                /** @description The username to get scorer pattern permission for */
                 username: string;
-                /** @description The pattern ID */
+                /** @description The pattern ID to get */
                 id: number;
             };
             cookie?: never;
@@ -14165,9 +15140,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username */
+                /** @description The username to delete scorer pattern permission for */
                 username: string;
-                /** @description The pattern ID */
+                /** @description The pattern ID to delete */
                 id: number;
             };
             cookie?: never;
@@ -14213,9 +15188,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username */
+                /** @description The username to update scorer pattern permission for */
                 username: string;
-                /** @description The pattern ID */
+                /** @description The pattern ID to update */
                 id: number;
             };
             cookie?: never;
@@ -14361,7 +15336,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The username to grant scorer permission to */
+                /** @description The username to create scorer permission for */
                 username: string;
                 /** @description The experiment ID */
                 experiment_id: string;
@@ -14477,6 +15452,252 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ScorerPermission"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusMessageResponse"];
+                };
+            };
+            /** @description Forbidden - Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_user_skill_permissions_api_2_0_mlflow_permissions_users__username__skills_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The user */
+                username: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NamedPermissionSummary"][];
+                };
+            };
+            /** @description Forbidden - Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_user_skill_permission_api_2_0_mlflow_permissions_users__username__skills__name__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The user */
+                username: string;
+                /** @description Skill key: <name> or @<organization>/<name> */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NamedPermissionSummary"];
+                };
+            };
+            /** @description Forbidden - Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_user_skill_permission_api_2_0_mlflow_permissions_users__username__skills__name__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The user to grant */
+                username: string;
+                /** @description Skill key: <name> or @<organization>/<name> */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatewayPermission"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NamedPermissionSummary"];
+                };
+            };
+            /** @description Forbidden - Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_user_skill_permission_api_2_0_mlflow_permissions_users__username__skills__name__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The user */
+                username: string;
+                /** @description Skill key: <name> or @<organization>/<name> */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusMessageResponse"];
+                };
+            };
+            /** @description Forbidden - Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_user_skill_permission_api_2_0_mlflow_permissions_users__username__skills__name__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The user */
+                username: string;
+                /** @description Skill key: <name> or @<organization>/<name> */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatewayPermission"];
             };
         };
         responses: {
@@ -15169,6 +16390,57 @@ export interface operations {
             };
         };
     };
+    list_user_names_api_2_0_mlflow_users_names_get: {
+        parameters: {
+            query?: {
+                service?: boolean;
+                /** @description Page size (1..500). Omit for the full list. */
+                limit?: number | null;
+                /** @description Items to skip before the page. Ignored without limit. */
+                offset?: number;
+                /** @description Case-insensitive substring match on the item's name. */
+                search?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserName"][];
+                };
+            };
+            /** @description Forbidden - Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     set_user_ownership_api_2_0_mlflow_users_ownership_patch: {
         parameters: {
             query?: never;
@@ -15813,6 +17085,60 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    list_issue_detection_schedules_api_3_0_mlflow_issue_detection_schedules_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssueDetectionScheduleListResponse"];
+                };
+            };
+            /** @description Forbidden - administrators only */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    check_issue_detection_schedules_api_3_0_mlflow_issue_detection_schedules_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssueDetectionScheduleSweepResponse"];
+                };
+            };
+            /** @description Forbidden - administrators only */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -17428,7 +18754,7 @@ export interface operations {
                     "application/json": components["schemas"]["TrashCleanupResponse"];
                 };
             };
-            /** @description Invalid request */
+            /** @description Invalid request: an empty or malformed `older_than` (`Invalid time format`), or a named experiment that is not trashed. A zero duration (`0d`) is accepted. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -17446,6 +18772,15 @@ export interface operations {
             };
             /** @description Resource not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashErrorResponse"];
+                };
+            };
+            /** @description A deleting permission sweep was refused: the tracking store reads from a replica, or the workspace store is not MLflow's built-in one */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17575,6 +18910,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sweep_orphaned_experiment_permissions_oidc_trash_permissions_sweep_post: {
+        parameters: {
+            query?: {
+                /** @description Only report what would be removed (default). Pass false to delete. */
+                dry_run?: boolean;
+                /** @description Resume cursor: only experiment ids after this one are checked. Pass the previous response's `next_after`. */
+                after?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PermissionSweepResponse"];
+                };
+            };
+            /** @description Forbidden - Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A deleting permission sweep was refused: the tracking store reads from a replica, or the workspace store is not MLflow's built-in one */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The grant rows could not be listed or deleted */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashErrorResponse"];
                 };
             };
         };
@@ -18094,9 +19495,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WebhookDeleteResponse"];
                 };
             };
             /** @description Forbidden - Insufficient permissions */

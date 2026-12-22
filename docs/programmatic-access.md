@@ -113,8 +113,12 @@ short-lived token and send it as a bearer token. For such a token to authenticat
      ([API reference](api-reference#user-management)), then grant it permissions. Give the
      token's subject (`"subject": "<sub>"`) to bind it now — for example
      `repo:org/app:ref:refs/heads/main` for a GitHub Actions workflow — or leave it out and the
-     first token from that provider binds its subject (an administrator service account must be
-     given its subject: no first token binds one). Only that provider's tokens, for that
+     first token from that provider binds its subject. An account that holds only the
+     identity migration's placeholder (`default`, username) and signs in through the `default` provider is bound to
+     subject == username and to nothing else, so any other `default` subject needs an administrator (remove the
+     placeholder, or bind the subject explicitly). An account whose `service_account_source` is another provider
+     is bound by that provider's first token as usual, the placeholder notwithstanding. An administrator
+     service account must always be given its subject: no first token binds one, and the placeholder is not a subject. Only that provider's tokens, for that
      subject, reach the account, and no access token can be issued for it: its lifecycle lives in
      the IdP. This is the usual answer for a service principal, whose token rarely carries a
      groups claim; or
@@ -214,6 +218,11 @@ An admin can issue a named token for a service account (the **Tokens** tab on th
 account's page, or `POST /api/2.0/mlflow/users/{username}/tokens`). Use it only when the client
 can send nothing but a username and password — a third-party tool with a basic-auth field and no
 way to obtain a bearer token — and neither option above is available to it.
+
+A scheduled job that only needs to empty the trash does not need a token at all: run
+`mlflow-oidc-auth trash cleanup` and `mlflow-oidc-auth trash sweep-permissions --apply` in the
+tracking server's image and configuration, in-process, instead of calling the admin routes or
+running `mlflow gc` (see [Scheduled cleanup](api-reference#scheduled-cleanup-mlflow-oidc-auth-trash-use-this-instead-of-mlflow-gc)).
 
 Accept the caveats that come with it:
 

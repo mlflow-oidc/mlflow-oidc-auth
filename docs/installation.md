@@ -105,8 +105,10 @@ Before starting the server, register a client application with your OIDC provide
 **Azure AD / Entra ID:**
 - Register an application in Azure AD
 - Add a client secret under "Certificates & secrets"
-- Configure token claims to include group memberships
-- The `groups` claim may contain group Object IDs — configure `OIDC_GROUPS_ATTRIBUTE` accordingly
+- Choose how groups reach the plugin: as object IDs in the token's `groups` claim, or by name
+  through the bundled Microsoft Graph plugin, which needs the delegated permissions `User.Read` and
+  `GroupMember.Read.All`. The two take different values in `OIDC_GROUP_NAME`; see
+  [Microsoft Entra ID](troubleshooting#microsoft-entra-id-azure-ad)
 
 **Auth0:**
 - Create a Regular Web Application
@@ -160,6 +162,9 @@ A bare `postgresql://` URL uses SQLAlchemy's default driver, which is `psycopg` 
 SQLAlchemy 2.1 and later. The plugin does not install a PostgreSQL driver, so install one yourself:
 `pip install "psycopg[binary]"`. To keep using psycopg2, install it and name it in the URL:
 `postgresql+psycopg2://user:pass@host:5432/mlflow`.
+
+SQL Server 2022 works for the auth database too, with a driver you install yourself, for example
+`pip install pymssql` and `mssql+pymssql://user:pass@host:1433/mlflow_auth`.
 
 The plugin uses two databases:
 - **MLflow tracking database** (`MLFLOW_BACKEND_STORE_URI`) — Managed by MLflow for experiments, runs, models

@@ -202,7 +202,8 @@ class TestForwardedClientAddress:
 def test_client_address_is_read_only_for_rate_limits_and_audit():
     """``client_address`` names a client for rate limits and audit records, never for authorization.
 
-    Its one caller is the SCIM dependency. A new caller should be reviewed for that before this
+    Its callers are the SCIM dependency and the auth middleware, which only writes it into the audit
+    event of a failed basic-auth credential. A new caller should be reviewed for that before this
     list grows.
     """
     from pathlib import Path
@@ -215,7 +216,7 @@ def test_client_address_is_read_only_for_rate_limits_and_audit():
         for path in root.rglob("*.py")
         if "tests" not in path.relative_to(root).parts and path.name != "proxy_headers_middleware.py" and "client_address(" in path.read_text()
     )
-    assert callers == ["dependencies.py"]
+    assert callers == ["dependencies.py", "middleware/auth_middleware.py"]
 
 
 class TestScimClientAddress:

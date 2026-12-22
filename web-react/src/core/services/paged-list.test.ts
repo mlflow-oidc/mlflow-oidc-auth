@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import * as apiUtils from "./api-utils";
-import { fetchPagedList, listQueryParams } from "./paged-list";
+import { fetchListPage, listQueryParams } from "./paged-list";
 
 vi.mock("./api-utils", () => ({ requestWithHeaders: vi.fn() }));
 
@@ -8,8 +8,10 @@ type Item = { name: string };
 const items: Item[] = ["alpha", "beta", "Gamma", "delta", "epsilon"].map(
   (name) => ({ name }),
 );
+// Any list endpoint of the contract will do; the response body is whatever the mock returns.
+const LIST = "/api/2.0/mlflow/permissions/experiments";
 const options = {
-  extract: (body: Item[]) => body,
+  extract: (body: unknown) => body as Item[],
   displayKey: (item: Item) => item.name,
 };
 
@@ -41,19 +43,19 @@ describe("listQueryParams", () => {
   });
 });
 
-describe("fetchPagedList", () => {
+describe("fetchListPage", () => {
   beforeEach(() => vi.clearAllMocks());
 
   it("uses X-Total-Count and the body as the page when the server paginates", async () => {
     respond(items.slice(0, 2), { "X-Total-Count": "134" });
-    const result = await fetchPagedList(
-      "/list",
+    const result = await fetchListPage(
+      LIST,
       { limit: 2, offset: 0, search: "a" },
       { ...options, queryParams: { service: true } },
     );
     expect(result).toEqual({ items: items.slice(0, 2), total: 134 });
     expect(apiUtils.requestWithHeaders).toHaveBeenCalledWith(
-      "/list",
+      LIST,
       expect.objectContaining({
         method: "GET",
         queryParams: { service: true, limit: 2, offset: 0, search: "a" },
@@ -63,8 +65,8 @@ describe("fetchPagedList", () => {
 
   it("falls back to local search and slicing when the header is absent", async () => {
     respond(items);
-    const result = await fetchPagedList(
-      "/list",
+    const result = await fetchListPage(
+      LIST,
       { limit: 2, offset: 2, search: "A" },
       options,
     );
@@ -75,23 +77,19 @@ describe("fetchPagedList", () => {
 
   it("returns the whole list without a limit and without the header", async () => {
     respond(items);
-    const result = await fetchPagedList("/list", {}, options);
+    const result = await fetchListPage(LIST, {}, options);
     expect(result).toEqual({ items, total: 5 });
   });
 
   it("ignores a malformed X-Total-Count", async () => {
     respond(items, { "X-Total-Count": "lots" });
-    const result = await fetchPagedList(
-      "/list",
-      { limit: 2, offset: 0 },
-      options,
-    );
+    const result = await fetchListPage(LIST, { limit: 2, offset: 0 }, options);
     expect(result.total).toBe(5);
     expect(result.items).toHaveLength(2);
   });
 });
 
-describe("fetchPagedList for an endpoint whose unpaged response is not the full list", () => {
+describe("fetchListPage for an endpoint whose unpaged response is not the full list", () => {
   const paging = { ...options, fullListNeedsPaging: true };
 
   beforeEach(() => vi.mocked(apiUtils.requestWithHeaders).mockReset());
@@ -112,7 +110,7 @@ describe("fetchPagedList for an endpoint whose unpaged response is not the full 
       });
     });
 
-    const result = await fetchPagedList<Item[], Item>("/hooks", {}, paging);
+    const result = await fetchListPage(LIST, {}, paging);
 
     expect(result.total).toBe(1200);
     expect(result.items).toHaveLength(1200);
@@ -137,7 +135,7 @@ describe("fetchPagedList for an endpoint whose unpaged response is not the full 
         headers: new Headers({ "X-Total-Count": "900" }),
       });
 
-    const result = await fetchPagedList<Item[], Item>("/hooks", {}, paging);
+    const result = await fetchListPage(LIST, {}, paging);
 
     expect(result.items).toEqual(items);
     expect(apiUtils.requestWithHeaders).toHaveBeenCalledTimes(2);
@@ -146,13 +144,83 @@ describe("fetchPagedList for an endpoint whose unpaged response is not the full 
   it("still asks for a single page when a page size is chosen", async () => {
     respond(items.slice(0, 2), { "X-Total-Count": "5" });
 
-    const result = await fetchPagedList<Item[], Item>(
-      "/hooks",
-      { limit: 2, offset: 0 },
-      paging,
-    );
+    const result = await fetchListPage(LIST, { limit: 2, offset: 0 }, paging);
 
     expect(result).toEqual({ items: items.slice(0, 2), total: 5 });
     expect(apiUtils.requestWithHeaders).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("fetchListPage", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("calls the contract path with the page window as its query", async () => {
+    vi.mocked(apiUtils.requestWithHeaders).mockResolvedValue({
+      data: ["alice", "bob"],
+      status: 200,
+      headers: new Headers({ "X-Total-Count": "9" }),
+    });
+
+    const result = await fetchListPage(
+      "/api/2.0/mlflow/users",
+      { limit: 2, offset: 4, search: "a" },
+      {
+        extract: (body) => body ?? [],
+        displayKey: (name) => name,
+        queryParams: { service: true },
+      },
+    );
+
+    expect(result).toEqual({ items: ["alice", "bob"], total: 9 });
+    expect(apiUtils.requestWithHeaders).toHaveBeenCalledWith(
+      "/api/2.0/mlflow/users",
+      expect.objectContaining({
+        method: "GET",
+        queryParams: { service: true, limit: 2, offset: 4, search: "a" },
+      }),
+    );
+  });
+
+  it("substitutes and encodes the path parameters", async () => {
+    vi.mocked(apiUtils.requestWithHeaders).mockResolvedValue({
+      data: { tokens: [] },
+      status: 200,
+      headers: new Headers(),
+    });
+
+    await fetchListPage(
+      "/api/2.0/mlflow/users/{username}/tokens",
+      {},
+      {
+        path: { username: "a/b" },
+        extract: (body) => body?.tokens ?? [],
+        displayKey: (token) => token.name,
+      },
+    );
+
+    expect(apiUtils.requestWithHeaders).toHaveBeenCalledWith(
+      "/api/2.0/mlflow/users/a%2Fb/tokens",
+      expect.anything(),
+    );
+  });
+
+  it("checks the path parameters against the contract", () => {
+    const options = {
+      extract: (body: unknown) => body as Item[],
+      displayKey: (item: Item) => item.name,
+    };
+    // Compile-time only: the calls are never made.
+    const TOKENS = "/api/2.0/mlflow/users/{username}/tokens";
+    const neverCalled = () => {
+      // @ts-expect-error a path parameter the endpoint does not have
+      void fetchListPage(TOKENS, {}, { ...options, path: { user: "a" } });
+      // @ts-expect-error the endpoint's path parameter is missing
+      void fetchListPage(TOKENS, {}, options);
+      // @ts-expect-error a collection takes no path parameters
+      void fetchListPage(LIST, {}, { ...options, path: { username: "a" } });
+      // @ts-expect-error not a path of the contract
+      void fetchListPage("/api/2.0/mlflow/nope", {}, options);
+    };
+    expect(neverCalled).toBeTypeOf("function");
   });
 });

@@ -13,7 +13,7 @@ All endpoints except health probes, login/callback, and static files require aut
 When workspaces are enabled, include the `X-MLFLOW-WORKSPACE` header to specify the active workspace.
 
 With workspaces enabled, the permission APIs for registered models, prompts, AI Gateway resources
-and MCP servers read and write the grants of the workspace the request names — the `default`
+MCP servers and skills read and write the grants of the workspace the request names — the `default`
 workspace when it names none — and pattern-permission responses carry a `workspace` field: the
 workspace a pattern applies in, or `*` for every workspace. A pattern created with a workspace named
 applies only there. See [Workspaces](workspaces#grants-on-models-prompts-and-gateway-resources).
@@ -67,9 +67,11 @@ counts only the resources that caller may see, never the ones hidden from them.
 | `GET /api/2.0/mlflow/permissions/gateways/secrets` | `key` |
 | `GET /api/2.0/mlflow/permissions/gateways/model-definitions` | `name` |
 | `GET /api/2.0/mlflow/permissions/mcp-servers` | `name` |
+| `GET /api/2.0/mlflow/permissions/skills` | `name` |
 | `GET /api/2.0/mlflow/permissions/groups` | the group name (`string[]`) |
 | `GET /api/2.0/mlflow/permissions/groups/details` | `group_name` |
 | `GET /api/2.0/mlflow/users` (also with `service=true`) | the username (`string[]`) |
+| `GET /api/2.0/mlflow/users/names` (also with `service=true`) | the display name and username |
 | `GET /api/2.0/mlflow/users/details` | `username` |
 | `GET /api/2.0/mlflow/users/current/tokens`, `GET /api/2.0/mlflow/users/{username}/tokens` | token `name` (tie-break: `id`) |
 | `GET /oidc/trash/experiments` | `name` (tie-break: `experiment_id`) |
@@ -136,6 +138,7 @@ Base path: `/api/2.0/mlflow/users`
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
 | GET | `/api/2.0/mlflow/users` | Authenticated | List users. Query param `service=true` to include service accounts |
+| GET | `/api/2.0/mlflow/users/names` | Authenticated | The same users as `GET /api/2.0/mlflow/users`, as `{"username", "display_name"}` objects. As with that list, every signed-in user sees everyone unless `RESTRICT_USER_AND_GROUP_LISTING` is on. Query param `service=true` for service accounts |
 | POST | `/api/2.0/mlflow/users` | Admin | Create a new user. A service account (`"is_service_account": true`) is internal unless `"service_account_source"` names an OIDC provider; `"subject"` binds that provider's subject now |
 | DELETE | `/api/2.0/mlflow/users` | Admin | Delete a user |
 | GET | `/api/2.0/mlflow/users/current` | Authenticated | Get current user's profile |
@@ -368,6 +371,24 @@ the request's workspace. See [Permissions → MCP Server Registry](permissions#m
 | GET | `/api/2.0/mlflow/permissions/groups/{group_name}/mcp-servers` | Admin, or server MANAGE per row | A group's grants |
 | POST / GET / PATCH / DELETE | `/api/2.0/mlflow/permissions/groups/{group_name}/mcp-servers/{name}` | Server MANAGE | A group's grant on a server |
 
+### Skills
+
+MLflow 3.18+ skill registry. `{name}` is the skill key: `<name>`, or `@<organization>/<name>` for a
+skill in an organization (URL-encode it as one segment or send it as is — both are accepted). A key
+no skill could have is refused with `400`, and a grant is only created or changed on a skill that
+exists (`404` otherwise). Grants are read and written in the request's workspace.
+See [Permissions → Skill Registry](permissions#skill-registry).
+
+| Method | Path | Auth | Purpose |
+|--------|------|------|---------|
+| GET | `/api/2.0/mlflow/permissions/skills` | Authenticated | List the skills the caller can manage (all for an admin) |
+| GET | `/api/2.0/mlflow/permissions/skills/{name}/users` | Skill MANAGE | List user permissions |
+| GET | `/api/2.0/mlflow/permissions/skills/{name}/groups` | Skill MANAGE | List group permissions |
+| GET | `/api/2.0/mlflow/permissions/users/{username}/skills` | The user, or Admin | A user's effective permission on each skill of the request's workspace |
+| POST / GET / PATCH / DELETE | `/api/2.0/mlflow/permissions/users/{username}/skills/{name}` | Skill MANAGE | A user's grant on a skill (`{"permission": "READ"}`) |
+| GET | `/api/2.0/mlflow/permissions/groups/{group_name}/skills` | Admin, or skill MANAGE per row | A group's grants |
+| POST / GET / PATCH / DELETE | `/api/2.0/mlflow/permissions/groups/{group_name}/skills/{name}` | Skill MANAGE | A group's grant on a skill |
+
 ---
 
 ## User Permission CRUD
@@ -400,6 +421,7 @@ For each resource type, the following CRUD operations are available:
 | Gateway Secrets | `gateways/secrets` | `{name}` |
 | Gateway Model Definitions | `gateways/model-definitions` | `{name}` |
 | MCP Servers | `mcp-servers` | `{name}` (`<namespace>/<slug>`; no regex patterns) |
+| Skills | `skills` | `{name}` (`<name>` or `@<organization>/<name>`; no regex patterns) |
 
 **Request body (POST/PATCH):**
 ```json
@@ -431,7 +453,7 @@ For each resource type, regex pattern permissions are also available:
 
 **Pattern path segments:** `experiment-patterns`, `registered-models-patterns`, `prompts-patterns`, `scorer-patterns`, `gateways/endpoints-patterns`, `gateways/secrets-patterns`, `gateways/model-definitions-patterns`
 
-**Total: 75 user permission endpoints** (7 resource types x 10 operations each, plus 5 for MCP servers, which have no pattern permissions)
+**Total: 80 user permission endpoints** (7 resource types x 10 operations each, plus 5 each for MCP servers and skills, which have no pattern permissions)
 
 ---
 
@@ -445,6 +467,7 @@ Base path: `/api/2.0/mlflow/permissions/groups`
 |--------|------|------|---------|
 | GET | `/api/2.0/mlflow/permissions/groups` | Authenticated | List all groups |
 | POST | `/api/2.0/mlflow/permissions/groups` | Admin | Create a group |
+| DELETE | `/api/2.0/mlflow/permissions/groups/{group_name}` | Admin | Delete a group, its memberships and every permission granted to it |
 | GET | `/api/2.0/mlflow/permissions/groups/{group_name}/users` | Admin | List group members |
 
 **`POST /api/2.0/mlflow/permissions/groups` request:**
@@ -455,6 +478,10 @@ Base path: `/api/2.0/mlflow/permissions/groups`
 ```
 
 Groups are otherwise created from the identity provider claims when a member signs in, so a group cannot be granted permissions before its first login. Creating a group up front lifts that ordering constraint for automated provisioning. The call is idempotent: it returns `201` when the group is created and `200` when it already exists — including a group a directory (SCIM) already owns, which keeps that ownership untouched. The name is validated with the same rules as a SCIM `displayName`: stripped, non-empty, at most 255 characters, no control characters, none of `? # %`, and not `.` or `..`. A `/` is allowed (Keycloak sends group paths such as `/data-science`); in a URL, percent-encode it as `%2F` — every group route takes the name as one encoded path segment.
+
+**`DELETE /api/2.0/mlflow/permissions/groups/{group_name}`** removes the group, every membership in it and every grant it holds (experiments, models, prompts, scorers, gateway objects, MCP servers, skills, workspaces, and the pattern grants of each), in one transaction. The body is optional: `{"admin_override": true}` is the break glass described below. It is body-only: a query parameter `admin_override` is ignored, because a break-glass flag in a URL lands in proxy and access logs and shell history. It returns `200` with `{"message": "..."}`, `404` for an unknown group, `403` for a non-admin and `409` when the ownership guard refuses it.
+
+It goes through the same ownership guard as SCIM's [group delete](scim.md#deleting-a-group), as `written_by="manual"`: under `MANAGED_BY_ENFORCEMENT=enforce`, a group a directory owns, or one that holds a membership another source owns (SCIM or a login), is refused with `409` unless the request says `admin_override: true`. Under the default `report` it proceeds and records each conflict as `user.ownership_conflict` (`detail.operation: "group.delete"`). A successful delete is audited as `group.delete`, with `detail.members_removed` (at most the first 100 names), `detail.members_removed_count`, `detail.members_truncated`, `detail.grants_removed` (rows per permission table) and `detail.admin_override`. Cached permissions are invalidated. A `409` is only the ownership guard's refusal; any other failure keeps its own status. If the audit event cannot be emitted after the commit, the full record is written to the application log at ERROR and the delete is still reported as done (SCIM's group delete behaves the same). Deleting a group does not stop a workspace group rule (`workspace_group_rules`) whose pattern matches its name: when a login recreates the group, the rule grants it again, so disable or remove the rule as well to cut access. Percent-encode a `/` in the name as `%2F`.
 
 ### Group Direct Permissions
 
@@ -492,6 +519,7 @@ All trash endpoints require **admin** permissions.
 | GET | `/oidc/trash/experiments` | List deleted experiments |
 | GET | `/oidc/trash/runs` | List deleted runs. Query: `experiment_ids`, `older_than` |
 | POST | `/oidc/trash/cleanup` | Permanently delete trashed items. Query: `older_than`, `run_ids`, `experiment_ids` |
+| POST | `/oidc/trash/permissions/sweep` | Remove grant rows of experiments that no longer exist. Query: `dry_run` (default `true`), `after` (resume cursor) |
 | POST | `/oidc/trash/experiments/{experiment_id}/restore` | Restore a deleted experiment |
 | POST | `/oidc/trash/runs/{run_id}/restore` | Restore a deleted run |
 
@@ -510,6 +538,7 @@ lifecycle-stage check, or a lookup failure), not only an artifact-deletion failu
 the experiment is kept too (MLflow's own run/experiment relationship cascades a hard delete onto
 every run it still owns) and reported in `failed_experiments` instead, even when the experiment's
 own hard-delete would otherwise have succeeded.
+A run's artifact URI is judged by walking its path segments (percent-decoded, `\` counted as `/`, trailing and doubled slashes ignored): if a `..` would climb above the start of the path (including a leading `..`, as in `mlflow-artifacts:/../1/<run>/artifacts`), or resolving `.` and `..` removes or changes its `<experiment>/<run_id>/artifacts` tail (into another run's), or a `file:` URI names a host other than `localhost`, nothing is deleted and the run is kept and listed in `failed_runs` as `Refused artifact location (path escapes the run's root)` or `Refused artifact location (file host is not local)`: a refusal, distinct from `Failed to delete artifacts`, which means a deletion was attempted and failed. A `..` that stays within the run's root (`s3://bucket/a/../b/1/<run>/artifacts`) is accepted, and the repository is then opened on the resolved location (`s3://bucket/b/1/<run>/artifacts`), because an object store would take `a/..` literally. An empty URI, a URI with a query or fragment (`file:///d/x?/1/<run>/artifacts` would resolve to `/d/x`) and a relative URI that climbs are refused the same way; MLflow's stores resolve relative local locations to absolute ones when an experiment is created, so a relative one only exists if it was written to the database by hand.
 
 Query parameters interact as follows:
 - Neither `run_ids` nor `experiment_ids` (an "empty trash" call): every deleted run and every
@@ -539,6 +568,145 @@ trash finds the trashed runs by searching every experiment, and `older_than` is 
 With `older_than`, the age of each run is checked against every trashed run on the server, even
 when only a few runs or experiments are named: MLflow offers no per-experiment or per-run lookup of
 deletion times.
+
+**Permission rows.** When the cleanup permanently deletes an experiment it also deletes that
+experiment's user and group experiment grants, its user and group scorer grants and its issue-detection
+schedule-author row (the rows that existed before the delete, snapshotted for all target experiments up front and removed in one batched transaction after the deletes; then the permission cache is flushed once, and one audit event
+`trash.permissions_cleanup` with the row count and a capped sample of experiment ids is written, none when nothing was removed). The snapshot is taken before any run or experiment is deleted; if it cannot be taken nothing at all is deleted and the call answers 500 `{"error": "Could not read permission rows; nothing was deleted"}`. Regex grants are patterns, not ids, and are kept. If the
+grants cannot be removed, the experiment stays deleted (it is in `deleted_experiments`), the call is
+still 200, and the experiment is listed in `failed_permission_cleanups` with the error
+`Failed to remove permission rows`; run the sweep below to finish the job.
+
+**Sweep for purges done outside the plugin.** `mlflow gc` bypasses the plugin and leaves grants
+that name experiments that no longer exist. `POST /oidc/trash/permissions/sweep` (admin only)
+finds those rows (the schedule-author row included) and, with `dry_run=false`, deletes them. The rows are
+snapshotted before the tracking store is asked (a dry run snapshots nothing), only those rows are deleted, and the missing ids are
+confirmed a second time right before the delete, so a grant created or an experiment moved in the
+meantime is never removed. `dry_run` defaults to `true`: the default
+call only reports `missing_experiments` and deletes nothing (`removed_rows` is 0). An experiment id is
+removed only when **every** workspace answers that it does not exist, in both passes. The workspaces asked are the union of MLflow's
+workspace listing at the first pass, the listing again at the confirmation pass and every workspace name this plugin records (workspace
+permissions, workspace-scoped grants and patterns), so an experiment in a workspace missing from a listing is still found. If the two
+listings differ, the workspace set changed during the sweep and no candidate is removed by that call (they are reported as unresolved). Any other answer or error
+(tracking store unreachable, workspaces not listable, a lookup failing) keeps the rows and lists the
+id in `unresolved_experiments`: the sweep never deletes on uncertainty. A trashed (soft-deleted)
+experiment still exists and keeps its grants.
+
+**When a deleting sweep is refused (409).** A sweep with `dry_run=false` answers 409 `{"error": ...}` and reads and deletes nothing in two setups
+that cannot prove an experiment is gone: (1) the tracking store reads from a read replica (`MLFLOW_READ_REPLICA_BACKEND_STORE_URI`),
+because MLflow's experiment lookup goes through the replica and a lagging replica reports a just-created experiment as missing, which would delete its creator's
+grant; run with `dry_run=true` and remove rows from the cleanup endpoint, or run the sweep against a server without a read replica; (2) workspaces are
+enabled and the workspace store is not MLflow's built-in SQL one, because a third-party provider may filter its listing by request context and an
+experiment in a hidden workspace would look missing. A dry run still works in both cases; with a read replica configured its response has
+`replica_reads: true`, meaning `missing_experiments` may include false positives. A default deployment (no replica, workspaces disabled) is unaffected.
+
+**Caveat: reused ids.** On stores that reuse experiment ids (SQLite reuses an id after the highest
+id was hard-deleted), an id removed by `mlflow gc` that a new experiment has already reused looks like
+an existing experiment. Its stale grants cannot be told apart from the new experiment's and are kept.
+Run the sweep promptly after a purge, or use the cleanup endpoint instead of `mlflow gc`. At most 1000 tracking-store lookups are made per call, walking ids in ascending order (numeric when every id is all digits, else
+lexicographic). When the budget runs out `truncated` is `true` and `next_after` is the last id fully decided: run the sweep again with
+`after=<next_after>` to process the ids after it, until `truncated` is `false`. Ids not yet reached are neither missing nor unresolved. The
+confirmation pass has its own budget, only for the confirmed candidates, so it does not use up the next page's. The response also carries
+`checked_experiments` (ids decided in this call) and `dry_run`; a sweep is audited as `trash.permissions_sweep`.
+
+### Scheduled cleanup: `mlflow-oidc-auth trash` (use this instead of `mlflow gc`)
+
+Stock `mlflow gc` knows nothing about this plugin: it hard-deletes the experiments but leaves their
+grant rows behind, and on a store that reuses ids (SQLite) an old grant can later attach to a new
+experiment. The routes above are admin-only, so a job that calls them needs a long-lived admin token
+(see [Programmatic access](programmatic-access#when-an-admin-issued-token-for-a-service-account-is-acceptable)).
+The `mlflow-oidc-auth` command runs the same code **in the process**, with no HTTP call and no token:
+
+```bash
+mlflow-oidc-auth trash cleanup [--dry-run] [--older-than 30d] [--run-ids a,b] [--experiment-ids 1,2] \
+                               [--workspace NAME | --all-workspaces]
+mlflow-oidc-auth trash sweep-permissions [--apply] [--max-pages 50]
+```
+
+- `trash cleanup --dry-run` reports what a cleanup would delete (`would_delete_runs` and `would_delete_experiments`, each capped at 100 ids with a `_count`, `lists_truncated`, and the runs it would keep in `failed_runs`), deletes nothing, writes no audit event and exits 0 (1 only for a bad request such as an unknown experiment).
+- `trash cleanup` is `POST /oidc/trash/cleanup`: same parameters, same rules, same response body. An
+  empty or zero `--older-than` (an unset `$RETENTION` expands to the empty string) is refused with exit 2
+  instead of selecting the whole trash; leave the option out to mean "no age limit". The API differs on
+  purpose: there `older_than=0d` is accepted (a deliberate "everything in the trash"), while an empty
+  `older_than` is a 400 `Invalid time format`, as is a malformed number such as `..d` (also in the CLI, as exit 2).
+  `--run-ids` and `--experiment-ids` name entities of one workspace, so with workspaces enabled they need
+  `--workspace NAME`; with `--all-workspaces` they are refused (exit 2) when workspaces are enabled.
+  With workspaces enabled (`MLFLOW_ENABLE_WORKSPACES`) it requires `--workspace` or `--all-workspaces`
+  and runs once per workspace inside that workspace's context; the document then holds each body
+  under `{"workspaces": {name: body}}`. With workspaces off, `--all-workspaces` is accepted and means the one
+  unscoped cleanup (the same as no flag), so a scheduled job can always pass it and the plugin's own configuration
+  (environment, secret files, cloud providers) decides the scope; `--workspace NAME` with workspaces off is refused (exit 2).
+- `trash sweep-permissions` is `POST /oidc/trash/permissions/sweep`: a dry run unless `--apply`. It
+  follows `next_after` page by page until the sweep is complete or `--max-pages` is reached. Every
+  refusal of the route stays: `--apply` is refused with a read replica configured and, with
+  workspaces enabled, when the workspace store is not MLflow's built-in one.
+- **Configuration is the server's.** The config providers are applied as `mlflow-oidc-server` does;
+  the tracking store comes from `MLFLOW_BACKEND_STORE_URI` (or `--backend-store-uri`) and the artifact
+  destination behind `mlflow-artifacts:` URIs from `MLFLOW_ARTIFACTS_DESTINATION` (or
+  `--artifacts-destination`), so a run's artifacts are found where the server would find them. The
+  command refuses to run when no backend store is configured or it is not a database or file store.
+- **Trust boundary.** There is no listener, no new route and no authentication: the command acts with
+  the database credentials of the process running it. Whoever can exec in the pod already holds the
+  tracking and auth database credentials, which is full access, so it grants nothing new. Run it with
+  the same image, ConfigMap and Secret as the tracking server and nowhere else.
+- **No migrations.** The command opens the auth database without migrating it and exits 2 if its schema is
+  behind the code, so the job's image must match the server's; the server migrates when it starts.
+- **Audit.** The events of the routes (`trash.cleanup`, `trash.permissions_cleanup`,
+  `trash.permissions_sweep`) are emitted with the fixed actor `system:cli` and `"source": "cli"` in
+  `detail`, plus `invoked_by` (the OS user) and `host` (`HOSTNAME`, the pod name in Kubernetes) so a
+  run can be traced, and `workspace` when iterating; they go to standard error with the logs.
+- **Permission cache.** Removing grant rows flushes the permission cache of the process that did it. The
+  command builds that cache from the same configuration as the server, so with `CACHE_BACKEND=redis`
+  (same `CACHE_REDIS_URL` and `CACHE_KEY_PREFIX`) the flush reaches the cache the tracking server reads.
+  With the default `local` cache it cannot: the server keeps serving the removed grants for up to
+  `PERMISSION_CACHE_TTL_SECONDS`, and the command logs a warning once when it removed rows in that case.
+  A removed grant can only matter that long; the id-reuse risk (an old grant attaching to a new experiment)
+  exists only on stores that reuse ids, such as SQLite.
+- **Output and exit codes.** Standard output is one JSON document. Exit `0`: everything requested was
+  done. Exit `1`: something failed or was refused: a non-empty `failed_runs`, `failed_experiments` or
+  `failed_permission_cleanups`, a 4xx/5xx answer such as an unknown experiment or a refused sweep, or
+  a sweep stopped by `--max-pages` before it finished (`stop_reason: "max_pages"`) or one that could not continue past an experiment (`stop_reason: "no_next_after"`: re-run), or a `--apply` sweep that kept experiments it
+  could not settle (`unresolved_experiments` non-empty; also logged as a warning). The id lists in the sweep document are capped at 100 each, with `missing_count`, `unresolved_count` and `lists_truncated`. Exit `2`: usage or configuration error (bad
+  flag, backend store missing or not a database/file store, `--workspace` without workspaces or
+  no workspace flag with workspaces, an unknown `--workspace`, an empty or zero `--older-than`, or an auth database
+  whose schema is behind the code, an auth schema newer than the image ("run the job with the server's image"), or an auth database that does not exist: a SQLite file is never created). Credentials in URIs are never printed.
+
+Kubernetes CronJob (same image as the tracking server, with its ConfigMap and Secret):
+
+```yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: mlflow-trash-cleanup
+spec:
+  schedule: "17 3 * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: cleanup
+              image: <the tracking server image>
+              envFrom:
+                - configMapRef: { name: mlflow-oidc-auth }   # the server's
+                - secretRef: { name: mlflow-oidc-auth }      # the server's
+              command: ["/bin/sh", "-c"]
+              args:
+                # The sweep runs even when the cleanup failed (it is what removes the rows a partial
+                # cleanup left); the job fails if either command did.
+                - |
+                  rc=0
+                  mlflow-oidc-auth trash cleanup --older-than 30d --all-workspaces || rc=$?
+                  mlflow-oidc-auth trash sweep-permissions --apply || { r=$?; [ "$rc" -eq 0 ] && rc=$r; }
+                  exit "$rc"
+```
+
+`--all-workspaces` is always passed: with workspaces disabled it is the single unscoped cleanup. The job's cache is its own: with the default `local` cache backend it logs a warning when it removes rows, because the tracking server may keep serving the grants for up to `PERMISSION_CACHE_TTL_SECONDS` (set `CACHE_BACKEND=redis` with the server's URL and prefix to flush the shared cache). Do not run `mlflow gc` in the same job. The
+Helm chart packages this as `trashCleanup` (mlflow-oidc/helm PR #18).
+
 
 ---
 
@@ -622,6 +790,8 @@ Base path: `/api/3.0/mlflow/permissions/workspaces/regex`
 | GET | `.../regex/group` | List group regex workspace permissions |
 | PATCH | `.../regex/group/{id}` | Update group regex workspace permission |
 | DELETE | `.../regex/group/{id}` | Delete group regex workspace permission |
+
+> **Behaviour change:** `group_name` in the `GET .../regex/group` response used to carry the group's internal id (for example `"7"`). It now carries the group's name, as the field says and as the create and update responses already did. A client that mapped the id back to a group must read the name instead.
 
 ### Workspace Group Rules (Admin Only)
 
@@ -847,7 +1017,8 @@ returns one such object:
 The hard delete goes through the same ownership guard. `admin_override` is optional and
 defaults to `false`. Under `enforce`, deleting a user whose row another source owns is refused
 with `409` and audited as `user.ownership_conflict` (`detail.operation = "delete"`), unless
-`admin_override` is `true`. The override is always audited.
+`admin_override` is `true`. The override is always audited. The flag is body-only: a query
+parameter `admin_override` is ignored.
 
 **`GET /api/2.0/mlflow/users/{username}/sessions` response** (newest first, `Cache-Control:
 no-store`):
@@ -892,10 +1063,12 @@ See [Row ownership](configuration#group-membership).
 
 **`GET /api/2.0/mlflow/permissions/groups/details` response** (ordered by name):
 ```json
-[{"group_name": "data-team", "external_id": null, "member_count": 3}]
+[{"group_name": "data-team", "external_id": null, "member_count": 3, "directory_managed": false}]
 ```
 
-Groups have no `managed_by` of their own; ownership is recorded per membership.
+`directory_managed` is true when the group, or any of its memberships, is owned by a source other than `manual` (SCIM or a login): deleting such a group needs `admin_override` under `enforce`.
+
+The list reports no per-group `managed_by`; only this aggregate flag.
 
 ---
 
@@ -920,6 +1093,21 @@ All API errors follow this format:
 }
 ```
 
+The plugin's refusals on MLflow's own routes use the same shape, so the MLflow client reports
+the real status rather than `INTERNAL_ERROR` (500):
+
+| Refusal | Body |
+|---------|------|
+| Unauthenticated call to `/api`, `/ajax-api` or a FastAPI-served MLflow route | `401`, `{"error_code": "UNAUTHENTICATED", "message": "Authentication required", "detail": "Authentication required"}` |
+| Permission check failed (Flask routes, AI Gateway, OTel, MCP server and skill registries) | `403`, `{"error_code": "PERMISSION_DENIED", "message": "Permission denied"}` (earlier releases answered the FastAPI-served routes with the plain text `Permission denied`) |
+| Ambiguous request (one field spelled two ways, or a `GET` with a body) | `400`, `{"error_code": "INVALID_PARAMETER_VALUE", "message": ...}` |
+| A response the plugin could not filter or authorize | `500`, `{"error_code": "INTERNAL_ERROR", "message": ..., "detail": ...}` |
+
+The `401` carries no `WWW-Authenticate: Basic` challenge on `/api` and `/ajax-api`, which the
+plugin's own UI calls: a browser would answer it with its native login dialog. Validation errors
+from the plugin's own endpoints (`/api/2.0/mlflow/permissions/...`, `/oidc/...`) keep FastAPI's
+`{"detail": ...}` body; the SCIM API answers with SCIM errors.
+
 Common HTTP status codes:
 
 | Status | Meaning |
@@ -928,4 +1116,6 @@ Common HTTP status codes:
 | 403 | Forbidden (authenticated but insufficient permissions) |
 | 404 | Resource not found |
 | 409 | Conflict (resource already exists) |
-| 503 | Service unavailable (health check failure) |
+| 503 | Service unavailable (health check failure), or the request could not be judged (see below) |
+
+**503 on an authenticated request.** `503` with `error_code: TEMPORARILY_UNAVAILABLE` and `Retry-After` means the credential was not judged (identity provider keys or the user store unavailable, or a token the held signing keys reject inside the 5-second key refresh window). For the key-refresh window only, clients should cap their retries: a token that keeps getting this `503` for longer than one window is answered `401`. For an identity provider key-fetch outage or an unavailable user store, clients should keep retrying with back-off and must not discard the token

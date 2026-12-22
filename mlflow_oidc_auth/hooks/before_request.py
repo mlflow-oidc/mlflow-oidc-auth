@@ -188,6 +188,7 @@ from mlflow_oidc_auth.hooks.dual_spelling_guard import find_dual_spelling_collis
 from mlflow_oidc_auth.hooks.http_method import authorization_method
 from mlflow_oidc_auth.hooks.route_policy import is_filtered_in_after_request, is_legitimately_open, strip_static_prefix
 from mlflow_oidc_auth.logger import get_logger
+from mlflow_oidc_auth.permissions import meets_workspace_creation_threshold, workspace_creation_requirement
 from mlflow_oidc_auth.validators.review import enforce_review_queue_name_not_username
 from mlflow_oidc_auth.validators import (
     validate_can_create_experiment,
@@ -196,6 +197,7 @@ from mlflow_oidc_auth.validators import (
     validate_can_delete_logged_model,
     validate_can_create_registered_model,
     validate_can_create_model_version,
+    validate_can_create_logged_model,
     validate_can_delete_registered_model,
     validate_can_delete_registered_model_tag,
     validate_can_delete_run,
@@ -206,6 +208,8 @@ from mlflow_oidc_auth.validators import (
     validate_can_read_logged_model,
     validate_can_read_registered_model,
     validate_can_read_run,
+    validate_can_set_experiment_tag,
+    validate_can_delete_experiment_tag,
     validate_can_update_experiment,
     validate_can_update_experiment_artifact_proxy,
     validate_can_update_logged_model,
@@ -271,7 +275,9 @@ from mlflow_oidc_auth.validators import (
     validate_can_create_issue,
     validate_can_search_issues,
     validate_can_invoke_issue_detection,
+    validate_can_detect_issues,
     validate_can_invoke_genai_evaluate,
+    validate_can_sync_issue_detection_schedule,
     validate_can_read_label_schema,
     validate_can_manage_label_schema,
     validate_can_create_review_queue,
@@ -286,6 +292,7 @@ from mlflow_oidc_auth.validators import (
     validate_can_read_job,
     validate_can_cancel_job,
     validate_can_update_online_scoring_config,
+    validate_can_update_scorer_tags,
     validate_can_read_online_scoring_configs,
 )
 
@@ -316,10 +323,15 @@ def _deny_non_admin(_username: str) -> bool:
 def _allow_authenticated_gateway_config_read(_username: str) -> bool:
     """Allow any authenticated user to read MLflow's gateway configuration metadata (issue #366).
 
-    Bound only to GET on ``gateway/provider-config`` and ``gateway/secrets/config``.
-    Unauthenticated requests never reach a validator (the hook returns 401 first), so
-    returning True here means "authenticated", nothing more. Both routes are safe to
-    open:
+    Bound only to GET on ``gateway/supported-providers``, ``gateway/supported-models``,
+    ``gateway/provider-config`` and ``gateway/secrets/config``. Unauthenticated requests never
+    reach a validator (the hook returns 401 first), so returning True here means
+    "authenticated", nothing more. These routes are safe to open:
+
+    - ``supported-providers`` and ``supported-models`` list MLflow's packaged provider and
+      model catalogue, narrowed only by the server-wide provider allowlist. They read no
+      stored data and name no endpoint (issue #496). Non-admins need them to fill in the
+      create-endpoint form.
 
     - ``provider-config`` is a static catalogue built from LiteLLM's provider metadata:
       auth-mode names, descriptions, and the *names* of the secret and config fields a
@@ -364,8 +376,8 @@ BEFORE_REQUEST_HANDLERS = {
     DeleteExperiment: validate_can_delete_experiment,
     RestoreExperiment: validate_can_delete_experiment,
     UpdateExperiment: validate_can_update_experiment,
-    SetExperimentTag: validate_can_update_experiment,
-    DeleteExperimentTag: validate_can_update_experiment,
+    SetExperimentTag: validate_can_set_experiment_tag,
+    DeleteExperimentTag: validate_can_delete_experiment_tag,
     # Routes for runs
     CreateRun: validate_can_update_experiment,
     GetRun: validate_can_read_run,
@@ -531,6 +543,7 @@ for _bp in _BUDGET_POLICY_PROTOS:
 # every logged model the request names, and denies a request naming neither. Every value
 # in any source is authorized (the union rule, #285/#288). Looked up by name so an MLflow
 # build without one of these protos still imports; without the proto there is no route.
+from mlflow.protos import issues_pb2 as _issues_pb2
 from mlflow.protos import service_pb2 as _service_pb2
 
 for _proto_name, _validator in (
@@ -538,6 +551,16 @@ for _proto_name, _validator in (
     ("CreatePresignedDownloadUrl", validate_can_read_run),
 ):
     if (_proto := getattr(_service_pb2, _proto_name, None)) is not None:
+        BEFORE_REQUEST_HANDLERS[_proto] = _validator
+
+# Issue detection runs (MLflow 3.19). A detection run is a run of its experiment: reading its
+# status needs READ on the run, and cancelling it, which also stops its job, needs UPDATE.
+for _proto_name, _validator in (
+    ("DetectIssues", validate_can_detect_issues),
+    ("GetIssueDetectionRun", validate_can_read_run),
+    ("CancelIssueDetectionRun", validate_can_update_run),
+):
+    if (_proto := getattr(_issues_pb2, _proto_name, None)) is not None:
         BEFORE_REQUEST_HANDLERS[_proto] = _validator
 
 # `mlflow.server.handlers.get_endpoints()` also includes non-protobuf endpoints like `/graphql`
@@ -623,13 +646,15 @@ BEFORE_REQUEST_VALIDATORS.update(
         # on a gateway endpoint — it never reads one (issue #288). MLflow registers this
         # route POST-only, so there is no GET entry to bind.
         (INVOKE_SCORER, "POST"): validate_can_invoke_scorer,
-        # Gateway discovery routes use the same gateway proxy permission check
-        (GATEWAY_SUPPORTED_PROVIDERS, "GET"): validate_gateway_proxy,
-        (GATEWAY_SUPPORTED_MODELS, "GET"): validate_gateway_proxy,
-        # Gateway configuration reads are open to authenticated users (issue #366): the
-        # MLflow gateway page cannot render for anyone who gets a 403 here. Neither route
-        # returns a secret value or another tenant's resource; secrets/config is further
-        # reduced to an allowlist for non-admins in after_request.
+        # Gateway discovery and configuration reads are open to authenticated users (issues
+        # #366, #496): the MLflow gateway page and its create forms cannot render for anyone
+        # who gets a 403 here, and creating gateway resources is open to them. None of these
+        # routes returns a secret value or another tenant's resource; secrets/config is further
+        # reduced to an allowlist for non-admins in after_request. The discovery routes used to
+        # share validate_gateway_proxy and then needed USE on an existing endpoint, which
+        # refused the first endpoint's creator.
+        (GATEWAY_SUPPORTED_PROVIDERS, "GET"): _allow_authenticated_gateway_config_read,
+        (GATEWAY_SUPPORTED_MODELS, "GET"): _allow_authenticated_gateway_config_read,
         (GATEWAY_PROVIDER_CONFIG, "GET"): _allow_authenticated_gateway_config_read,
         (GATEWAY_SECRETS_CONFIG, "GET"): _allow_authenticated_gateway_config_read,
     }
@@ -716,12 +741,17 @@ for _suffix, _method, _validator in (
     # are read, so UPDATE on the experiment and READ on every trace's experiment.
     ("mlflow/issues/invoke", "POST", validate_can_invoke_issue_detection),
     ("mlflow/genai/evaluate/invoke", "POST", validate_can_invoke_genai_evaluate),
+    # Recomputes an experiment's issue-detection schedule state and writes it back as experiment
+    # tags (MLflow 3.18): UPDATE on the experiment.
+    ("mlflow/issues/schedule/state", "POST", validate_can_sync_issue_detection_schedule),
     # Reading and cancelling those jobs goes through the job's experiment.
     ("mlflow/jobs/<job_id>", "GET", validate_can_read_job),
     ("mlflow/jobs/cancel/<job_id>", "PATCH", validate_can_cancel_job),
     # Online scoring configuration of a registered scorer.
     ("mlflow/scorers/online-config", "PUT", validate_can_update_online_scoring_config),
     ("mlflow/scorers/online-configs", "GET", validate_can_read_online_scoring_configs),
+    # Tags of a registered scorer (MLflow 3.19).
+    ("mlflow/scorers/update-tags", "POST", validate_can_update_scorer_tags),
     # Demo data generation creates and hard-deletes a shared experiment: admin-only.
     ("mlflow/demo/generate", "POST", _deny_non_admin),
     ("mlflow/demo/delete", "POST", _deny_non_admin),
@@ -730,7 +760,8 @@ for _suffix, _method, _validator in (
 
 
 LOGGED_MODEL_BEFORE_REQUEST_HANDLERS = {
-    CreateLoggedModel: validate_can_update_experiment,
+    # Records the model as an output of the source run it names, so that run needs UPDATE too.
+    CreateLoggedModel: validate_can_create_logged_model,
     GetLoggedModel: validate_can_read_logged_model,
     # Lists the logged model's artifact tree: READ on its experiment (issue #289).
     ListLoggedModelArtifacts: validate_can_read_logged_model,
@@ -1092,19 +1123,22 @@ def before_request_hook():
     if config.MLFLOW_ENABLE_WORKSPACES and _is_workspace_gated_creation(request.path, request.method):
         from mlflow.utils.workspace_utils import DEFAULT_WORKSPACE_NAME
 
-        from mlflow_oidc_auth.bridge.user import get_request_workspace
+        from mlflow_oidc_auth.bridge.user import get_authorization_workspace, get_request_workspace
         from mlflow_oidc_auth.utils.workspace_cache import (
             get_workspace_permission_cached,
         )
 
-        # AuthMiddleware already normalized this the way MLflow does, so an empty or
-        # whitespace-only header arrives as None rather than "".
-        workspace = get_request_workspace()
+        # AuthMiddleware already normalized the header the way MLflow does, so an empty or
+        # whitespace-only header arrives as None rather than "". The header alone decides
+        # whether the request named its workspace; the workspace it creates in also covers a
+        # header-less request that MLflow serves from MLFLOW_WORKSPACE (issue #482).
+        named_workspace = get_request_workspace()
+        workspace = get_authorization_workspace()
         # When no workspace context is supplied, MLflow resolves the request to the
         # default workspace, so the guards must treat it as such rather than skip.
         effective_workspace = workspace or DEFAULT_WORKSPACE_NAME
 
-        if workspace is None and config.OIDC_WORKSPACE_REQUIRE_CREATION_CONTEXT:
+        if named_workspace is None and config.OIDC_WORKSPACE_REQUIRE_CREATION_CONTEXT:
             logger.warning(f"Denying {request.method} {request.path} for {username}: workspace context is required for creation")
             return responses.make_forbidden_response()
         if effective_workspace == DEFAULT_WORKSPACE_NAME and config.OIDC_WORKSPACE_DENY_DEFAULT_CREATION:
@@ -1112,8 +1146,10 @@ def before_request_hook():
             return responses.make_forbidden_response()
         if workspace is not None:
             ws_perm = get_workspace_permission_cached(username, workspace)
-            if ws_perm is None or not ws_perm.can_manage:
-                logger.warning(f"Denying {request.method} {request.path} for {username}: MANAGE required on workspace '{workspace}'")
+            threshold = config.OIDC_WORKSPACE_CREATION_PERMISSION
+            if not meets_workspace_creation_threshold(ws_perm, threshold):
+                required = workspace_creation_requirement(threshold).name
+                logger.warning(f"Denying {request.method} {request.path} for {username}: {required} required on workspace '{workspace}'")
                 return responses.make_forbidden_response()
     # authorization
     if validator:

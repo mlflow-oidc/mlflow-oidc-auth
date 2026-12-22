@@ -69,7 +69,7 @@ permission check.
 | **Plugin boundary** | This controls auth and authz only. MLflow core behavior cannot be changed — if a fix requires it, the answer is a workaround here or an upstream issue there. |
 | **MLflow floor `>=3.16.0`** | Declared in `pyproject.toml`. Workspace/organization features originated in 3.10; 3.16.0 is the supported floor (the MCP server registry needs 3.15+, the assistant routes and current job signatures 3.16). |
 | **Upstream workspace API is unstable** | The workspace RPCs this plugin proxies were recorded during the workspace milestone as `PUBLIC_UNDOCUMENTED` — not part of MLflow's committed public surface, so they can change in a minor release. Re-verify against the pinned MLflow before relying on one; treat a break there as expected, not exceptional. |
-| **Workspace lifecycle is not ours** | Workspace CRUD proxies to MLflow's `/api/3.0/mlflow/workspaces`. Never write to MLflow's store directly — that skips its validation and constraints. |
+| **Workspace lifecycle is not ours** | Workspace CRUD proxies to MLflow's `/api/3.0/mlflow/workspaces`. Whenever the plugin itself creates a workspace (from a login's workspace claim, for example), it goes through `create_workspace` in `mlflow_oidc_auth/utils/mlflow_workspaces.py`, which runs the checks that endpoint runs first. Those checks are MLflow private handlers, so an MLflow upgrade can break them; `mlflow_oidc_auth/tests/utils/test_mlflow_workspaces.py` fails first. Never write to MLflow's workspace store any other way — that skips its validation and constraints. The one exception is seeding `default` at startup (`app.py`). |
 | **Workspaces are opt-in** | `MLFLOW_ENABLE_WORKSPACES` defaults to false and gates all workspace behavior. An existing deployment that changes no configuration must be unaffected by anything you do here. |
 | **No new frameworks** | Python / FastAPI / Flask / SQLAlchemy backend, React / TypeScript / Vite frontend. |
 | **`MANAGE` is delegable** | `MANAGE` on a workspace is enough to update or delete it — this is deliberately not admin-only. Any change to workspace authorization has to keep that true. |
@@ -80,9 +80,11 @@ permission check.
 2. **New APIs are FastAPI.** Add a router under `mlflow_oidc_auth/routers/`, register it in
    `routers/__init__.py`, and gate it with `Depends()` from `dependencies.py`.
 3. **Middleware order is load-bearing.** Outermost first: Proxy → Session → WorkspaceContext → Auth →
-   Permission, set in `add_middleware_stack()` in `app.py`. Proxy is outermost so a forwarded
+   RequestGate → Permission, set in `add_middleware_stack()` in `app.py`. Proxy is outermost so a forwarded
    prefix is known before Auth and Permission decide on the routed path; Session wraps Auth,
-   which reads the session. Do not reorder.
+   which reads the session; RequestGate needs Auth's admin flag and must wrap the permission
+   decision. Innermost, inside Permission, a websocket guard refuses every websocket handshake,
+   since none of the HTTP layers sees one. Do not reorder.
 4. **Flask hooks stay put** unless the task is specifically about them. They are what keeps the
    MLflow UI and API working.
 5. **Deny by default.** A missing permission grant means no access. Never add a fallback that
@@ -112,7 +114,10 @@ permission check.
   measured at **2 statements** (3 for basic auth, 0 for unprotected prefixes). That is a budget,
   not a description: see [`docs/performance-baseline.md`](docs/performance-baseline.md), enforced
   by `mlflow_oidc_auth/tests/perf/test_auth_path_baseline.py`. Adding a query to that path is a
-  real regression — fit new per-request data into the existing statements, or cache it.
+  real regression — fit new per-request data into the existing statements, or cache it. One
+  exception (approved by the maintainer on 2026-12-06 in the review of #529): a basic-auth request that queued more than 1s between lookup and
+  verification adds one read-only revocation `SELECT`; the unqueued budget is unchanged and is what
+  the perf gate enforces.
 
 ---
 

@@ -64,6 +64,17 @@ class TestServeSPAConfig:
             assert content["uiPath"] == "http://localhost:8000/oidc/ui"
             assert content["provider"] == "Test Provider"
             assert content["authenticated"] is True
+            assert content["restrict_user_and_group_listing"] is False
+
+    @pytest.mark.asyncio
+    async def test_serve_spa_config_reports_the_listing_restriction(self, mock_config):
+        """The UI switches its grant pickers to typed names when the lists are restricted."""
+        import json
+
+        mock_config.RESTRICT_USER_AND_GROUP_LISTING = True
+        with patch("mlflow_oidc_auth.routers.ui.config", mock_config):
+            result = await serve_spa_config(base_path="", authenticated=True)
+        assert json.loads(bytes(result.body).decode())["restrict_user_and_group_listing"] is True
 
     @pytest.mark.asyncio
     async def test_serve_spa_config_unauthenticated(self, mock_request_with_session, mock_config):
@@ -432,7 +443,7 @@ class TestUIRouterIntegration:
             return True
 
         app = authenticated_client._client.app
-        app.dependency_overrides[ui_module.is_authenticated] = _always_true
+        app.dependency_overrides[ui_module._authenticated_for_bootstrap] = _always_true
 
         try:
             response = authenticated_client.get("/oidc/ui/config.json")
@@ -441,7 +452,7 @@ class TestUIRouterIntegration:
             config_data = response.json()
             assert config_data["authenticated"] is True
         finally:
-            app.dependency_overrides.pop(ui_module.is_authenticated, None)
+            app.dependency_overrides.pop(ui_module._authenticated_for_bootstrap, None)
 
     def test_ui_endpoints_handle_path_traversal_attempts(self, client):
         """Test that UI endpoints handle path traversal attempts safely."""
