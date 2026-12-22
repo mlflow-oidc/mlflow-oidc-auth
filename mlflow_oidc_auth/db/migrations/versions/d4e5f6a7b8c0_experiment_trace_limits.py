@@ -38,8 +38,14 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    conn = op.get_bind()
     for table in _TABLES:
-        grants = sa.table(table, sa.column("permission", sa.String), sa.column("traces_permission", sa.String))
-        op.execute(grants.update().where(grants.c.traces_permission != "INHERIT", grants.c.permission != "MANAGE").values(permission="NO_PERMISSIONS"))
+        grants = sa.table(table, sa.column("id", sa.Integer), sa.column("permission", sa.String), sa.column("traces_permission", sa.String))
+        # Compared here, not in SQL: a database that ignores case would take "inherit", which gives no
+        # traces, for "INHERIT".
+        rows = conn.execute(sa.select(grants.c.id, grants.c.permission, grants.c.traces_permission)).all()
+        limited = [row_id for row_id, permission, traces in rows if traces != "INHERIT" and permission != "MANAGE"]
+        for start in range(0, len(limited), 500):
+            conn.execute(grants.update().where(grants.c.id.in_(limited[start : start + 500])).values(permission="NO_PERMISSIONS"))
         with op.batch_alter_table(table) as batch_op:
             batch_op.drop_column("traces_permission", mssql_drop_default=True)

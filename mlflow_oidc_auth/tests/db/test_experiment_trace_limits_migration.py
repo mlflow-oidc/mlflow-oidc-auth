@@ -53,7 +53,7 @@ def test_upgrade_changes_nothing_and_downgrade_never_widens(engine):  # noqa: F8
         )
         conn.execute(text(f"INSERT INTO {groups} (group_name, managed_by) VALUES ('a', 'manual')"))
         for table in TABLES:
-            for resource, permission in (("1", "READ"), ("2", "EDIT"), ("3", "MANAGE")):
+            for resource, permission in (("1", "READ"), ("2", "EDIT"), ("3", "MANAGE"), ("5", "EDIT")):
                 _insert(conn, table, resource, permission)
     constraints = {table: {c["name"] for c in inspect(engine).get_unique_constraints(table)} for table in TABLES}
 
@@ -62,9 +62,9 @@ def test_upgrade_changes_nothing_and_downgrade_never_widens(engine):  # noqa: F8
         for table in TABLES:
             _insert(conn, table, "4", "EDIT")  # as a server still on the previous version writes it
             assert set(_grants(conn, table, "traces_permission").values()) == {"INHERIT"}
-            assert _grants(conn, table) == {"1": "READ", "2": "EDIT", "3": "MANAGE", "4": "EDIT"}
+            assert _grants(conn, table) == {"1": "READ", "2": "EDIT", "3": "MANAGE", "4": "EDIT", "5": "EDIT"}
             key = TABLES[table][0]
-            for resource, limit in (("1", "NO_PERMISSIONS"), ("2", "READ"), ("3", "NO_PERMISSIONS")):
+            for resource, limit in (("1", "NO_PERMISSIONS"), ("2", "READ"), ("3", "NO_PERMISSIONS"), ("5", "inherit")):
                 conn.execute(text(f"UPDATE {table} SET traces_permission = :t WHERE {key} = :r"), {"t": limit, "r": resource})
     for table in TABLES:
         with pytest.raises(IntegrityError), engine.begin() as conn:
@@ -73,7 +73,7 @@ def test_upgrade_changes_nothing_and_downgrade_never_widens(engine):  # noqa: F8
     _downgrade(engine, PREVIOUS_REVISION)
     with engine.connect() as conn:
         for table in TABLES:
-            assert _grants(conn, table) == {"1": "NO_PERMISSIONS", "2": "NO_PERMISSIONS", "3": "MANAGE", "4": "EDIT"}
+            assert _grants(conn, table) == {"1": "NO_PERMISSIONS", "2": "NO_PERMISSIONS", "3": "MANAGE", "4": "EDIT", "5": "NO_PERMISSIONS"}
             assert "traces_permission" not in {c["name"] for c in inspect(engine).get_columns(table)}
     assert constraints == {table: {c["name"] for c in inspect(engine).get_unique_constraints(table)} for table in TABLES}
     _upgrade(engine, REVISION)
