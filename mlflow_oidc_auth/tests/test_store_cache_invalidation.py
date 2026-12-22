@@ -55,6 +55,8 @@ def mock_store():
     store.workspace_group_permission_repo = MagicMock()
     store.workspace_regex_permission_repo = MagicMock()
     store.workspace_group_regex_permission_repo = MagicMock()
+    store.role_repo = MagicMock()
+    store.role_repo.delete_in_workspace.return_value = (0, [])
     store.ManagedSessionMaker = MagicMock()
     return store
 
@@ -483,6 +485,13 @@ class TestComprehensiveCUDCoverage:
             "update_workspace_group_regex_permission": (1, "group1", ".*", 1, "EDIT"),
             "delete_workspace_group_regex_permission": ("group1", 1),
             "wipe_workspace_permissions": ("ws1",),
+            # Named roles
+            "delete_role": (1,),
+            "create_role_grant": (1,),
+            "update_role_grant": (1, 1, {}),
+            "delete_role_grant": (1, 1),
+            "assign_role": (1,),
+            "unassign_role": (1,),
         }
 
         # Verify every method in _PERMISSION_CUD_METHODS has sample args
