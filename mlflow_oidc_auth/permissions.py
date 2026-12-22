@@ -103,6 +103,50 @@ def compare_permissions(permission1: str, permission2: str) -> bool:
     return ALL_PERMISSIONS[permission1].priority <= ALL_PERMISSIONS[permission2].priority
 
 
+#: ``traces_permission`` of an experiment grant whose traces follow the experiment (issue #553).
+TRACES_INHERIT = "INHERIT"
+
+#: Every ``traces_permission`` an experiment grant may hold. Traces can only be limited, never widened.
+TRACES_VALUES = (TRACES_INHERIT, READ.name, NO_PERMISSIONS.name)
+
+
+def grant_trace_level(permission: str, traces: object) -> str:
+    """The permission one experiment grant gives on the experiment's traces.
+
+    Parameters:
+        permission: The grant's permission on the experiment.
+        traces: Its stored ``traces_permission``.
+
+    Returns:
+        ``permission`` for ``INHERIT``, else what both allow. ``NO_PERMISSIONS`` for a missing value
+        or one this version does not know: only the stored word ``INHERIT`` means "no limit".
+        ``MANAGE`` is never limited, since a manager could remove the limit.
+    """
+    if traces == TRACES_INHERIT or permission == MANAGE.name:
+        return permission
+    if traces not in TRACES_VALUES or permission not in ALL_PERMISSIONS:
+        return NO_PERMISSIONS.name
+    return intersect_permissions([ALL_PERMISSIONS[permission], ALL_PERMISSIONS[str(traces)]]).name
+
+
+def strongest_permission(names: Iterable[str]) -> str:
+    """The permission that decides among several grants of one source: the ``compare_permissions`` fold.
+
+    Parameters:
+        names: Permission names, at least one.
+
+    Returns:
+        The highest ranked; ``NO_PERMISSIONS`` outranks all others.
+
+    Raises:
+        MlflowException: ``INVALID_PARAMETER_VALUE`` for a name that is not a permission.
+    """
+    names = list(names)
+    for name in names:
+        _validate_permission(name)
+    return max(names, key=lambda name: ALL_PERMISSIONS[name].priority)
+
+
 _CAPABILITIES = ("can_read", "can_use", "can_update", "can_delete", "can_manage")
 
 

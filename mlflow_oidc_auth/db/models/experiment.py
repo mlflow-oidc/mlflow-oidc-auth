@@ -3,6 +3,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from mlflow_oidc_auth.db.models._base import Base
 from mlflow_oidc_auth.entities import ExperimentGroupRegexPermission, ExperimentPermission, ExperimentRegexPermission
+from mlflow_oidc_auth.permissions import TRACES_INHERIT
 
 
 class SqlExperimentPermission(Base):
@@ -11,6 +12,8 @@ class SqlExperimentPermission(Base):
     experiment_id: Mapped[str] = mapped_column(String(255), nullable=False)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
     permission: Mapped[str] = mapped_column(String(255))
+    # What the grant allows on the experiment's traces (permissions.grant_trace_level).
+    traces_permission: Mapped[str] = mapped_column(String(32), nullable=False, default=TRACES_INHERIT, server_default=TRACES_INHERIT)
     __table_args__ = (UniqueConstraint("experiment_id", "user_id", name="unique_experiment_user"),)
 
     def to_mlflow_entity(self):
@@ -18,6 +21,7 @@ class SqlExperimentPermission(Base):
             experiment_id=self.experiment_id,
             user_id=self.user_id,
             permission=self.permission,
+            traces_permission=self.traces_permission,
         )
 
 
@@ -27,6 +31,8 @@ class SqlExperimentGroupPermission(Base):
     experiment_id: Mapped[str] = mapped_column(String(255), nullable=False)
     group_id: Mapped[int] = mapped_column(ForeignKey("groups.id"), nullable=False)
     permission: Mapped[str] = mapped_column(String(255))
+    # What the grant allows on the experiment's traces (permissions.grant_trace_level).
+    traces_permission: Mapped[str] = mapped_column(String(32), nullable=False, default=TRACES_INHERIT, server_default=TRACES_INHERIT)
     __table_args__ = (UniqueConstraint("experiment_id", "group_id", name="unique_experiment_group"),)
 
     def to_mlflow_entity(self):
@@ -34,6 +40,7 @@ class SqlExperimentGroupPermission(Base):
             experiment_id=self.experiment_id,
             group_id=self.group_id,
             permission=self.permission,
+            traces_permission=self.traces_permission,
         )
 
 
@@ -44,6 +51,8 @@ class SqlExperimentRegexPermission(Base):
     priority: Mapped[int] = mapped_column(Integer(), nullable=False)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
     permission: Mapped[str] = mapped_column(String(255))
+    # What the grant allows on the experiment's traces (permissions.grant_trace_level).
+    traces_permission: Mapped[str] = mapped_column(String(32), nullable=False, default=TRACES_INHERIT, server_default=TRACES_INHERIT)
     # The workspace the pattern applies in, or "*" for every workspace (utils/grant_workspace.py).
     workspace: Mapped[str] = mapped_column(String(63), nullable=False, default="*", server_default="*")
     __table_args__ = (UniqueConstraint("regex", "user_id", "workspace", name="uq_experiment_user_regex_ws"),)
@@ -55,6 +64,7 @@ class SqlExperimentRegexPermission(Base):
             priority=self.priority,
             user_id=self.user_id,
             permission=self.permission,
+            traces_permission=self.traces_permission,
         )
         entity.workspace = self.workspace
         return entity
@@ -67,6 +77,8 @@ class SqlExperimentGroupRegexPermission(Base):
     priority: Mapped[int] = mapped_column(Integer(), nullable=False)
     group_id: Mapped[int] = mapped_column(ForeignKey("groups.id"), nullable=False)
     permission: Mapped[str] = mapped_column(String(255))
+    # What the grant allows on the experiment's traces (permissions.grant_trace_level).
+    traces_permission: Mapped[str] = mapped_column(String(32), nullable=False, default=TRACES_INHERIT, server_default=TRACES_INHERIT)
     # The workspace the pattern applies in, or "*" for every workspace (utils/grant_workspace.py).
     workspace: Mapped[str] = mapped_column(String(63), nullable=False, default="*", server_default="*")
     __table_args__ = (UniqueConstraint("regex", "group_id", "workspace", name="uq_experiment_group_regex_ws"),)
@@ -78,6 +90,7 @@ class SqlExperimentGroupRegexPermission(Base):
             priority=self.priority,
             group_id=self.group_id,
             permission=self.permission,
+            traces_permission=self.traces_permission,
         )
         entity.workspace = self.workspace
         return entity

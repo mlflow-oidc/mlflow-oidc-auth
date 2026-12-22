@@ -1,4 +1,4 @@
-from typing import NamedTuple, Literal
+from typing import NamedTuple, Literal, Optional
 from pydantic import BaseModel, Field
 
 from mlflow_oidc_auth.permissions import Permission
@@ -14,10 +14,18 @@ class PermissionResult(NamedTuple):
     Attributes:
         permission (Permission): The Permission object containing access rights
         type (str): String indicating the source type (e.g., 'user', 'group', 'regex', 'fallback')
+        traces (Permission | None): For an experiment whose traces are limited, what is allowed on
+            them. None when they follow ``permission``; read it through ``trace_permission``.
     """
 
     permission: Permission
     kind: str
+    traces: Optional[Permission] = None
+
+    @property
+    def trace_permission(self) -> Permission:
+        """What is allowed on an experiment's traces."""
+        return self.permission if self.traces is None else self.traces
 
 
 class UserPermission(BaseModel):
