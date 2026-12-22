@@ -90,8 +90,9 @@ jobs:
   python:
     name: Python ${{ matrix.python-version }} (shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
-    # The slowest shard takes about 11 minutes; this stops a hung test from holding the job for six hours.
-    timeout-minutes: 25
+    # The slowest shard usually takes 9 to 21 minutes, and has passed every test and still run past 25;
+    # this stops a hung test from holding the job for six hours.
+    timeout-minutes: 40
     permissions:
       contents: read
     strategy:
