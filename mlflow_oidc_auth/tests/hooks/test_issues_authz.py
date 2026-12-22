@@ -47,7 +47,7 @@ class _FakeTrackingStore(BaseFakeTrackingStore):
         return SimpleNamespace(info=SimpleNamespace(experiment_id=EXPERIMENT_OF[run_id], run_id=run_id)) if run_id in EXPERIMENT_OF else _missing("Run", run_id)
 
     def get_trace_info(self, trace_id):
-        return SimpleNamespace(experiment_id=EXPERIMENT_OF[trace_id], trace_id=trace_id) if trace_id in EXPERIMENT_OF else _missing("Trace", trace_id)
+        return SimpleNamespace(experiment_id=EXPERIMENT_OF[trace_id], trace_id=trace_id, tags={}) if trace_id in EXPERIMENT_OF else _missing("Trace", trace_id)
 
     # Secret values are placeholders, never credentials. "sec-base-only" lacks the provider's API key.
     SECRETS = {

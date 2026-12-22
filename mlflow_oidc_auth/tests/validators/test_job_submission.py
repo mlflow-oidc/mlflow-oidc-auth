@@ -31,7 +31,7 @@ class _FakeTrackingStore(BaseFakeTrackingStore):
     def get_trace_info(self, trace_id):
         if trace_id not in TRACES:
             raise MlflowException("no trace", RESOURCE_DOES_NOT_EXIST)
-        return SimpleNamespace(experiment_id=TRACES[trace_id])
+        return SimpleNamespace(experiment_id=TRACES[trace_id], tags={})
 
     def get_run(self, run_id):
         if run_id not in RUNS:

@@ -13,6 +13,7 @@ from mlflow.server.handlers import _get_tracking_store
 
 from mlflow_oidc_auth.permissions import NO_PERMISSIONS, Permission, intersect_permissions
 from mlflow_oidc_auth.utils import all_source_values, effective_experiment_permission, get_request_param
+from mlflow_oidc_auth.validators._trace_storage import trace_experiment_id
 
 
 def permission_on_all_experiments(experiment_ids: Iterable, username: str) -> Permission:
@@ -32,7 +33,7 @@ def permission_on_all_experiments(experiment_ids: Iterable, username: str) -> Pe
 def trace_ids_permission(trace_ids: Iterable, username: str) -> Permission:
     """The capabilities ``username`` holds on the experiments of every trace in ``trace_ids``.
 
-    A trace that cannot be resolved yields ``NO_PERMISSIONS``.
+    A trace that cannot be resolved, or whose files are not in its own folder, yields ``NO_PERMISSIONS``.
 
     Parameters:
         trace_ids: Trace ids named by the request.
@@ -45,7 +46,7 @@ def trace_ids_permission(trace_ids: Iterable, username: str) -> Permission:
     tracking_store = _get_tracking_store()
     for trace_id in dict.fromkeys(str(t) for t in trace_ids):
         try:
-            experiment_ids.append(tracking_store.get_trace_info(trace_id).experiment_id)
+            experiment_ids.append(trace_experiment_id(tracking_store, trace_id))
         except Exception:
             return NO_PERMISSIONS
     return permission_on_all_experiments(experiment_ids, username)

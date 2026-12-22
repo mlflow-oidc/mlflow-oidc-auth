@@ -19,6 +19,7 @@ from starlette.middleware.sessions import (
 from mlflow_oidc_auth.daemon_pool import DaemonThreadPool
 from mlflow_oidc_auth.config import config
 from mlflow_oidc_auth.exceptions import register_exception_handlers, register_skill_registry_exception_handlers
+from mlflow_oidc_auth.artifact_locations import install_artifact_location_check
 from mlflow_oidc_auth.graphql import install_mlflow_graphql_authorization_middleware
 from mlflow_oidc_auth.hooks import after_request_hook, before_request_hook
 from mlflow_oidc_auth.logger import get_logger
@@ -471,6 +472,7 @@ def create_app() -> FastAPI:
     logger.info("MLflow Flask app mounted at / with FastAPI auth info passing")
     # Ensure MLflow's `/graphql` route applies our per-field authorization middleware.
     install_mlflow_graphql_authorization_middleware()
+    install_artifact_location_check()
 
     # Compile the route table now that every route is in place, so a FastAPI route that no
     # validator covers (refused to non-admins) is logged at startup, not on a first request.
