@@ -11,6 +11,12 @@ import * as service from "../services/user-token-service";
 import type { UserTokenWithSecret } from "../../../shared/types/user";
 
 vi.mock("../services/user-token-service");
+const runtimeConfig = vi.hoisted(() => ({
+  mcp_path: null as string | null,
+}));
+vi.mock("../../../shared/context/use-runtime-config", () => ({
+  useRuntimeConfig: () => runtimeConfig,
+}));
 
 const created: UserTokenWithSecret = {
   id: 5,
@@ -26,7 +32,7 @@ const created: UserTokenWithSecret = {
 
 const writeText = vi.fn<(text: string) => Promise<void>>();
 
-function renderModal(owner?: string) {
+function renderModal(owner?: string, ownUsername?: string) {
   const onClose = vi.fn();
   const onCreated = vi.fn();
   render(
@@ -35,6 +41,7 @@ function renderModal(owner?: string) {
       onClose={onClose}
       onCreated={onCreated}
       owner={owner}
+      ownUsername={ownUsername}
     />,
   );
   return { onClose, onCreated };
@@ -52,6 +59,7 @@ function fillForm(name: string, date: string) {
 describe("CreateUserTokenModal", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    runtimeConfig.mcp_path = null;
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date(Date.UTC(2026, 8, 28, 12)));
     Object.defineProperty(navigator, "clipboard", {
@@ -255,5 +263,53 @@ describe("CreateUserTokenModal", () => {
     expect(date).toHaveAttribute("min", "2026-09-30");
     expect(date).toHaveAttribute("max", "2027-09-29");
     expect(date).toHaveValue("2026-12-28");
+  });
+
+  describe("assistant configuration", () => {
+    const button = () =>
+      screen.queryByRole("button", { name: "Copy assistant configuration" });
+
+    async function create(owner?: string, ownUsername?: string) {
+      vi.mocked(service.createUserToken).mockResolvedValue(created);
+      renderModal(owner, ownUsername);
+      fillForm("ci", "2026-10-31");
+      fireEvent.click(screen.getByRole("button", { name: "Create token" }));
+      await screen.findByLabelText("Token");
+    }
+
+    it("copies one that signs in with the new token", async () => {
+      runtimeConfig.mcp_path = "/ml/mcp";
+      writeText.mockResolvedValue();
+      await create(undefined, "zoë@example.com");
+      fireEvent.click(button()!);
+      expect(
+        await screen.findByText(/Configuration copied. It contains the token/),
+      ).toBeInTheDocument();
+      const { mlflow } = (
+        JSON.parse(writeText.mock.calls[0][0]) as {
+          mcpServers: {
+            mlflow: { url: string; headers: { Authorization: string } };
+          };
+        }
+      ).mcpServers;
+      expect(mlflow.url).toBe(`${window.location.origin}/ml/mcp`);
+      const [scheme, encoded] = mlflow.headers.Authorization.split(" ");
+      const bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
+      expect(scheme).toBe("Basic");
+      expect(new TextDecoder().decode(bytes)).toBe(
+        `zoë@example.com:${created.token}`,
+      );
+    });
+
+    it("is not offered without the endpoint", async () => {
+      await create(undefined, "alice");
+      expect(button()).toBeNull();
+    });
+
+    it("is not offered for another account's token", async () => {
+      runtimeConfig.mcp_path = "/mcp";
+      await create("bob", undefined);
+      expect(button()).toBeNull();
+    });
   });
 });

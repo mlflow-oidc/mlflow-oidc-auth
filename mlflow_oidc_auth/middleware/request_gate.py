@@ -171,18 +171,23 @@ def runs_alone(scope: Scope) -> bool:
 
 
 def bypasses_gate(scope: Scope) -> bool:
-    """Whether the request is to one of :data:`GATE_FREE_PATHS` or below one of :data:`GATE_FREE_TREES`.
+    """Whether the request is to one of :data:`GATE_FREE_PATHS`, below one of :data:`GATE_FREE_TREES`, or to ``/mcp``.
 
     Parameters:
         scope: The ASGI scope.
 
     Returns:
-        True when the routed path, without MLflow's static prefix, is a gate-free path or asset.
+        True when the routed path, without MLflow's static prefix, is a gate-free path or asset, or the MCP endpoint.
     """
+    from mlflow_oidc_auth.middleware.mcp_http import mcp_path, serves_mcp
     from mlflow_oidc_auth.hooks.route_policy import strip_static_prefix
     from mlflow_oidc_auth.middleware.route_path import routed_path
 
     if is_probe(scope):
+        return True
+    # An MCP tool call waits for a request of its own, which takes its place in the gate. Holding one
+    # here too would keep demo generation and that request waiting for each other.
+    if serves_mcp(scope.get("app")) and routed_path(scope) == mcp_path():
         return True
     path = strip_static_prefix(routed_path(scope))
     return any(path.startswith(tree) if tree.endswith("/") else path == tree or path.startswith(tree + "/") for tree in GATE_FREE_TREES)

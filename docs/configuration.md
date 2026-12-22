@@ -158,6 +158,7 @@ Both settings apply to browser login (OIDC and SAML) and to bearer auto-provisio
 |----------|------|---------|-------------|
 | `OIDC_GEN_AI_GATEWAY_ENABLED` | Boolean | `true` | Enable AI Gateway permission management in the admin UI and API. Disable if you don't use MLflow AI Gateway |
 | `MLFLOW_ENABLE_WORKSPACES` | Boolean | `false` | Enable workspace (multi-tenant) support. See [Workspaces](workspaces) |
+| `MLFLOW_SERVER_ENABLE_MCP` | Boolean | `false` | MLflow's own setting (3.19+; needs `pip install 'mlflow[mcp]'`): serve MLflow's tracking tools to AI assistants at `/mcp`. See [AI assistants](programmatic-access#ai-assistants-mcp) |
 | `ENABLE_API_DOCS` | Boolean | `false` | Enable OpenAPI documentation at `/openapi.json`, Swagger UI at `/docs`, and ReDoc at `/redoc` |
 
 ### Request handling

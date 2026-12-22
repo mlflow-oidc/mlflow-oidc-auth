@@ -103,7 +103,7 @@ UNPROTECTED_UNDER_STATIC_PREFIX = ("/health", "/metrics")
 UNPROTECTED_UNDER_STATIC_PREFIX_TREES = ("/static-files/",)
 
 
-def _static_prefix() -> str:
+def static_prefix() -> str:
     """MLflow's ``--static-prefix`` without its trailing slash, or ``""`` when none is set."""
     return (os.environ.get(STATIC_PREFIX_ENV_VAR) or "").rstrip("/")
 
@@ -126,7 +126,7 @@ def is_unprotected_route(path: str) -> bool:
     Returns:
         True if the route is unprotected, False otherwise.
     """
-    prefix = _static_prefix()
+    prefix = static_prefix()
     if prefix and (path == prefix or path.startswith(prefix + "/")):
         rest = path[len(prefix) :]
         return rest in UNPROTECTED_UNDER_STATIC_PREFIX or rest.startswith(UNPROTECTED_UNDER_STATIC_PREFIX_TREES)
@@ -144,7 +144,7 @@ def static_prefix_conflicts() -> tuple[str, ...]:
     Returns:
         The overlapping entries of :data:`UNPROTECTED_PREFIXES` and :data:`UNPROTECTED_EXACT`.
     """
-    prefix = _static_prefix()
+    prefix = static_prefix()
     if not prefix:
         return ()
     under = prefix + "/"

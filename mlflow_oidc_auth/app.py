@@ -22,6 +22,7 @@ from mlflow_oidc_auth.exceptions import register_exception_handlers, register_sk
 from mlflow_oidc_auth.graphql import install_mlflow_graphql_authorization_middleware
 from mlflow_oidc_auth.hooks import after_request_hook, before_request_hook
 from mlflow_oidc_auth.logger import get_logger
+from mlflow_oidc_auth.middleware.mcp_http import include_mcp, mcp_lifespan
 from mlflow_oidc_auth.middleware import (
     AuthAwareWSGIMiddleware,
     AuthMiddleware,
@@ -177,7 +178,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         logger.warning("Issue detection schedule guard could not start", exc_info=True)
 
-    yield  # App runs here
+    async with mcp_lifespan(app):
+        yield  # App runs here
 
     # Shutdown: Cleanup if needed
     warmup, _store_warmup_task = _store_warmup_task, None
@@ -461,6 +463,7 @@ def create_app() -> FastAPI:
     # take precedence over the catch-all Flask mount.
     # ---------------------------------------------------------------------------
     _include_mlflow_fastapi_routers(oidc_app)
+    include_mcp(oidc_app)
 
     # Mount Flask app at root with auth passing middleware
     oidc_app.mount("/", AuthAwareWSGIMiddleware(app))
