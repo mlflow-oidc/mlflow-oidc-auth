@@ -118,6 +118,7 @@ def allowed(monkeypatch):
     store.get_trace_info.side_effect = lambda trace_id: SimpleNamespace(
         trace_id=trace_id, experiment_id=EXPERIMENT, tags={"mlflow.artifactLocation": f"mlflow-artifacts:/{EXPERIMENT}/traces/{trace_id}/artifacts"}
     )
+    store.batch_get_trace_infos.return_value = []
     store.get_run.return_value = SimpleNamespace(info=SimpleNamespace(experiment_id=EXPERIMENT))
     store.get_experiment.return_value = SimpleNamespace(experiment_id=EXPERIMENT)
     from mlflow.exceptions import MlflowException
@@ -131,6 +132,7 @@ def allowed(monkeypatch):
         return existing(trace_id)
 
     store.get_trace_info.side_effect = get_trace_info
+    monkeypatch.setattr("mlflow.server.handlers._get_tracking_store", lambda: store)
     for name, module in list(sys.modules.items()):
         if name.startswith("mlflow_oidc_auth") and ".tests" not in name:
             for attr, value in (
@@ -227,12 +229,15 @@ def test_the_result_of_a_prompt_optimization_job_is_not_about_traces(allowed, mo
 
 @pytest.mark.parametrize("traces, expected", [(None, True), (READ, False), (NO_PERMISSIONS, False)])
 def test_ingestion_needs_update_on_the_traces(allowed, traces, expected):
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
     from starlette.requests import Request
 
+    export = ExportTraceServiceRequest()
+    export.resource_spans.add().scope_spans.add().spans.add(trace_id=b"\x01" * 16, span_id=b"\x01" * 8, name="s")
     allowed.level["traces"] = traces
 
     async def receive():
-        return {"type": "http.request", "body": b"", "more_body": False}
+        return {"type": "http.request", "body": export.SerializeToString(), "more_body": False}
 
     headers = [(b"x-mlflow-experiment-id", EXPERIMENT.encode()), (b"content-type", b"application/x-protobuf")]
     scope = {"type": "http", "method": "POST", "path": "/v1/traces", "query_string": b"", "headers": headers}
