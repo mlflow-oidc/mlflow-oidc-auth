@@ -782,19 +782,27 @@ def _filter_list_scorers(resp: Response) -> None:
     Applies to both forms of the request: with an ``experiment_id`` (already gated on READ
     for that experiment, so this removes scorers hidden by a ``NO_PERMISSIONS`` grant on the
     scorer) and without one, where MLflow lists the scorers of every active experiment.
+
+    Rows are kept or dropped as MLflow wrote them: from 3.19 they carry a scorer's tags, which the
+    protobuf message has no field for. A row without its experiment or name is dropped.
     """
     if get_fastapi_admin_status():
         return
 
-    response_message = ListScorers.Response()  # type: ignore
-    parse_dict(resp.json, response_message)
     ctx = _request_grant_context(get_fastapi_username())
+    body = resp.json
+    if not isinstance(body, dict):
+        get_logger().warning("The scorer list is not a JSON object; returning an empty one")
+        body = {}
 
-    for scorer in list(response_message.scorers):
-        if not _can_read_listed_scorer(ctx, str(scorer.experiment_id), scorer.scorer_name):
-            response_message.scorers.remove(scorer)
+    def readable(row: Any) -> bool:
+        if not isinstance(row, dict) or row.get("experiment_id") is None or not row.get("scorer_name"):
+            return False
+        return _can_read_listed_scorer(ctx, str(row["experiment_id"]), row["scorer_name"])
 
-    resp.data = message_to_json(response_message)
+    kept = [row for row in body.get("scorers") or [] if readable(row)]
+    rest = {key: value for key, value in body.items() if key != "scorers"}
+    resp.data = json.dumps({"scorers": kept, **rest} if kept else rest)
 
 
 def _filter_list_gateway_endpoints(resp: Response) -> None:

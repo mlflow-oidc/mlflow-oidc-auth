@@ -736,11 +736,13 @@ class TestPublicClientOnTheWire(unittest.TestCase):
     def _exchange_refresh_and_revoke(self, client):
         import asyncio
 
+        from mlflow_oidc_auth.routers.auth import _idp_session
+
         async def run():
             await client.fetch_access_token(code="the-code", code_verifier="the-verifier", redirect_uri="https://app/callback")
             await client.fetch_access_token(grant_type="refresh_token", refresh_token="rt")
             metadata = await client.load_server_metadata()
-            async with client._get_oauth_client(**metadata) as session:
+            async with _idp_session(client, metadata) as session:
                 await session.revoke_token(_REVOCATION_ENDPOINT, token="rt", token_type_hint="refresh_token")
 
         asyncio.run(run())

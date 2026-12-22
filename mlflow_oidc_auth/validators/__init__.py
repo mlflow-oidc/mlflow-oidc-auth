@@ -7,6 +7,7 @@ from mlflow_oidc_auth.validators.experiment import (
     validate_can_read_experiment_artifact_proxy,
     validate_can_read_experiment_by_name,
     validate_can_set_experiment_tag,
+    validate_can_delete_experiment_tag,
     validate_can_update_experiment,
     validate_can_update_experiment_artifact_proxy,
     validate_can_read_experiments_from_experiment_ids,
@@ -47,6 +48,7 @@ from mlflow_oidc_auth.validators.scorers import (
     validate_can_manage_scorer,
     validate_can_manage_scorer_permission,
     validate_can_update_online_scoring_config,
+    validate_can_update_scorer_tags,
     validate_can_read_online_scoring_configs,
 )
 
@@ -117,6 +119,7 @@ from mlflow_oidc_auth.validators.issue import (
     validate_can_create_issue,
     validate_can_search_issues,
     validate_can_invoke_issue_detection,
+    validate_can_detect_issues,
     validate_can_invoke_genai_evaluate,
     validate_can_sync_issue_detection_schedule,
 )
@@ -144,6 +147,7 @@ __all__ = [
     "validate_can_read_experiment",
     "validate_can_read_experiment_by_name",
     "validate_can_set_experiment_tag",
+    "validate_can_delete_experiment_tag",
     "validate_can_update_experiment",
     "validate_can_create_experiment",
     "validate_can_delete_experiment",
@@ -229,6 +233,7 @@ __all__ = [
     "validate_can_create_issue",
     "validate_can_search_issues",
     "validate_can_invoke_issue_detection",
+    "validate_can_detect_issues",
     "validate_can_invoke_genai_evaluate",
     "validate_can_sync_issue_detection_schedule",
     "validate_can_read_label_schema",
@@ -245,5 +250,6 @@ __all__ = [
     "validate_can_read_job",
     "validate_can_cancel_job",
     "validate_can_update_online_scoring_config",
+    "validate_can_update_scorer_tags",
     "validate_can_read_online_scoring_configs",
 ]
