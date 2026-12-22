@@ -282,6 +282,7 @@ exist, or an id that is present but empty, is refused with `403`.
 | `model-versions/create` | EDIT on the registered model (`name`) | See [Creating a model version](#creating-a-model-version) |
 | `logged-models` (create) | EDIT on the experiment | EDIT on the experiment of the source run in `source_run_id`, if given (an empty value names none) |
 | `POST /v1/traces` | EDIT on the experiment in `X-Mlflow-Experiment-Id` | EDIT on the experiment of the run in `X-Mlflow-Run-Id`, if given, and of every trace in the export that already exists |
+| `traces/link-to-run` | EDIT on the run's experiment | READ on the experiment of every trace in `trace_ids`; one that does not exist is ignored, as MLflow does, and more than 100 are refused |
 | `runs/log-metric` | EDIT on the run's experiment | EDIT on the experiment of the logged model in `model_id` |
 | `runs/log-batch` | EDIT on the run's experiment | EDIT on the experiment of every logged model in `metrics[].model_id` |
 | `artifacts/presigned-upload-url` | — | EDIT on the experiment of the run (`run_id`) or logged model (`model_id`) |
@@ -395,9 +396,9 @@ and as the reviewer of an item.
 | | a dataset linked to no experiment | admin only |
 | Issues (`3.0/mlflow/issues…`) | `GET issues/<id>`, `issues/search` | READ on the experiment (search must name one) |
 | | `POST issues`, `PATCH issues/<id>` | EDIT on the experiment, plus READ on `source_run_id` if given; `created_by`, if given, must be the caller |
-| `issues/invoke` (removed in MLflow 3.19), `genai/evaluate/invoke` | start an issue-detection or evaluation job | EDIT on the experiment, READ on the experiment of every trace in `trace_ids`; for `issues/invoke`, USE on a named gateway secret (`secret_id`) or endpoint (`endpoint_name`) |
+| `issues/invoke` (removed in MLflow 3.19), `genai/evaluate/invoke` | start an issue-detection or evaluation job | EDIT on the experiment and on the experiment of every trace in `trace_ids`, because the job writes its findings to those traces; for `issues/invoke`, USE on a named gateway secret (`secret_id`) or endpoint (`endpoint_name`) |
 | `experiments/set-experiment-tag`, `delete-experiment-tag`, `create` with a tag MLflow records about a schedule | `mlflow.issueDetection.scheduleOwner` (the user a scheduled run acts as) and, on MLflow 3.19+, `…scheduleState` | admin only |
-| `issues/detect` (MLflow 3.19+) | start an issue detection run | EDIT on `experiment_id`, READ on the experiment of every trace in `trace_ids`; USE on the gateway endpoint when `model` is `gateway:/<endpoint>`, and on the gateway secret in `secret_id`, which must carry the provider's credentials itself, as for `issues/invoke` |
+| `issues/detect` (MLflow 3.19+) | start an issue detection run | EDIT on `experiment_id` and on the experiment of every trace in `trace_ids`; USE on the gateway endpoint when `model` is `gateway:/<endpoint>`, and on the gateway secret in `secret_id`, which must carry the provider's credentials itself, as for `issues/invoke` |
 | `issues/detection-runs/<run_id>`, `…/cancel` (MLflow 3.19+) | read a detection run, or cancel it and its job | READ on the run's experiment to read, EDIT to cancel |
 | `scorers/update-tags` (MLflow 3.19+) | set or delete a registered scorer's tags | EDIT on the scorer (its own grant, else its experiment's) |
 | `issues/schedule/state` (MLflow 3.18+) | recompute an experiment's issue-detection schedule state and write it back | EDIT on `experiment_id`; naming none is admin only |
@@ -502,8 +503,9 @@ auth plugin. Admins are not restricted.
 | Route | Permission required |
 |---|---|
 | `POST jobs/` (submit) | depends on the job function in `job_name`, see below; the caller is recorded as the creator |
-| `GET jobs/<job_id>`, `PATCH jobs/cancel/<job_id>` | the caller is the job's creator; a job that does not exist or has no recorded creator is refused |
-| `POST jobs/search` | any authenticated user; the results contain only the jobs the caller created |
+| `GET jobs/<job_id>` | the caller is the job's creator and can still read the experiment whose traces it worked on; a job that does not exist or has no recorded creator is refused |
+| `PATCH jobs/cancel/<job_id>` | the caller is the job's creator |
+| `POST jobs/search` | any authenticated user; the results contain only the jobs the caller created and can still read, as above |
 
 A submission is authorized against the resources its `params` name. Every experiment the job
 acts on needs EDIT, whether named directly or through a run or trace in the params. A trace,
