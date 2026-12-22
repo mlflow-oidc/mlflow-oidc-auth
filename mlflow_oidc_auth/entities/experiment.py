@@ -32,6 +32,7 @@ class ExperimentPermission(_TraceLimited, PermissionBase):
     def to_json(self):
         d = super().to_json()
         d["experiment_id"] = d.pop("instance")
+        d["traces_permission"] = self.traces_permission
         return d
 
     @classmethod
@@ -53,6 +54,7 @@ class ExperimentPermission(_TraceLimited, PermissionBase):
             permission=d["permission"],
             user_id=user_id,
             group_id=group_id,
+            traces_permission=d.get("traces_permission"),
         )
 
 
@@ -69,7 +71,7 @@ class ExperimentGroupRegexPermission(_TraceLimited, RegexPermissionBase):
         self.traces_permission = traces_permission
 
     def to_json(self) -> dict:
-        return super().to_json()
+        return {**super().to_json(), "traces_permission": self.traces_permission}
 
     @classmethod
     def from_json(cls, dictionary: dict) -> "ExperimentGroupRegexPermission":
@@ -85,6 +87,7 @@ class ExperimentGroupRegexPermission(_TraceLimited, RegexPermissionBase):
             priority=dictionary["priority"],
             group_id=group_id,
             permission=dictionary["permission"],
+            traces_permission=dictionary.get("traces_permission"),
         )
 
 
@@ -101,7 +104,7 @@ class ExperimentRegexPermission(_TraceLimited, RegexPermissionBase):
         self.traces_permission = traces_permission
 
     def to_json(self) -> dict:
-        return super().to_json()
+        return {**super().to_json(), "traces_permission": self.traces_permission}
 
     @classmethod
     def from_json(cls, dictionary: dict) -> "ExperimentRegexPermission":
@@ -117,4 +120,5 @@ class ExperimentRegexPermission(_TraceLimited, RegexPermissionBase):
             priority=dictionary["priority"],
             user_id=user_id,
             permission=dictionary.get("permission"),
+            traces_permission=dictionary.get("traces_permission"),
         )

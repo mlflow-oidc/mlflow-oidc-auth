@@ -32,7 +32,9 @@ from mlflow.protos.databricks_pb2 import PERMISSION_DENIED
 
 from mlflow_oidc_auth.audit import emit_audit_event
 from mlflow_oidc_auth.config import config
+from mlflow_oidc_auth.entities import ExperimentPermission
 from mlflow_oidc_auth.logger import get_logger
+from mlflow_oidc_auth.permissions import grant_trace_level
 from mlflow_oidc_auth.utils.grant_context import is_not_found, match_workspace_pattern, resolve_workspace_permission, sanitize_log_value
 
 logger = get_logger()
@@ -161,6 +163,23 @@ def _lowers_or_keeps(existing: Optional[str], requested: Optional[str]) -> bool:
     return _LEVEL[requested] <= _LEVEL[existing]
 
 
+def _lowers_or_keeps_grant(existing: Any, requested: Optional[str], requested_traces: Optional[str]) -> bool:
+    """:func:`_lowers_or_keeps` for a grant, which on an experiment also covers its traces.
+
+    Parameters:
+        existing: The permission the grantee has; for an experiment the grant itself, as lifting its
+            trace limit raises it too.
+        requested: The permission being set.
+        requested_traces: The ``traces_permission`` being set; ``None`` keeps the grant's.
+    """
+    if not isinstance(existing, ExperimentPermission):
+        return _lowers_or_keeps(existing, requested)
+    if requested is None or not _lowers_or_keeps(existing.permission, requested):
+        return False
+    traces = existing.traces_permission if requested_traces is None else requested_traces
+    return _lowers_or_keeps(existing.trace_level, grant_trace_level(requested, traces))
+
+
 #: The one refusal text, whatever the reason: it names neither the grantee nor the workspace and does not
 #: say whether the grantee exists. The reason is in the server log and the audit event only.
 REFUSAL = "Grant refused: the grantee cannot be granted access in this workspace"
@@ -181,8 +200,9 @@ def require_grantee_in_workspace(
     resource_type: str,
     resource_id: Any,
     requested: Optional[str] = None,
+    requested_traces: Optional[str] = None,
     detail: Optional[Dict[str, Any]] = None,
-    existing: Optional[Callable[[], Optional[str]]] = None,
+    existing: Optional[Callable[[], Any]] = None,
 ) -> None:
     """Refuse a non-admin's grant to a principal outside the resource's workspace.
 
@@ -209,10 +229,11 @@ def require_grantee_in_workspace(
         resource_type: Audit resource type of the grant, as the success event names it.
         resource_id: Audit resource id of the grant.
         requested: The permission being set.
+        requested_traces: For an experiment, the ``traces_permission`` being set, if any.
         detail: The detail of the success audit event of the same route; the denied event carries it, plus
             the workspace and the reason, so the two line up. Defaults to the grantee and the permission.
-        existing: Reads the grantee's current permission on the resource (``None`` when it has none);
-            used by an update only.
+        existing: Reads the grantee's current permission on the resource, or on an experiment its grant
+            (``None`` when it has none); used by an update only.
 
     Raises:
         MlflowException: ``PERMISSION_DENIED`` (the app answers 403 with an MLflow error body) when the
@@ -234,7 +255,7 @@ def require_grantee_in_workspace(
             if _user_can_read(store, grantee, workspace) if kind == GRANTEE_USER else _group_can_read(store, grantee, workspace):
                 return
             # Fail closed: a grant that cannot be read (none, or a lookup error) counts as one that would be raised.
-            if op == "update" and existing is not None and _lowers_or_keeps(existing(), requested):
+            if op == "update" and existing is not None and _lowers_or_keeps_grant(existing(), requested, requested_traces):
                 return
         except Exception as error:
             if not is_not_found(error):

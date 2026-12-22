@@ -4,9 +4,12 @@ import { Modal } from "../../../shared/components/modal";
 import { RuntimeConfigContext } from "../../../shared/context/use-runtime-config";
 import { Input } from "../../../shared/components/input";
 import { PermissionLevelSelect } from "../../../shared/components/permission-level-select";
+import { TracesSelect } from "../../../shared/components/traces-select";
+import { traceLimitToSave } from "../../../shared/utils/trace-limit";
 import type {
   PermissionLevel,
   PermissionType,
+  TracesPermission,
 } from "../../../shared/types/entity";
 import { useSelectedWorkspace } from "../../../shared/context/use-workspace";
 
@@ -17,6 +20,7 @@ interface AddRegexRuleModalProps {
     regex: string,
     permission: PermissionLevel,
     priority: number,
+    traces?: TracesPermission,
   ) => Promise<void>;
   type: PermissionType;
   isLoading?: boolean;
@@ -36,6 +40,7 @@ export const AddRegexRuleModal: React.FC<AddRegexRuleModalProps> = ({
   const [regex, setRegex] = useState("");
   const [priority, setPriority] = useState<number>(100);
   const [permission, setPermission] = useState<PermissionLevel>("READ");
+  const [traces, setTraces] = useState<TracesPermission>("INHERIT");
   const [errors, setErrors] = useState<{ regex?: string; priority?: string }>(
     {},
   );
@@ -71,7 +76,12 @@ export const AddRegexRuleModal: React.FC<AddRegexRuleModalProps> = ({
 
     if (hasError) return;
 
-    await onSave(regex, permission, priority);
+    await onSave(
+      regex,
+      permission,
+      priority,
+      traceLimitToSave(type, permission, traces),
+    );
   };
 
   return (
@@ -136,6 +146,13 @@ export const AddRegexRuleModal: React.FC<AddRegexRuleModalProps> = ({
         required
         containerClassName="mb-4"
       />
+      {type === "experiments" && (
+        <TracesSelect
+          permission={permission}
+          value={traces}
+          onChange={setTraces}
+        />
+      )}
 
       <div className="flex justify-end space-x-3">
         <Button onClick={onClose} variant="ghost" disabled={isLoading}>

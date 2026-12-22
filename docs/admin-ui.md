@@ -90,13 +90,14 @@ When you click a resource (experiment, model, prompt, etc.), you see a detail vi
 - **Permission kind**: Shows the source (`user`, `group`, `regex`, `group-regex`, `workspace` when applicable)
 - **Add permission**: Grant access to a user or group
 - **Edit permission**: Change the permission level
+- **Traces** (experiments only): Whether the grant covers the experiment's traces, only lets them be read, or gives no access to them. See [Limiting access to traces](permissions#limiting-access-to-traces)
 - **Delete permission**: Revoke access
 
 ### User/Group Permission View
 
 When you click a user or group, you see their permissions across all resource types:
 
-- **Experiments**: Direct and regex pattern permissions
+- **Experiments**: Direct and regex pattern permissions, each with its **Traces** setting
 - **Models**: Direct and regex pattern permissions
 - **Prompts**: Direct and regex pattern permissions
 - **AI Gateway Endpoints/Secrets/Models**: Direct and regex pattern permissions

@@ -3,11 +3,17 @@ import { Button } from "../../../shared/components/button";
 import { Modal } from "../../../shared/components/modal";
 import { Input } from "../../../shared/components/input";
 import { PermissionLevelSelect } from "../../../shared/components/permission-level-select";
+import { TracesSelect } from "../../../shared/components/traces-select";
+import {
+  traceLimitOf,
+  traceLimitToSave,
+} from "../../../shared/utils/trace-limit";
 import { isPermissionLevel } from "../../../shared/utils/permission-level";
 import type {
   PermissionLevel,
   PermissionType,
   AnyPermissionItem,
+  TracesPermission,
 } from "../../../shared/types/entity";
 
 interface EditPermissionModalProps {
@@ -17,7 +23,10 @@ interface EditPermissionModalProps {
     newPermission: PermissionLevel,
     regex?: string,
     priority?: number,
+    traces?: TracesPermission,
   ) => Promise<void>;
+  /** Saving creates a grant: the item's permission comes from somewhere else (a group, a pattern). */
+  isNewGrant?: boolean;
   item: AnyPermissionItem | null;
   username: string;
   resourceId?: string;
@@ -34,6 +43,7 @@ export const EditPermissionModal: React.FC<EditPermissionModalProps> = ({
   resourceId,
   type,
   isLoading = false,
+  isNewGrant = false,
 }) => {
   // A permission that is not a known level starts unselected: defaulting it to READ would let
   // "Ok" silently overwrite the grant.
@@ -47,15 +57,29 @@ export const EditPermissionModal: React.FC<EditPermissionModalProps> = ({
     item && "priority" in item ? item.priority : 0,
   );
 
+  // Undefined for anything but an experiment: the field is not shown.
+  const [initialTraces] = useState(() =>
+    item && type === "experiments" ? traceLimitOf(item) : undefined,
+  );
+  const [traces, setTraces] = useState(initialTraces);
+
   if (!isOpen || !item) return null;
 
   const handleSave = async () => {
     if (selectedPermission === "") return;
-    if ("regex" in item) {
-      await onSave(selectedPermission, regex, priority);
-    } else {
-      await onSave(selectedPermission);
-    }
+    const isRegex = "regex" in item;
+    const limit = traceLimitToSave(
+      type,
+      selectedPermission,
+      traces,
+      isNewGrant ? undefined : initialTraces,
+    );
+    await onSave(
+      selectedPermission,
+      isRegex ? regex : undefined,
+      isRegex ? priority : undefined,
+      limit,
+    );
   };
 
   const isRegexRule = "regex" in item;
@@ -100,6 +124,14 @@ export const EditPermissionModal: React.FC<EditPermissionModalProps> = ({
         type={type}
         containerClassName="mb-4"
       />
+      {traces !== undefined && (
+        <TracesSelect
+          permission={selectedPermission}
+          value={traces}
+          initial={isNewGrant ? undefined : initialTraces}
+          onChange={setTraces}
+        />
+      )}
 
       <div className="flex justify-end space-x-3">
         <Button onClick={onClose} variant="ghost" disabled={isLoading}>

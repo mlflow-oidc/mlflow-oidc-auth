@@ -247,6 +247,23 @@ describe("CheckAccessPage", () => {
     expect(screen.getByLabelText(/^Experiment/)).toHaveValue("churn");
   });
 
+  it("names the traces only when a limit makes them differ", async () => {
+    ask.mockResolvedValue(
+      answer({ permission: "EDIT", traces_permission: "NO_PERMISSIONS" }),
+    );
+    open("?user=alice&type=experiment&resource=7");
+    expect(await screen.findByText("Traces")).toBeInTheDocument();
+    expect(screen.getByText("No access")).toBeInTheDocument();
+    ask.mockResolvedValue(
+      answer({ permission: "EDIT", traces_permission: "EDIT" }),
+    );
+    submit();
+    await waitFor(() =>
+      expect(screen.queryByText("Traces")).not.toBeInTheDocument(),
+    );
+    expect(await screen.findByText("EDIT")).toBeInTheDocument();
+  });
+
   it("does not name a reason the server left out", async () => {
     ask.mockResolvedValue(
       answer({ permission: "READ", source: null, groups: [] }),

@@ -1,3 +1,4 @@
+import { limitBehind, TRACES_LABELS } from "../../../shared/utils/trace-limit";
 import { useCallback } from "react";
 import { AppLink } from "../../../shared/components/app-link";
 import PageStatus from "../../../shared/components/page/page-status";
@@ -84,6 +85,13 @@ export function AccessAnswer({
             : "You may not have permission to see this, or it does not exist."),
     ],
   ];
+  // Said only where a limit makes the traces differ from the experiment.
+  if (data.traces_permission && data.traces_permission !== data.permission) {
+    facts.unshift([
+      "Traces",
+      TRACES_LABELS[limitBehind(data.permission, data.traces_permission)],
+    ]);
+  }
   if (workspaceReason) facts.push(["In that workspace", workspaceReason]);
   if (data.inherited_from_experiment) {
     facts.push([

@@ -366,15 +366,16 @@ ml-team        EDIT         Follows experiment   group   [edit] [x]
 |                      Follows experiment                       |
 |                      Read only                                |
 |                      No access                                |
-| They cannot open or log traces here. Files and datasets that  |
-| contain copied trace text stay visible.                       |
-|                                       [ Cancel ]  [ Save ]    |
+| They cannot open or log traces here. Files, datasets and      |
+| issues that contain copied trace text stay visible.           |
+|                                       [ Cancel ]  [ Ok ]      |
 +---------------------------------------------------------------+
 ```
 
 - With `MANAGE` selected, "Traces" shows "Follows experiment" and is disabled: "Managers can change
   permissions, so their access to traces cannot be limited."
-- With `READ` selected, "Read only" is not offered, since it changes nothing.
+- With `READ` selected, "Read only" is not offered, since it changes nothing, unless it is what the grant
+  already stores.
 - With `NO_PERMISSIONS` selected, the field is hidden.
 
 ### Create a role and give it to a group

@@ -62,7 +62,18 @@ export type Granted<T extends { permission: string }> = Omit<
     : unknown);
 
 /** A user's, group's or resource's grant: a name, a level and why it applies. */
-export type EntityPermission = Granted<Schemas["NamedPermissionSummary"]>;
+export type EntityPermission = Granted<Schemas["NamedPermissionSummary"]> &
+  Partial<
+    Pick<
+      Schemas["ExperimentPermissionSummary"],
+      "traces_permission" | "traces_limit"
+    >
+  >;
+
+/** What an experiment grant allows on the experiment's traces. */
+export type TracesPermission = NonNullable<
+  Schemas["ExperimentRegexCreate"]["traces_permission"]
+>;
 
 export type ExperimentPermission = Granted<
   Schemas["ExperimentPermissionSummary"]
@@ -88,7 +99,8 @@ export type BasePatternPermission = Granted<
         | Schemas["GroupGatewayRegexPermissionItem"]["id"]
         | Schemas["ExperimentRegexPermission"]["id"];
     }
->;
+> &
+  Partial<Pick<Schemas["ExperimentRegexPermission"], "traces_permission">>;
 
 export type ExperimentPatternPermission = BasePatternPermission;
 

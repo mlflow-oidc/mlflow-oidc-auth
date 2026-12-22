@@ -4199,6 +4199,11 @@ export interface components {
              */
             source?: ("admin" | "user" | "group" | "regex" | "group-regex" | "workspace" | "default" | "deactivated") | null;
             /**
+             * Traces Permission
+             * @description For an experiment, the effective permission on its traces, which a grant can limit; null for other resources
+             */
+            traces_permission?: string | null;
+            /**
              * Username
              * @description The user the answer is about
              */
@@ -4215,6 +4220,34 @@ export interface components {
             workspace_source?: ("admin" | "user" | "group" | "regex" | "group-regex" | "workspace" | "default" | "deactivated") | null;
         };
         /**
+         * ExperimentGroupPermissionEntry
+         * @description A group's grant on an experiment.
+         */
+        ExperimentGroupPermissionEntry: {
+            /**
+             * Kind
+             * @description Indicates this is a group permission entry
+             * @default group
+             * @constant
+             */
+            kind?: "group";
+            /**
+             * Name
+             * @description Group name
+             */
+            name: string;
+            /**
+             * Permission
+             * @description Permission level for the group
+             */
+            permission: string;
+            /**
+             * Traces Permission
+             * @description What the grant allows on the experiment's traces: INHERIT (as the experiment), READ (at most READ) or NO_PERMISSIONS (none). Has no effect with MANAGE
+             */
+            traces_permission: string;
+        };
+        /**
          * ExperimentPermission
          * @description Model for creating or updating an experiment permission.
          *
@@ -4229,6 +4262,11 @@ export interface components {
              * @description Permission level for the experiment
              */
             permission: string;
+            /**
+             * Traces Permission
+             * @description What the grant allows on the experiment's traces: INHERIT (as the experiment), READ (at most READ) or NO_PERMISSIONS (none). Left out, a new grant gets INHERIT and an existing one keeps its value. With MANAGE, only INHERIT is accepted
+             */
+            traces_permission?: ("INHERIT" | "READ" | "NO_PERMISSIONS") | null;
         };
         /**
          * ExperimentPermissionRecord
@@ -4250,6 +4288,11 @@ export interface components {
              * @description Permission name
              */
             permission: string;
+            /**
+             * Traces Permission
+             * @description What the grant allows on the experiment's traces: INHERIT (as the experiment), READ (at most READ) or NO_PERMISSIONS (none). Has no effect with MANAGE
+             */
+            traces_permission: string;
             /**
              * User Id
              * @description User ID
@@ -4299,6 +4342,16 @@ export interface components {
              * @description The permission level
              */
             permission: string;
+            /**
+             * Traces Limit
+             * @description The limit stored in the user's own grant on the experiment; null when the user has none
+             */
+            traces_limit?: string | null;
+            /**
+             * Traces Permission
+             * @description What the user may do with the experiment's traces, after any limit in the deciding grant
+             */
+            traces_permission: string;
         };
         /**
          * ExperimentRegexCreate
@@ -4329,6 +4382,11 @@ export interface components {
              * @description Regex pattern to match experiments
              */
             regex: string;
+            /**
+             * Traces Permission
+             * @description What the grant allows on the experiment's traces: INHERIT (as the experiment), READ (at most READ) or NO_PERMISSIONS (none). Left out, a new grant gets INHERIT and an existing one keeps its value. With MANAGE, only INHERIT is accepted
+             */
+            traces_permission?: ("INHERIT" | "READ" | "NO_PERMISSIONS") | null;
         };
         /**
          * ExperimentRegexPermission
@@ -4367,6 +4425,11 @@ export interface components {
              */
             regex: string;
             /**
+             * Traces Permission
+             * @description What the grant allows on the experiment's traces: INHERIT (as the experiment), READ (at most READ) or NO_PERMISSIONS (none). Has no effect with MANAGE
+             */
+            traces_permission: string;
+            /**
              * Workspace
              * @description Workspace the pattern applies in; "*" for every workspace
              */
@@ -4403,6 +4466,33 @@ export interface components {
             tags?: {
                 [key: string]: string;
             } | null;
+        };
+        /**
+         * ExperimentUserPermission
+         * @description A user's grant on an experiment.
+         */
+        ExperimentUserPermission: {
+            /**
+             * Kind
+             * @description Kind of user account
+             * @enum {string}
+             */
+            kind: "user" | "service-account";
+            /**
+             * Name
+             * @description Username of the user with access
+             */
+            name: string;
+            /**
+             * Permission
+             * @description Permission level for the resource
+             */
+            permission: string;
+            /**
+             * Traces Permission
+             * @description What the grant allows on the experiment's traces: INHERIT (as the experiment), READ (at most READ) or NO_PERMISSIONS (none). Has no effect with MANAGE
+             */
+            traces_permission: string;
         };
         /**
          * FailedExperiment
@@ -4582,6 +4672,11 @@ export interface components {
              * @description Permission level granted to the group
              */
             permission: string;
+            /**
+             * Traces Permission
+             * @description What the grant allows on the experiment's traces: INHERIT (as the experiment), READ (at most READ) or NO_PERMISSIONS (none). Has no effect with MANAGE
+             */
+            traces_permission: string;
         };
         /**
          * GroupExperimentRegexPermissionItem
@@ -4620,6 +4715,11 @@ export interface components {
              * @description Regex pattern
              */
             regex: string;
+            /**
+             * Traces Permission
+             * @description What the grant allows on the experiment's traces: INHERIT (as the experiment), READ (at most READ) or NO_PERMISSIONS (none). Has no effect with MANAGE
+             */
+            traces_permission: string;
             /**
              * Workspace
              * @description Workspace the pattern applies in; "*" for every workspace
@@ -6936,7 +7036,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GroupPermissionEntry"][];
+                    "application/json": components["schemas"]["ExperimentGroupPermissionEntry"][];
                 };
             };
             /** @description Forbidden - Insufficient permissions */
@@ -6982,7 +7082,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UserPermission"][];
+                    "application/json": components["schemas"]["ExperimentUserPermission"][];
                 };
             };
             /** @description Forbidden - Insufficient permissions */

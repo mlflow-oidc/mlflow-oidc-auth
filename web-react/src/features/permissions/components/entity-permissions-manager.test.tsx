@@ -103,6 +103,57 @@ describe("EntityPermissionsManager", () => {
     expect(screen.getByText("EDIT")).toBeDefined();
   });
 
+  it("shows each grant's trace limit, on experiments only", () => {
+    const permissions = [
+      {
+        name: "a",
+        permission: "EDIT",
+        kind: "user",
+        traces_permission: "READ",
+      },
+      {
+        name: "b",
+        permission: "READ",
+        kind: "group",
+        traces_permission: "NO_PERMISSIONS",
+      },
+      {
+        name: "c",
+        permission: "EDIT",
+        kind: "user",
+        traces_permission: "INHERIT",
+      },
+      {
+        name: "d",
+        permission: "MANAGE",
+        kind: "user",
+        traces_permission: "READ",
+      },
+      {
+        name: "e",
+        permission: "NO_PERMISSIONS",
+        kind: "user",
+        traces_permission: "INHERIT",
+      },
+    ];
+    const { unmount } = renderManager({ permissions });
+    const traces = screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => row.children[2].textContent);
+    expect(traces).toEqual([
+      "Read only",
+      "No access",
+      "Follows experiment",
+      "Follows experiment",
+      "No access",
+    ]);
+    unmount();
+
+    renderManager({ permissions, resourceType: "models" });
+    expect(screen.queryByText("Traces")).not.toBeInTheDocument();
+  });
+
   it("renders loading and error states", () => {
     renderManager({ isLoading: true });
     expect(screen.getByText(/Loading permissions/i)).toBeDefined();
@@ -149,7 +200,12 @@ describe("EntityPermissionsManager", () => {
     fireEvent.click(saveButton);
 
     await waitFor(() => {
-      expect(mockHandleGrantPermission).toHaveBeenCalledWith("user2", "READ");
+      expect(mockHandleGrantPermission).toHaveBeenCalledWith(
+        "user2",
+        "READ",
+        "user",
+        "INHERIT",
+      );
     });
   });
 
@@ -171,7 +227,12 @@ describe("EntityPermissionsManager", () => {
     fireEvent.click(saveButton);
 
     await waitFor(() => {
-      expect(mockHandleGrantPermission).toHaveBeenCalledWith("sa1", "READ");
+      expect(mockHandleGrantPermission).toHaveBeenCalledWith(
+        "sa1",
+        "READ",
+        "user",
+        "INHERIT",
+      );
     });
   });
 
@@ -193,6 +254,7 @@ describe("EntityPermissionsManager", () => {
         "group2",
         "READ",
         "group",
+        "INHERIT",
       );
     });
   });
@@ -292,6 +354,7 @@ describe("EntityPermissionsManager", () => {
         "other-team",
         "READ",
         "group",
+        "INHERIT",
       );
     });
   });

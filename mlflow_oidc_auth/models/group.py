@@ -2,6 +2,8 @@ from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field, RootModel
 
+from mlflow_oidc_auth.models.trace_limit import TRACES_STORED
+
 
 class CreateGroupRequest(BaseModel):
     """Request model for creating groups."""
@@ -95,6 +97,7 @@ class GroupExperimentPermissionItem(BaseModel):
     id: str = Field(..., description="Experiment ID")
     name: str = Field(..., description="Experiment name")
     permission: str = Field(..., description="Permission level granted to the group")
+    traces_permission: str = Field(..., description=TRACES_STORED)
     kind: Literal["group"] = Field("group", description="Indicates this is a group experiment permission")
 
 
@@ -114,6 +117,7 @@ class GroupExperimentRegexPermissionItem(BaseModel):
     priority: int = Field(..., description="Evaluation priority")
     group_id: Optional[int] = Field(None, description="Identifier of the group that owns the pattern")
     permission: str = Field(..., description="Permission granted when the regex matches")
+    traces_permission: str = Field(..., description=TRACES_STORED)
     kind: Literal["group"] = Field("group", description="Indicates this is a group experiment regex permission")
     workspace: Optional[str] = Field(None, description='Workspace the pattern applies in; "*" for every workspace')
 

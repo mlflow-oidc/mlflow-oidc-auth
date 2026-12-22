@@ -43,7 +43,7 @@ describe("GrantPermissionModal", () => {
     fireEvent.click(saveBtn);
 
     await waitFor(() => {
-      expect(handleSave).toHaveBeenCalledWith("user1", "EDIT");
+      expect(handleSave).toHaveBeenCalledWith("user1", "EDIT", "INHERIT");
     });
   });
 
@@ -72,7 +72,11 @@ describe("GrantPermissionModal", () => {
     fireEvent.click(screen.getByText("Save"));
 
     await waitFor(() => {
-      expect(handleSave).toHaveBeenCalledWith("colleague@example.com", "READ");
+      expect(handleSave).toHaveBeenCalledWith(
+        "colleague@example.com",
+        "READ",
+        "INHERIT",
+      );
     });
   });
 
@@ -164,7 +168,9 @@ describe("GrantPermissionModal", () => {
       fireEvent.mouseDown(screen.getByText("Jane Smith (f8085)"));
       expect(box).toHaveValue("Jane Smith (f8085)");
       fireEvent.click(screen.getByText("Save"));
-      await waitFor(() => expect(onSave).toHaveBeenCalledWith("f8085", "READ"));
+      await waitFor(() =>
+        expect(onSave).toHaveBeenCalledWith("f8085", "READ", "INHERIT"),
+      );
     });
 
     it("saves nothing until someone is picked, and not after the text changes", () => {

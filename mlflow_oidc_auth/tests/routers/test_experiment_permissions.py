@@ -53,14 +53,15 @@ class TestGetExperimentGroupsEndpoint:
         """Test successful retrieval of experiment groups."""
 
         mock_store_module.experiment_group_repo.list_groups_for_experiment.return_value = [
-            ("my-group", "READ"),
-            ("admins", "MANAGE"),
+            ("my-group", "READ", "NO_PERMISSIONS"),
+            ("admins", "MANAGE", "INHERIT"),
         ]
 
         result = await get_experiment_groups(experiment_id="123", _=None)
         assert len(result) == 2
         assert result[0].name == "my-group"
         assert result[0].permission == "READ"
+        assert result[0].traces_permission == "NO_PERMISSIONS"
         assert result[0].kind == "group"
         assert result[1].name == "admins"
         assert result[1].permission == "MANAGE"

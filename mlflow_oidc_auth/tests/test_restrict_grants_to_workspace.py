@@ -97,6 +97,14 @@ def tracking(monkeypatch):
     fake = MagicMock()
     fake.get_experiment.side_effect = get_experiment
     monkeypatch.setattr(handlers, "_get_tracking_store", lambda: fake)
+
+    # MLflow's own registry store is one per process: whatever an earlier test left there would answer.
+    def get_registered_model(name):
+        raise MlflowException("no such model", error_code=RESOURCE_DOES_NOT_EXIST)
+
+    registry = MagicMock()
+    registry.get_registered_model.side_effect = get_registered_model
+    monkeypatch.setattr(handlers, "_get_model_registry_store", lambda: registry)
     import mlflow_oidc_auth.orphans as orphans
 
     monkeypatch.setattr(orphans, "_experiment_locations", lambda ids: {i: ("exp", WS) for i in ids if str(i) == "7"})
@@ -691,3 +699,29 @@ class TestFailClosed:
         response = TestClient(app).post(f"/{OUTSIDER}/x", json=GRANT)
         assert response.status_code == 403
         assert response.json()["message"] == guard.REFUSAL
+
+
+@pytest.mark.parametrize("kind", ["user", "group"])
+def test_lifting_an_outsiders_trace_limit_is_refused(client, store, kind):
+    """Showing more of the traces raises a grant, though its permission on the experiment stays."""
+    if kind == "user":
+        store.create_experiment_permission("7", OWNER, "MANAGE")
+        store.create_experiment_permission("7", OUTSIDER, "EDIT", traces_permission="READ")
+        path, read = f"/api/2.0/mlflow/permissions/users/{OUTSIDER}/experiments/7", lambda: store.get_experiment_permission("7", OUTSIDER)
+    else:
+        store.create_experiment_permission("7", OWNER, "MANAGE")
+        store.create_group_experiment_permission("outsider-team", "7", "EDIT", traces_permission="READ")
+        path, read = "/api/2.0/mlflow/permissions/groups/outsider-team/experiments/7", lambda: store.list_group_experiment_permissions("outsider-team")[0]
+
+    def patch_grant(permission, **fields):
+        return client.patch(path, json={"permission": permission, **fields}, headers={"X-MLFLOW-WORKSPACE": WS}).status_code
+
+    assert patch_grant("EDIT", traces_permission="INHERIT") == 403
+    assert patch_grant("MANAGE") == 403
+    with in_workspace(WS):
+        assert (read().permission, read().traces_permission) == ("EDIT", "READ")
+    assert patch_grant("EDIT", traces_permission="NO_PERMISSIONS") == 200
+    assert patch_grant("EDIT", traces_permission="READ") == 403
+    assert patch_grant("READ") == 200
+    with in_workspace(WS):
+        assert (read().permission, read().traces_permission) == ("READ", "NO_PERMISSIONS")

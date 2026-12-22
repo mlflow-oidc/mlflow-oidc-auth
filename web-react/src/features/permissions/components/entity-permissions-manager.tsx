@@ -15,6 +15,7 @@ import { useAllUsers } from "../../../core/hooks/use-all-users";
 import { useAllServiceAccounts } from "../../../core/hooks/use-all-accounts";
 import { useAllGroups } from "../../../core/hooks/use-all-groups";
 import { nameOptions, userOptions } from "../../../shared/utils/picker-options";
+import { tracesText } from "../../../shared/utils/trace-limit";
 import { Button } from "../../../shared/components/button";
 import { GrantPermissionModal } from "./grant-permission-modal";
 import { GrantWorkspaceNotice } from "./grant-workspace-notice";
@@ -103,6 +104,14 @@ export function EntityPermissionsManager({
       header: "Permission",
       render: (item) => item.permission,
     },
+    ...(resourceType === "experiments"
+      ? [
+          {
+            header: "Traces",
+            render: (item: EntityPermission) => tracesText(item),
+          },
+        ]
+      : []),
     {
       header: "Kind",
       render: (item) => item.kind,
@@ -227,8 +236,13 @@ export function EntityPermissionsManager({
         <GrantPermissionModal
           isOpen={isAddUserModalOpen}
           onClose={() => setIsAddUserModalOpen(false)}
-          onSave={async (username, permission) => {
-            const success = await handleGrantPermission(username, permission);
+          onSave={async (username, permission, traces) => {
+            const success = await handleGrantPermission(
+              username,
+              permission,
+              "user",
+              traces,
+            );
             if (success) setIsAddUserModalOpen(false);
           }}
           title={`Grant user permissions for ${resourceName}`}
@@ -244,8 +258,13 @@ export function EntityPermissionsManager({
         <GrantPermissionModal
           isOpen={isAddAccountModalOpen}
           onClose={() => setIsAddAccountModalOpen(false)}
-          onSave={async (username, permission) => {
-            const success = await handleGrantPermission(username, permission);
+          onSave={async (username, permission, traces) => {
+            const success = await handleGrantPermission(
+              username,
+              permission,
+              "user",
+              traces,
+            );
             if (success) setIsAddAccountModalOpen(false);
           }}
           title={`Grant service account permissions for ${resourceName}`}
@@ -261,11 +280,12 @@ export function EntityPermissionsManager({
         <GrantPermissionModal
           isOpen={isAddGroupModalOpen}
           onClose={() => setIsAddGroupModalOpen(false)}
-          onSave={async (name, permission) => {
+          onSave={async (name, permission, traces) => {
             const success = await handleGrantPermission(
               name,
               permission,
               "group",
+              traces,
             );
             if (success) setIsAddGroupModalOpen(false);
           }}

@@ -646,6 +646,18 @@
             "description": "What decided the permission. Null when a non-admin caller cannot read the resource, whether or not it exists, and when the deciding grant could not be determined.",
             "title": "Source"
           },
+          "traces_permission": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For an experiment, the effective permission on its traces, which a grant can limit; null for other resources",
+            "title": "Traces Permission"
+          },
           "username": {
             "description": "The user the answer is about",
             "title": "Username",
@@ -695,6 +707,40 @@
         "title": "EffectivePermission",
         "type": "object"
       },
+      "ExperimentGroupPermissionEntry": {
+        "description": "A group's grant on an experiment.",
+        "properties": {
+          "kind": {
+            "const": "group",
+            "default": "group",
+            "description": "Indicates this is a group permission entry",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "description": "Group name",
+            "title": "Name",
+            "type": "string"
+          },
+          "permission": {
+            "description": "Permission level for the group",
+            "title": "Permission",
+            "type": "string"
+          },
+          "traces_permission": {
+            "description": "What the grant allows on the experiment's traces: INHERIT (as the experiment), READ (at most READ) or NO_PERMISSIONS (none). Has no effect with MANAGE",
+            "title": "Traces Permission",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "permission",
+          "traces_permission"
+        ],
+        "title": "ExperimentGroupPermissionEntry",
+        "type": "object"
+      },
       "ExperimentPermission": {
         "description": "Model for creating or updating an experiment permission.\n\nParameters:\n-----------\npermission : str\n    The permission level to grant (e.g., \"READ\", \"WRITE\", \"MANAGE\").",
         "properties": {
@@ -702,6 +748,23 @@
             "description": "Permission level for the experiment",
             "title": "Permission",
             "type": "string"
+          },
+          "traces_permission": {
+            "anyOf": [
+              {
+                "enum": [
+                  "INHERIT",
+                  "READ",
+                  "NO_PERMISSIONS"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the grant allows on the experiment's traces: INHERIT (as the experiment), READ (at most READ) or NO_PERMISSIONS (none). Left out, a new grant gets INHERIT and an existing one keeps its value. With MANAGE, only INHERIT is accepted",
+            "title": "Traces Permission"
           }
         },
         "required": [
@@ -735,6 +798,11 @@
             "title": "Permission",
             "type": "string"
           },
+          "traces_permission": {
+            "description": "What the grant allows on the experiment's traces: INHERIT (as the experiment), READ (at most READ) or NO_PERMISSIONS (none). Has no effect with MANAGE",
+            "title": "Traces Permission",
+            "type": "string"
+          },
           "user_id": {
             "anyOf": [
               {
@@ -750,7 +818,8 @@
         },
         "required": [
           "experiment_id",
-          "permission"
+          "permission",
+          "traces_permission"
         ],
         "title": "ExperimentPermissionRecord",
         "type": "object"
@@ -790,13 +859,31 @@
             "description": "The permission level",
             "title": "Permission",
             "type": "string"
+          },
+          "traces_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The limit stored in the user's own grant on the experiment; null when the user has none",
+            "title": "Traces Limit"
+          },
+          "traces_permission": {
+            "description": "What the user may do with the experiment's traces, after any limit in the deciding grant",
+            "title": "Traces Permission",
+            "type": "string"
           }
         },
         "required": [
           "name",
           "id",
           "permission",
-          "kind"
+          "kind",
+          "traces_permission"
         ],
         "title": "ExperimentPermissionSummary",
         "type": "object"
@@ -818,6 +905,23 @@
             "description": "Regex pattern to match experiments",
             "title": "Regex",
             "type": "string"
+          },
+          "traces_permission": {
+            "anyOf": [
+              {
+                "enum": [
+                  "INHERIT",
+                  "READ",
+                  "NO_PERMISSIONS"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the grant allows on the experiment's traces: INHERIT (as the experiment), READ (at most READ) or NO_PERMISSIONS (none). Left out, a new grant gets INHERIT and an existing one keeps its value. With MANAGE, only INHERIT is accepted",
+            "title": "Traces Permission"
           }
         },
         "required": [
@@ -851,6 +955,11 @@
             "title": "Regex",
             "type": "string"
           },
+          "traces_permission": {
+            "description": "What the grant allows on the experiment's traces: INHERIT (as the experiment), READ (at most READ) or NO_PERMISSIONS (none). Has no effect with MANAGE",
+            "title": "Traces Permission",
+            "type": "string"
+          },
           "workspace": {
             "anyOf": [
               {
@@ -868,7 +977,8 @@
           "id",
           "regex",
           "priority",
-          "permission"
+          "permission",
+          "traces_permission"
         ],
         "title": "ExperimentRegexPermission",
         "type": "object"
@@ -907,6 +1017,43 @@
           "id"
         ],
         "title": "ExperimentSummary",
+        "type": "object"
+      },
+      "ExperimentUserPermission": {
+        "description": "A user's grant on an experiment.",
+        "properties": {
+          "kind": {
+            "description": "Kind of user account",
+            "enum": [
+              "user",
+              "service-account"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "description": "Username of the user with access",
+            "title": "Name",
+            "type": "string"
+          },
+          "permission": {
+            "description": "Permission level for the resource",
+            "title": "Permission",
+            "type": "string"
+          },
+          "traces_permission": {
+            "description": "What the grant allows on the experiment's traces: INHERIT (as the experiment), READ (at most READ) or NO_PERMISSIONS (none). Has no effect with MANAGE",
+            "title": "Traces Permission",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "permission",
+          "kind",
+          "traces_permission"
+        ],
+        "title": "ExperimentUserPermission",
         "type": "object"
       },
       "FailedExperiment": {
@@ -1152,12 +1299,18 @@
             "description": "Permission level granted to the group",
             "title": "Permission",
             "type": "string"
+          },
+          "traces_permission": {
+            "description": "What the grant allows on the experiment's traces: INHERIT (as the experiment), READ (at most READ) or NO_PERMISSIONS (none). Has no effect with MANAGE",
+            "title": "Traces Permission",
+            "type": "string"
           }
         },
         "required": [
           "id",
           "name",
-          "permission"
+          "permission",
+          "traces_permission"
         ],
         "title": "GroupExperimentPermissionItem",
         "type": "object"
@@ -1204,6 +1357,11 @@
             "title": "Regex",
             "type": "string"
           },
+          "traces_permission": {
+            "description": "What the grant allows on the experiment's traces: INHERIT (as the experiment), READ (at most READ) or NO_PERMISSIONS (none). Has no effect with MANAGE",
+            "title": "Traces Permission",
+            "type": "string"
+          },
           "workspace": {
             "anyOf": [
               {
@@ -1221,7 +1379,8 @@
           "id",
           "regex",
           "priority",
-          "permission"
+          "permission",
+          "traces_permission"
         ],
         "title": "GroupExperimentRegexPermissionItem",
         "type": "object"
@@ -5556,7 +5715,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/GroupPermissionEntry"
+                    "$ref": "#/components/schemas/ExperimentGroupPermissionEntry"
                   },
                   "title": "Response Get Experiment Groups Api 2 0 Mlflow Permissions Experiments  Experiment Id  Groups Get",
                   "type": "array"
@@ -5611,7 +5770,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/UserPermission"
+                    "$ref": "#/components/schemas/ExperimentUserPermission"
                   },
                   "title": "Response Get Experiment Users Api 2 0 Mlflow Permissions Experiments  Experiment Id  Users Get",
                   "type": "array"

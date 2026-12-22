@@ -82,6 +82,7 @@ class TestUserExperimentList:
 
         perm_result = MagicMock()
         perm_result.permission.name = "MANAGE"
+        perm_result.trace_permission.name = "MANAGE"
         perm_result.kind = "user"
         mock_permissions_map = {"123": perm_result}
 
@@ -164,6 +165,7 @@ class TestUserExperimentPatterns:
         perm.regex = "exp-.*"
         perm.priority = 1
         perm.permission = "READ"
+        perm.traces_permission = "INHERIT"
         mock_store.list_experiment_regex_permissions.return_value = [perm]
         resp = authenticated_client.get(f"{USER_BASE}/user@example.com/experiment-patterns")
         assert resp.status_code == 200
@@ -202,6 +204,7 @@ class TestUserExperimentPatterns:
         perm.regex = "exp-.*"
         perm.priority = 1
         perm.permission = "READ"
+        perm.traces_permission = "INHERIT"
         mock_store.get_experiment_regex_permission.return_value = perm
         resp = authenticated_client.get(f"{USER_BASE}/user@example.com/experiment-patterns/1")
         assert resp.status_code == 200

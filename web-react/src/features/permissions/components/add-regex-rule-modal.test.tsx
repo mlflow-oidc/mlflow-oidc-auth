@@ -101,7 +101,12 @@ describe("AddRegexRuleModal", () => {
     fireEvent.click(saveBtn);
 
     await waitFor(() => {
-      expect(handleSave).toHaveBeenCalledWith("^test_.*", "READ", 10);
+      expect(handleSave).toHaveBeenCalledWith(
+        "^test_.*",
+        "READ",
+        10,
+        "INHERIT",
+      );
     });
   });
 

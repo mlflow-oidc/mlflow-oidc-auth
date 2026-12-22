@@ -8,15 +8,22 @@ import {
   type PickerOption,
 } from "../../../shared/utils/picker-options";
 import { PermissionLevelSelect } from "../../../shared/components/permission-level-select";
+import { TracesSelect } from "../../../shared/components/traces-select";
+import { traceLimitToSave } from "../../../shared/utils/trace-limit";
 import type {
   PermissionLevel,
   PermissionType,
+  TracesPermission,
 } from "../../../shared/types/entity";
 
 interface GrantPermissionModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (identifier: string, permission: PermissionLevel) => Promise<void>;
+  onSave: (
+    identifier: string,
+    permission: PermissionLevel,
+    traces?: TracesPermission,
+  ) => Promise<void>;
   title: string;
   label: string;
   options: (string | PickerOption)[];
@@ -43,6 +50,7 @@ export const GrantPermissionModal: React.FC<GrantPermissionModalProps> = ({
   const [selectedUsername, setSelectedUsername] = useState<string>("");
   const [selectedPermission, setSelectedPermission] =
     useState<PermissionLevel>("READ");
+  const [traces, setTraces] = useState<TracesPermission>("INHERIT");
 
   // State reset is handled by 'key' prop in parent
 
@@ -51,7 +59,11 @@ export const GrantPermissionModal: React.FC<GrantPermissionModalProps> = ({
 
   const handleSave = async () => {
     if (!identifier) return;
-    await onSave(identifier, selectedPermission);
+    await onSave(
+      identifier,
+      selectedPermission,
+      traceLimitToSave(type, selectedPermission, traces),
+    );
   };
 
   return (
@@ -97,6 +109,13 @@ export const GrantPermissionModal: React.FC<GrantPermissionModalProps> = ({
         required
         containerClassName="mb-4"
       />
+      {type === "experiments" && (
+        <TracesSelect
+          permission={selectedPermission}
+          value={traces}
+          onChange={setTraces}
+        />
+      )}
 
       <div className="flex justify-end space-x-3">
         <Button onClick={onClose} variant="ghost" disabled={isLoading}>
