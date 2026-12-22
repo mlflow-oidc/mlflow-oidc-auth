@@ -558,6 +558,143 @@
         "title": "DeletedRunListResponse",
         "type": "object"
       },
+      "EffectivePermission": {
+        "description": "What a user may do on one resource, and what decided it.",
+        "properties": {
+          "groups": {
+            "description": "The user's groups holding the deciding grant, for a group source; the group whose pattern decided, for a group-regex source",
+            "items": {
+              "type": "string"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "inherited_from_experiment": {
+            "default": false,
+            "description": "The scorer has no grant of its own and follows its experiment",
+            "title": "Inherited From Experiment",
+            "type": "boolean"
+          },
+          "pattern": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The deciding pattern, for a regex source; a group's pattern is shown to administrators only",
+            "title": "Pattern"
+          },
+          "permission": {
+            "description": "The effective permission; NO_PERMISSIONS when access is denied",
+            "title": "Permission",
+            "type": "string"
+          },
+          "resource_id": {
+            "title": "Resource Id",
+            "type": "string"
+          },
+          "resource_type": {
+            "enum": [
+              "experiment",
+              "registered_model",
+              "prompt",
+              "scorer",
+              "gateway_endpoint",
+              "gateway_secret",
+              "gateway_model_definition",
+              "mcp_server",
+              "skill",
+              "workspace"
+            ],
+            "title": "Resource Type",
+            "type": "string"
+          },
+          "scorer_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The scorer, when resource_type is scorer",
+            "title": "Scorer Name"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "admin",
+                  "user",
+                  "group",
+                  "regex",
+                  "group-regex",
+                  "workspace",
+                  "default",
+                  "deactivated"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What decided the permission. Null when a non-admin caller cannot read the resource, whether or not it exists, and when the deciding grant could not be determined.",
+            "title": "Source"
+          },
+          "username": {
+            "description": "The user the answer is about",
+            "title": "Username",
+            "type": "string"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace whose permission decided, for a workspace source",
+            "title": "Workspace"
+          },
+          "workspace_source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "admin",
+                  "user",
+                  "group",
+                  "regex",
+                  "group-regex",
+                  "workspace",
+                  "default",
+                  "deactivated"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What decided the permission on that workspace; groups and pattern then describe it. Null when that permission does not apply.",
+            "title": "Workspace Source"
+          }
+        },
+        "required": [
+          "username",
+          "resource_type",
+          "resource_id",
+          "permission"
+        ],
+        "title": "EffectivePermission",
+        "type": "object"
+      },
       "ExperimentPermission": {
         "description": "Model for creating or updating an experiment permission.\n\nParameters:\n-----------\npermission : str\n    The permission level to grant (e.g., \"READ\", \"WRITE\", \"MANAGE\").",
         "properties": {
@@ -5166,6 +5303,128 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/2.0/mlflow/permissions/effective": {
+      "get": {
+        "description": "The permission requests are judged by, and the grant, workspace or default that decided it.\n\nThe answer is for a request with the same ``X-MLFLOW-WORKSPACE`` header. A caller who is not an\nadministrator gets the same answer for a resource they cannot read and one that does not exist.",
+        "operationId": "get_effective_permission_api_2_0_mlflow_permissions_effective_get",
+        "parameters": [
+          {
+            "description": "The kind of resource",
+            "in": "query",
+            "name": "resource_type",
+            "required": true,
+            "schema": {
+              "description": "The kind of resource",
+              "enum": [
+                "experiment",
+                "registered_model",
+                "prompt",
+                "scorer",
+                "gateway_endpoint",
+                "gateway_secret",
+                "gateway_model_definition",
+                "mcp_server",
+                "skill",
+                "workspace"
+              ],
+              "title": "Resource Type",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The experiment ID for experiments and scorers, else the resource's name",
+            "in": "query",
+            "name": "resource_id",
+            "required": true,
+            "schema": {
+              "description": "The experiment ID for experiments and scorers, else the resource's name",
+              "maxLength": 1000,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]+$",
+              "title": "Resource Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The scorer's name; required for scorers only",
+            "in": "query",
+            "name": "scorer_name",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 1000,
+                  "minLength": 1,
+                  "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]+$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The scorer's name; required for scorers only",
+              "title": "Scorer Name"
+            }
+          },
+          {
+            "description": "The user to ask about; the caller when omitted. Administrators only.",
+            "in": "query",
+            "name": "username",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 1000,
+                  "minLength": 1,
+                  "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]+$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The user to ask about; the caller when omitted. Administrators only.",
+              "title": "Username"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EffectivePermission"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "scorer_name is missing or not applicable, or workspaces are disabled"
+          },
+          "403": {
+            "description": "Forbidden - only administrators may ask about another user"
+          },
+          "404": {
+            "description": "The user does not exist (administrators only)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get a user's effective permission on a resource",
+        "tags": [
+          "effective permission"
+        ]
+      }
+    },
     "/api/2.0/mlflow/permissions/experiments": {
       "get": {
         "description": "Retrieves a list of MLflow experiments that the user has access to.",

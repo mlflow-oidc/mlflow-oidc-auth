@@ -69,6 +69,9 @@ The system checks each source in order and uses the **first permission found**:
 
 Within a single source type (e.g., `group`), if multiple entries match, the **highest permission level wins** (MANAGE > EDIT > USE > READ).
 
+To see which source decided for a given user and resource, call the
+[effective permission endpoint](api-reference#effective-permission).
+
 ### Which request source is authorized
 
 A resource id can reach MLflow in the URL path, the query string, or the request body.

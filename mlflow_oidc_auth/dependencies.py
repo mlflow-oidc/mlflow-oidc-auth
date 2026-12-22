@@ -5,7 +5,9 @@ This module provides dependency functions that can be used with FastAPI's
 dependency injection system for common authorization and validation tasks.
 """
 
-from fastapi import Depends, Request, HTTPException, Path
+from typing import Annotated, Optional
+
+from fastapi import Depends, Request, HTTPException, Path, Query
 
 from mlflow_oidc_auth.auth_pools import raise_503_if_not_judged
 
@@ -15,6 +17,7 @@ from mlflow_oidc_auth.utils import (
     get_is_admin,
     get_username,
 )
+from mlflow_oidc_auth.repository.user import normalize_username
 from mlflow_oidc_auth.utils.prompt_kind import effective_registry_permission
 from mlflow_oidc_auth.entities.auth_context import AUTH_METHOD_BEARER, AUTH_METHOD_SESSION
 from mlflow_oidc_auth.utils.workspace_cache import get_workspace_permission_cached
@@ -62,6 +65,41 @@ async def check_admin_permission(
             detail="Administrator privileges required for this operation",
         )
 
+    return username
+
+
+async def check_may_ask_about_user(
+    username: Annotated[
+        Optional[str],
+        Query(
+            min_length=1,
+            max_length=1000,
+            pattern=r"^[^\x00-\x1f\x7f-\x9f]+$",
+            description="The user to ask about; the caller when omitted. Administrators only.",
+        ),
+    ] = None,
+    current_username: str = Depends(get_username),
+    is_admin: bool = Depends(get_is_admin),
+) -> str:
+    """
+    Verify that the caller may ask about the user the ``username`` query parameter names.
+
+    Everyone may ask about themself, in any capitalization; only administrators about someone else.
+
+    Returns:
+    --------
+    str
+        The user asked about: the caller, or the name an administrator gave, which may not exist.
+
+    Raises:
+    -------
+    HTTPException
+        403 for anyone else, whether or not the named user exists.
+    """
+    if username is None or normalize_username(username) == normalize_username(current_username):
+        return current_username
+    if not is_admin:
+        raise HTTPException(status_code=403, detail="Only administrators may ask about another user")
     return username
 
 

@@ -12,6 +12,7 @@ from fastapi.routing import APIRoute
 
 from mlflow_oidc_auth.routers._prefix import to_ajax_path
 from mlflow_oidc_auth.routers.auth import auth_router
+from mlflow_oidc_auth.routers.effective_permission import effective_permission_router
 from mlflow_oidc_auth.routers.experiment_permissions import (
     experiment_permissions_router,
 )
@@ -58,6 +59,7 @@ from mlflow_oidc_auth.routers.workspace_rules import workspace_rules_router
 __all__ = [
     "ajax_alias_router",
     "auth_router",
+    "effective_permission_router",
     "experiment_permissions_router",
     "group_permissions_router",
     "prompt_permissions_router",
@@ -204,6 +206,7 @@ def get_all_routers() -> List[APIRouter]:
     """
     return [
         auth_router,
+        effective_permission_router,
         experiment_permissions_router,
         # Ahead of the group and user routers, so that none of their routes, such as
         # ``/{group_name}/users``, claims an MCP server path whose slug is ``users`` or ``groups``.

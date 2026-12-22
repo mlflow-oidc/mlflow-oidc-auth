@@ -296,6 +296,64 @@ harmless — nobody knows it — and can be deleted. Breaking changes:
 
 ---
 
+## Effective Permission
+
+What a user may do on one resource, and what decided it. The answer comes from the same code that
+authorizes requests, so it is the one a request would get.
+
+| Method | Path | Auth | Purpose |
+|--------|------|------|---------|
+| GET | `/api/2.0/mlflow/permissions/effective` | Authenticated; admin to ask about another user | Get a user's effective permission on a resource |
+
+| Query parameter | Meaning |
+|-----------------|---------|
+| `resource_type` | `experiment`, `registered_model`, `prompt`, `scorer`, `gateway_endpoint`, `gateway_secret`, `gateway_model_definition`, `mcp_server`, `skill` or `workspace` |
+| `resource_id` | The experiment ID for experiments and scorers, otherwise the resource's name (`@<organization>/<name>` for a skill in an organization) |
+| `scorer_name` | The scorer's name; required for `scorer`, refused for anything else |
+| `username` | The user to ask about; the caller when omitted. Only administrators may name someone else |
+
+With workspaces enabled, the answer is the one a request with the same `X-MLFLOW-WORKSPACE` header, or
+without one, would get.
+
+```json
+{
+  "username": "alice@example.com",
+  "resource_type": "registered_model",
+  "resource_id": "churn",
+  "scorer_name": null,
+  "permission": "EDIT",
+  "source": "group-regex",
+  "groups": ["data-science"],
+  "pattern": "^churn",
+  "inherited_from_experiment": false,
+  "workspace": null,
+  "workspace_source": null
+}
+```
+
+- `source` is `user`, `group`, `regex`, `group-regex`, `workspace` (no grant on the resource itself, so
+  the user's permission on `workspace` applies), `default` (`DEFAULT_MLFLOW_PERMISSION`), `admin`
+  (administrators are not restricted by grants) or `deactivated` (the user cannot sign in).
+- For a `workspace` source, `workspace_source` says what decided the permission on that workspace, and
+  `groups` and `pattern` describe that grant.
+- `groups` lists every group of the user holding the deciding grant. For `group-regex` it is the one group
+  whose pattern decided, even when another group has an equal pattern.
+- `pattern` is shown to users for their own patterns. The text of a group's pattern can name other tenants,
+  so only administrators see it.
+- `inherited_from_experiment` is true for a scorer without a grant of its own; the rest of the answer
+  then describes its experiment's permission.
+- For an MCP server the permission also follows the [registry's own rules](permissions#mcp-server-registry): at most
+  `USE` when nobody manages the server and the user has no grant on it, and `READ` for everyone without
+  a grant when workspaces are disabled.
+- `groups` and `pattern` are looked up after the decision. They are empty when the grant changed in
+  between, or while a cached decision is older than the grant (`PERMISSION_CACHE_TTL_SECONDS`).
+
+A caller who is not an administrator gets the same answer, `NO_PERMISSIONS` without a source, for a
+resource that does not exist and for one they cannot read. An administrator sees what denied access, and
+gets an answer for a name nothing uses too: what a resource of that name would be judged by.
+
+---
+
 ## Resource Permission Listing
 
 These endpoints list resources with their permission summaries. Used by the admin UI for the permission management views.
