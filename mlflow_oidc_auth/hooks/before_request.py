@@ -536,8 +536,9 @@ for _bp in _BUDGET_POLICY_PROTOS:
 BEFORE_REQUEST_HANDLERS[CreatePresignedUploadUrl] = validate_can_update_run_or_logged_model
 BEFORE_REQUEST_HANDLERS[CreatePresignedDownloadUrl] = validate_can_read_run
 
-# Issue detection runs (MLflow 3.19), looked up by name so an older MLflow still imports. A detection run is a run of its experiment: reading its
-# status needs READ on the run, and cancelling it, which also stops its job, needs UPDATE.
+# Issue detection runs (MLflow 3.19), looked up by name so an older MLflow still imports. A detection
+# run is a run of its experiment: reading its status needs READ on the run, and cancelling it, which
+# also stops its job, needs UPDATE.
 for _proto_name, _validator in (
     ("DetectIssues", validate_can_detect_issues),
     ("GetIssueDetectionRun", validate_can_read_run),
