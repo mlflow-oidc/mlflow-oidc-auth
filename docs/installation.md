@@ -91,8 +91,10 @@ Before starting the server, register a client application with your OIDC provide
 **Azure AD / Entra ID:**
 - Register an application in Azure AD
 - Add a client secret under "Certificates & secrets"
-- Configure token claims to include group memberships
-- The `groups` claim may contain group Object IDs — configure `OIDC_GROUPS_ATTRIBUTE` accordingly
+- Choose how groups reach the plugin: as object IDs in the token's `groups` claim, or by name
+  through the bundled Microsoft Graph plugin, which needs the delegated permissions `User.Read` and
+  `GroupMember.Read.All`. The two take different values in `OIDC_GROUP_NAME`; see
+  [Microsoft Entra ID](troubleshooting#microsoft-entra-id-azure-ad)
 
 **Auth0:**
 - Create a Regular Web Application

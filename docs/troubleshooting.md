@@ -59,7 +59,8 @@ the original error.
 
 ## Microsoft Entra ID (Azure AD)
 
-A working minimal configuration:
+A working minimal configuration, with groups from the ID token's *groups* claim (see *Groups* below
+for names instead of IDs, which changes the last three lines):
 
 ```bash
 OIDC_DISCOVERY_URL=https://login.microsoftonline.com/<tenant-id>/v2.0/.well-known/openid-configuration
@@ -79,19 +80,38 @@ OIDC_ADMIN_GROUP_NAME=<object id of the admin group>
   [Public clients](configuration#public-clients) if you run without a client secret. Entra accepts
   `http://localhost` for development only.
 - **Scopes** may be space- or comma-separated; both are sent to Entra space-separated (since 7.4.3).
-- **Groups arrive as object IDs.** After adding the *groups* claim under *Token configuration*, Entra
-  sends each group's object ID (a GUID), not its name. Either list object IDs in `OIDC_GROUP_NAME`
-  and `OIDC_ADMIN_GROUP_NAME` (the local groups are then named by ID too), or use group names with the
-  bundled Microsoft Graph plugin:
+- **Groups: by object ID or by name.** `OIDC_GROUP_NAME` and `OIDC_ADMIN_GROUP_NAME` must hold
+  whatever the plugin receives, and that depends on where the groups come from:
+
+  | Groups come from | Put in `OIDC_GROUP_NAME` and `OIDC_ADMIN_GROUP_NAME` |
+  |---|---|
+  | The ID token's *groups* claim (*Token configuration*) | Object IDs (GUIDs), which is what Entra sends. The local groups are then named by ID too |
+  | The bundled Microsoft Graph plugin | Display names, exactly as Entra shows them. Object IDs never match |
+
+  To use the plugin, grant the app two **delegated** Microsoft Graph permissions, `User.Read` and
+  `GroupMember.Read.All` (this one needs admin consent), and request both in `OIDC_SCOPE`:
 
   ```bash
   OIDC_GROUP_DETECTION_PLUGIN=mlflow_oidc_auth.plugins.group_detection_microsoft_entra_id
+  OIDC_SCOPE="openid profile email User.Read GroupMember.Read.All"
+  OIDC_GROUP_NAME="MLflow Users"
+  OIDC_ADMIN_GROUP_NAME="MLflow Admins"
   ```
 
-  The plugin reads the signed-in user's groups from Microsoft Graph (`/me/memberOf`, all pages) and
-  uses their display names. The login's access token must be a Graph token allowed to read group
-  memberships — grant the app a delegated Graph permission such as `GroupMember.Read.All` (admin
-  consent required) and request it in `OIDC_SCOPE`.
+  > **Entra group names are not unique.** Anyone who can create a group in your tenant can create
+  > another one called "MLflow Users" or "MLflow Admins", join it, and sign in, in the second case as
+  > an MLflow administrator. The same goes for any name `OIDC_GROUP_NAME_PATTERN` matches, and for
+  > any group with permissions in MLflow. With this plugin, restrict group creation in Entra to
+  > people you trust with that. If you cannot, use the *groups* claim with object IDs instead.
+
+  Switching an existing deployment from one source to the other changes the names of the local
+  groups. Permissions granted to the old ones no longer reach anyone, so grant them again to the new
+  ones.
+
+  The plugin reads the signed-in user's groups from Microsoft Graph (`/me/memberOf`, all pages) with
+  the login's access token. If Graph refuses, usually because a permission is not granted, not
+  consented to or not in `OIDC_SCOPE`, the login fails with "Failed to update user/groups" and the
+  server logs `Group detection plugin error`. A group whose name Graph does not return is skipped.
 - **More than 200 groups.** Entra leaves the groups claim out of the ID token for users in too many
   groups and sends only a pointer to Graph. Those users fail the group check unless the Graph plugin
   above is configured.
