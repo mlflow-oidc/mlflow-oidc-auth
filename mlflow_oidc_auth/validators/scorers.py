@@ -123,6 +123,19 @@ def validate_can_manage_scorer_permission(username: str) -> bool:
     return _get_permission_from_scorer_permission_request(username).can_manage
 
 
+def validate_can_update_scorer_tags(username: str) -> bool:
+    """UPDATE on every scorer whose tags are written (MLflow 3.19).
+
+    ``POST scorers/update-tags`` is a plain JSON route keyed by ``experiment_id`` + ``name``. Every
+    pair the request can name, in any source, is checked; naming no scorer denies. A scorer grant
+    decides, else the experiment's permission, as for registering and deleting a scorer. Only the
+    online configuration needs the experiment too: it makes the scorer run on its traces.
+    """
+    experiment_ids = all_source_values("experiment_id")
+    names = all_source_values("name")
+    return bool(experiment_ids and names) and all(_can_register(e, n, username) for e in experiment_ids for n in names)
+
+
 def validate_can_update_online_scoring_config(username: str) -> bool:
     """UPDATE on the experiment AND on the scorer whose online configuration is written.
 

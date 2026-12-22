@@ -209,6 +209,7 @@ from mlflow_oidc_auth.validators import (
     validate_can_read_registered_model,
     validate_can_read_run,
     validate_can_set_experiment_tag,
+    validate_can_delete_experiment_tag,
     validate_can_update_experiment,
     validate_can_update_experiment_artifact_proxy,
     validate_can_update_logged_model,
@@ -274,6 +275,7 @@ from mlflow_oidc_auth.validators import (
     validate_can_create_issue,
     validate_can_search_issues,
     validate_can_invoke_issue_detection,
+    validate_can_detect_issues,
     validate_can_invoke_genai_evaluate,
     validate_can_sync_issue_detection_schedule,
     validate_can_read_label_schema,
@@ -290,6 +292,7 @@ from mlflow_oidc_auth.validators import (
     validate_can_read_job,
     validate_can_cancel_job,
     validate_can_update_online_scoring_config,
+    validate_can_update_scorer_tags,
     validate_can_read_online_scoring_configs,
 )
 
@@ -374,7 +377,7 @@ BEFORE_REQUEST_HANDLERS = {
     RestoreExperiment: validate_can_delete_experiment,
     UpdateExperiment: validate_can_update_experiment,
     SetExperimentTag: validate_can_set_experiment_tag,
-    DeleteExperimentTag: validate_can_update_experiment,
+    DeleteExperimentTag: validate_can_delete_experiment_tag,
     # Routes for runs
     CreateRun: validate_can_update_experiment,
     GetRun: validate_can_read_run,
@@ -540,6 +543,7 @@ for _bp in _BUDGET_POLICY_PROTOS:
 # every logged model the request names, and denies a request naming neither. Every value
 # in any source is authorized (the union rule, #285/#288). Looked up by name so an MLflow
 # build without one of these protos still imports; without the proto there is no route.
+from mlflow.protos import issues_pb2 as _issues_pb2
 from mlflow.protos import service_pb2 as _service_pb2
 
 for _proto_name, _validator in (
@@ -547,6 +551,16 @@ for _proto_name, _validator in (
     ("CreatePresignedDownloadUrl", validate_can_read_run),
 ):
     if (_proto := getattr(_service_pb2, _proto_name, None)) is not None:
+        BEFORE_REQUEST_HANDLERS[_proto] = _validator
+
+# Issue detection runs (MLflow 3.19). A detection run is a run of its experiment: reading its
+# status needs READ on the run, and cancelling it, which also stops its job, needs UPDATE.
+for _proto_name, _validator in (
+    ("DetectIssues", validate_can_detect_issues),
+    ("GetIssueDetectionRun", validate_can_read_run),
+    ("CancelIssueDetectionRun", validate_can_update_run),
+):
+    if (_proto := getattr(_issues_pb2, _proto_name, None)) is not None:
         BEFORE_REQUEST_HANDLERS[_proto] = _validator
 
 # `mlflow.server.handlers.get_endpoints()` also includes non-protobuf endpoints like `/graphql`
@@ -736,6 +750,8 @@ for _suffix, _method, _validator in (
     # Online scoring configuration of a registered scorer.
     ("mlflow/scorers/online-config", "PUT", validate_can_update_online_scoring_config),
     ("mlflow/scorers/online-configs", "GET", validate_can_read_online_scoring_configs),
+    # Tags of a registered scorer (MLflow 3.19).
+    ("mlflow/scorers/update-tags", "POST", validate_can_update_scorer_tags),
     # Demo data generation creates and hard-deletes a shared experiment: admin-only.
     ("mlflow/demo/generate", "POST", _deny_non_admin),
     ("mlflow/demo/delete", "POST", _deny_non_admin),
