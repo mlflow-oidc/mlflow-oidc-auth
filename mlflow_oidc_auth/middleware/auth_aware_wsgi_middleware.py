@@ -81,6 +81,9 @@ class _ThreadPoolWsgiToAsgiInstance(WsgiToAsgiInstance):
         self._context = contextvars.copy_context()
         self._chunks: Iterator[bytes] = iter(())
         self._close: Callable[[], object] = lambda: None
+        # Who closes a body that is to be streamed when the request is cancelled at that moment.
+        self._handover = threading.Lock()
+        self._handed_over = self._abandoned = False
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         self._send = send
@@ -89,11 +92,11 @@ class _ThreadPoolWsgiToAsgiInstance(WsgiToAsgiInstance):
     def _until_streaming(self, environ: dict[str, Any], start_response: Callable[..., Any]) -> Iterable[bytes]:
         """The application as asgiref runs it: raises :class:`_Streaming`, before anything is sent, to give the thread back."""
         body = self._context.run(self._application, environ, start_response)
+        self._close = getattr(body, "close", self._close)
         chunks = iter(body)
         first = next((chunk for chunk in iter(lambda: self._context.run(next, chunks, None), None) if chunk), b"")
         rest = iter(lambda: self._context.run(next, chunks, None), None)
         self._chunks = itertools.chain((first,), rest)
-        self._close = getattr(body, "close", self._close)
         if self._is_whole(first) or not _STREAMS.acquire(blocking=False):
             return self._chunks
         raise _Streaming
@@ -102,23 +105,35 @@ class _ThreadPoolWsgiToAsgiInstance(WsgiToAsgiInstance):
         """Whether ``first`` is all of the body, or as good as: larger than any file is read at a time."""
         return not first or len(first) == self.response_content_length or len(first) > STREAMED_RESPONSE_THRESHOLD_BYTES
 
-    def _run(self, body: Any) -> None:
-        streaming = False
+    def _run(self, body: Any) -> bool:
+        """Run the application and send its response; True when the response is left for the event loop to stream."""
         try:
             _RUN_WSGI_APP(self, body)
         except _Streaming:
-            streaming = True
+            with self._handover:
+                self._handed_over = not self._abandoned
+            if not self._handed_over:
+                self._finish()
+            return self._handed_over
+        except BaseException:
+            self._close_body()
             raise
-        finally:
-            if not streaming:
-                self._close_body()
+        self._close_body()
+        return False
 
     _run_on_thread = sync_to_async(_run, thread_sensitive=False, executor=_WSGI_EXECUTOR)
 
     async def run_wsgi_app(self, body: Any) -> None:
         try:
-            await self._run_on_thread(body)
-        except _Streaming:
+            streaming = await self._run_on_thread(body)
+        except BaseException:
+            # Cancelled, most likely, while the thread went on: it closes the body unless it has just handed it over.
+            with self._handover:
+                self._abandoned = True
+            if self._handed_over:
+                _STREAM_EXECUTOR.submit(self._finish)
+            raise
+        if streaming:
             await self._stream()
 
     async def _stream(self) -> None:

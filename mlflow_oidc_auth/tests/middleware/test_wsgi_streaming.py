@@ -171,6 +171,46 @@ class TestTheResponse:
             await _get(_serving(body))
         assert await asyncio.to_thread(body.closed.wait, 5)
 
+    async def test_a_failure_of_the_first_chunk_closes_the_body(self):
+        def fail(index):
+            raise OSError("disk")
+
+        body = _Chunks([b"a", b"b"], before=fail)
+        with pytest.raises(OSError, match="disk"):
+            await _get(_serving(body))
+        assert body.closed.is_set()
+
+    async def test_a_client_leaving_before_the_first_chunk_leaks_nothing(self):
+        """The thread goes on after the request is gone; the fixture above counts the streams."""
+        started, go_on, body = threading.Event(), threading.Event(), _Chunks([b"a", b"b"])
+
+        def slow():
+            started.set()
+            go_on.wait(10)
+            return body
+
+        task = asyncio.ensure_future(_get(_serving(slow)))
+        assert await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        go_on.set()
+        await asyncio.gather(task, return_exceptions=True)
+        assert await asyncio.to_thread(body.closed.wait, 5)
+
+    async def test_a_body_handed_over_to_a_cancelled_request_is_closed_once(self, monkeypatch):
+        """The request is cancelled after the thread handed the body over, before the event loop took it."""
+        body = _Chunks([b"a", b"b"])
+        run = bridge._ThreadPoolWsgiToAsgiInstance.__dict__["_run_on_thread"]
+
+        async def cancelled(self, request_body):
+            assert await run.__get__(self)(request_body)
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(bridge._ThreadPoolWsgiToAsgiInstance, "_run_on_thread", cancelled)
+        with pytest.raises(asyncio.CancelledError):
+            await _get(_serving(body))
+        assert await asyncio.to_thread(body.closed.wait, 5)
+
     async def test_a_failing_close_does_not_fail_the_response(self):
         body = _Chunks([b"a", b"b"])
         body.close = lambda: 1 / 0
