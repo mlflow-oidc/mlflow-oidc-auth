@@ -16,6 +16,7 @@ def _perm(*, read=False, update=False, delete=False):
     p.permission.can_read = read
     p.permission.can_update = update
     p.permission.can_delete = delete
+    p.trace_permission = p.permission  # no grant limits the traces
     return p
 
 

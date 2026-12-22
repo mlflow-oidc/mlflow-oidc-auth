@@ -292,6 +292,7 @@ class TestOtelValidator:
         """Test OTel with valid experiment ID and UPDATE permission."""
         mock_result = MagicMock()
         mock_result.permission.can_update = True
+        mock_result.trace_permission = mock_result.permission
         mock_perm.return_value = mock_result
 
         validator = self._get_otel_validator("/v1/traces")
@@ -308,6 +309,7 @@ class TestOtelValidator:
         """Test OTel with valid experiment ID but no UPDATE permission."""
         mock_result = MagicMock()
         mock_result.permission.can_update = False
+        mock_result.trace_permission = mock_result.permission
         mock_perm.return_value = mock_result
 
         validator = self._get_otel_validator("/v1/traces")
@@ -350,6 +352,7 @@ class TestOtelValidator:
         def permission(experiment_id, username):
             result = MagicMock()
             result.permission.can_update = experiment_id == "own"
+            result.trace_permission = result.permission
             return result
 
         def experiment_of(store, run_id):
@@ -716,6 +719,7 @@ class TestFastapiPermissionMiddlewareIntegration:
         """Test that non-admin user with UPDATE permission passes OTel."""
         mock_result = MagicMock()
         mock_result.permission.can_update = True
+        mock_result.trace_permission = mock_result.permission
         mock_perm.return_value = mock_result
 
         app = _create_app_with_auth(username="user@example.com", is_admin=False)
@@ -729,6 +733,7 @@ class TestFastapiPermissionMiddlewareIntegration:
         """Test that non-admin user without UPDATE permission gets 403."""
         mock_result = MagicMock()
         mock_result.permission.can_update = False
+        mock_result.trace_permission = mock_result.permission
         mock_perm.return_value = mock_result
 
         app = _create_app_with_auth(username="user@example.com", is_admin=False)
@@ -809,6 +814,7 @@ class TestAuthContextBridging:
         """
         mock_result = MagicMock()
         mock_result.permission.can_update = True
+        mock_result.trace_permission = mock_result.permission
         mock_perm.return_value = mock_result
 
         app = _create_app_with_auth(username="user@example.com", is_admin=False, workspace="team-ws")

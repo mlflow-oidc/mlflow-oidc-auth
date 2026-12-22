@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from flask import Flask
 
+from mlflow_oidc_auth.models.permission import PermissionResult
 from mlflow_oidc_auth.permissions import get_permission
 from mlflow_oidc_auth.tests import test_workspace_scoped_grants as scoped_grants
 from mlflow_oidc_auth.validators.stuff import (
@@ -387,7 +388,7 @@ class TestValidateCanReadMetricHistoryBulk:
             patch("mlflow_oidc_auth.validators.stuff.effective_experiment_permission") as mock_perm,
         ):
             mock_ts.return_value.get_run.return_value = mock_run
-            mock_perm.return_value = SimpleNamespace(permission=get_permission("READ"))
+            mock_perm.return_value = PermissionResult(get_permission("READ"), "user")
 
             result = validate_can_read_metric_history_bulk("alice")
 
@@ -404,7 +405,7 @@ class TestValidateCanReadMetricHistoryBulk:
             patch("mlflow_oidc_auth.validators.stuff.effective_experiment_permission") as mock_perm,
         ):
             mock_ts.return_value.get_run.return_value = mock_run
-            mock_perm.return_value = SimpleNamespace(permission=get_permission("NO_PERMISSIONS"))
+            mock_perm.return_value = PermissionResult(get_permission("NO_PERMISSIONS"), "user")
 
             result = validate_can_read_metric_history_bulk("bob")
 
@@ -431,7 +432,7 @@ class TestValidateCanReadMetricHistoryBulk:
             patch("mlflow_oidc_auth.validators.stuff.effective_experiment_permission") as mock_perm,
         ):
             mock_ts.return_value.get_run.return_value = mock_run
-            mock_perm.return_value = SimpleNamespace(permission=get_permission("READ"))
+            mock_perm.return_value = PermissionResult(get_permission("READ"), "user")
 
             result = validate_can_read_metric_history_bulk("alice", run_ids=["run-x"])
 
@@ -457,7 +458,7 @@ class TestValidateCanSearchDatasets:
             ),
             patch("mlflow_oidc_auth.validators.stuff.effective_experiment_permission") as mock_perm,
         ):
-            mock_perm.return_value = SimpleNamespace(permission=get_permission("READ"))
+            mock_perm.return_value = PermissionResult(get_permission("READ"), "user")
             result = validate_can_search_datasets("alice")
 
         assert result is True
@@ -473,7 +474,7 @@ class TestValidateCanSearchDatasets:
             ),
             patch("mlflow_oidc_auth.validators.stuff.effective_experiment_permission") as mock_perm,
         ):
-            mock_perm.return_value = SimpleNamespace(permission=get_permission("NO_PERMISSIONS"))
+            mock_perm.return_value = PermissionResult(get_permission("NO_PERMISSIONS"), "user")
             result = validate_can_search_datasets("bob")
 
         assert result is False
@@ -499,7 +500,7 @@ class TestValidateCanSearchDatasets:
             flask_app.test_request_context("/?experiment_ids=e1", method="GET"),
             patch("mlflow_oidc_auth.validators.stuff.effective_experiment_permission") as mock_perm,
         ):
-            mock_perm.return_value = SimpleNamespace(permission=get_permission("READ"))
+            mock_perm.return_value = PermissionResult(get_permission("READ"), "user")
             result = validate_can_search_datasets("alice")
 
         assert result is True
@@ -519,7 +520,7 @@ class TestValidateCanCreatePromptlabRun:
             flask_app.test_request_context("/", method="POST", data={"experiment_id": "exp-1"}),
             patch("mlflow_oidc_auth.validators.stuff.effective_experiment_permission") as mock_perm,
         ):
-            mock_perm.return_value = SimpleNamespace(permission=get_permission("EDIT"))
+            mock_perm.return_value = PermissionResult(get_permission("EDIT"), "user")
             result = validate_can_create_promptlab_run("alice")
 
         assert result is True
@@ -530,7 +531,7 @@ class TestValidateCanCreatePromptlabRun:
             flask_app.test_request_context("/", method="POST", data={"experiment_id": "exp-1"}),
             patch("mlflow_oidc_auth.validators.stuff.effective_experiment_permission") as mock_perm,
         ):
-            mock_perm.return_value = SimpleNamespace(permission=get_permission("READ"))
+            mock_perm.return_value = PermissionResult(get_permission("READ"), "user")
             result = validate_can_create_promptlab_run("bob")
 
         assert result is False
@@ -585,7 +586,7 @@ class TestValidateCanInvokeScorer:
     def _perm(self, name):
         return patch(
             "mlflow_oidc_auth.validators.stuff.effective_experiment_permission",
-            return_value=SimpleNamespace(permission=get_permission(name)),
+            return_value=PermissionResult(get_permission(name), "user"),
         )
 
     def test_read_permission_is_enough_without_log_assessments(self, flask_app: Flask) -> None:
@@ -612,7 +613,7 @@ class TestValidateCanInvokeScorer:
 
         def record(experiment_id, username):
             seen.append(experiment_id)
-            return SimpleNamespace(permission=get_permission("READ" if experiment_id == "MY-OWN" else "NO_PERMISSIONS"))
+            return PermissionResult(get_permission("READ" if experiment_id == "MY-OWN" else "NO_PERMISSIONS"), "user")
 
         with (
             flask_app.test_request_context("/?experiment_id=MY-OWN", method="POST", json={"experiment_id": "VICTIM"}),
