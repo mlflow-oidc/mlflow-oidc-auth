@@ -16,6 +16,11 @@ import {
   updateWorkspaceUser,
 } from "../../core/services/workspace-service";
 import { useToast } from "../../shared/components/toast/use-toast";
+import {
+  mergeOptions,
+  nameOptions,
+  userOptions,
+} from "../../shared/utils/picker-options";
 import { Button } from "../../shared/components/button";
 import PageContainer from "../../shared/components/page/page-container";
 import { GrantPermissionModal } from "../permissions/components/grant-permission-modal";
@@ -73,14 +78,14 @@ export default function WorkspaceDetailPage() {
     workspaceGroups.map((wg) => wg.group_name),
   );
 
-  const availableUsers = (allUsers || []).filter(
-    (u) => !existingUsernames.has(u),
+  const availableUsers = userOptions(
+    (allUsers || []).filter((user) => !existingUsernames.has(user.username)),
   );
-  const availableAccounts = (allServiceAccounts || []).filter(
-    (u) => !existingUsernames.has(u),
+  const availableAccounts = nameOptions(
+    (allServiceAccounts || []).filter((name) => !existingUsernames.has(name)),
   );
-  const availableGroups = (allGroups || []).filter(
-    (g) => !existingGroupNames.has(g),
+  const availableGroups = nameOptions(
+    (allGroups || []).filter((name) => !existingGroupNames.has(name)),
   );
 
   // Derive canManage: admin OR user has direct MANAGE OR user's group has MANAGE
@@ -371,7 +376,7 @@ export default function WorkspaceDetailPage() {
         onSuccess={refreshUsers}
         title="Bulk Assign Users"
         nameLabel="Users"
-        options={[...availableUsers, ...availableAccounts]}
+        options={mergeOptions(availableUsers, availableAccounts)}
       />
       <BulkAssignModal
         isOpen={bulkAssignTarget === "groups"}

@@ -4,6 +4,10 @@ import { Button } from "../../../shared/components/button";
 import { PermissionLevelSelect } from "../../../shared/components/permission-level-select";
 import { useToast } from "../../../shared/components/toast/use-toast";
 import type { PermissionLevel } from "../../../shared/types/entity";
+import {
+  toOption,
+  type PickerOption,
+} from "../../../shared/utils/picker-options";
 
 interface BulkAssignModalProps {
   isOpen: boolean;
@@ -12,7 +16,7 @@ interface BulkAssignModalProps {
   onSuccess: () => void;
   title: string;
   nameLabel: string;
-  options: string[];
+  options: (string | PickerOption)[];
 }
 
 interface BulkAssignResult {
@@ -36,9 +40,15 @@ export function BulkAssignModal({
   const [results, setResults] = useState<BulkAssignResult[] | null>(null);
   const [filterText, setFilterText] = useState("");
 
-  const filteredOptions = options.filter((name) =>
-    name.toLowerCase().includes(filterText.toLowerCase()),
-  );
+  const needle = filterText.toLowerCase();
+  const shownOptions = options
+    .map(toOption)
+    .filter(
+      ({ label, value }) =>
+        label.toLowerCase().includes(needle) ||
+        value.toLowerCase().includes(needle),
+    );
+  const filteredOptions = shownOptions.map(({ value }) => value);
 
   const handleToggle = (name: string) => {
     setSelected((prev) => {
@@ -153,7 +163,7 @@ export function BulkAssignModal({
                     No matches found.
                   </p>
                 ) : (
-                  filteredOptions.map((name) => (
+                  shownOptions.map(({ label, value: name }) => (
                     <label
                       key={name}
                       className="flex items-center px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-700 cursor-pointer transition-colors"
@@ -165,7 +175,7 @@ export function BulkAssignModal({
                         className="mr-2 rounded border-ui-border dark:border-ui-border-dark"
                       />
                       <span className="text-sm text-ui-text dark:text-ui-text-dark truncate">
-                        {name}
+                        {label}
                       </span>
                     </label>
                   ))

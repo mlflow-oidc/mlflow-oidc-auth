@@ -1,6 +1,10 @@
 import { createListFetcher } from "./paged-list";
 import { apiRequest, type ApiRequestBody } from "./typed-http";
-import type { CurrentUser, UserDetails } from "../../shared/types/user";
+import type {
+  CurrentUser,
+  UserDetails,
+  UserName,
+} from "../../shared/types/user";
 
 const USERS = "/api/2.0/mlflow/users";
 
@@ -10,8 +14,9 @@ export const fetchCurrentUser = (signal?: AbortSignal): Promise<CurrentUser> =>
     headers: { "Cache-Control": "no-store" },
   });
 
-export const fetchAllUsers = (signal?: AbortSignal): Promise<string[]> =>
-  apiRequest("get", USERS, { signal });
+/** Users with their display names, for pickers. */
+export const fetchAllUsers = (signal?: AbortSignal): Promise<UserName[]> =>
+  apiRequest("get", "/api/2.0/mlflow/users/names", { signal });
 
 export const fetchAllServiceAccounts = (
   signal?: AbortSignal,

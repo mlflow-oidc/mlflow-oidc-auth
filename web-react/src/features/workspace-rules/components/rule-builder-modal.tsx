@@ -6,7 +6,7 @@ import { useApi } from "../../../core/hooks/use-api";
 import { fetchAllWorkspaces } from "../../../core/services/workspace-service";
 import type { WorkspaceListResponse } from "../../../shared/types/entity";
 import { buildRulePattern } from "../rule-builder";
-import { SearchableSelect } from "./searchable-select";
+import { SearchableSelect } from "../../../shared/components/searchable-select";
 
 // Rules never grant the shared default workspace (the server skips it), so it is not offered.
 const DEFAULT_WORKSPACE = "default";

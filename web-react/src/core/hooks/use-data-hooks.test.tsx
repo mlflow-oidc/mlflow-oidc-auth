@@ -139,7 +139,10 @@ describe("Core Data Hooks", () => {
 
   describe("useAllUsers", () => {
     it("returns all users", async () => {
-      const mockUsers = ["user1", "user2"];
+      const mockUsers = [
+        { username: "user1", display_name: "One" },
+        { username: "user2", display_name: null },
+      ];
       vi.spyOn(userService, "fetchAllUsers").mockResolvedValue(mockUsers);
 
       const { result } = renderHook(() => useAllUsers());

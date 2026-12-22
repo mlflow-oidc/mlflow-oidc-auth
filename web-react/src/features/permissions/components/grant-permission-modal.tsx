@@ -2,7 +2,11 @@ import React, { useId, useState } from "react";
 import { Button } from "../../../shared/components/button";
 import { Input } from "../../../shared/components/input";
 import { Modal } from "../../../shared/components/modal";
-import { Select } from "../../../shared/components/select";
+import { SearchableSelect } from "../../../shared/components/searchable-select";
+import {
+  toOption,
+  type PickerOption,
+} from "../../../shared/utils/picker-options";
 import { PermissionLevelSelect } from "../../../shared/components/permission-level-select";
 import type {
   PermissionLevel,
@@ -15,7 +19,7 @@ interface GrantPermissionModalProps {
   onSave: (identifier: string, permission: PermissionLevel) => Promise<void>;
   title: string;
   label: string;
-  options: (string | { label: string; value: string })[];
+  options: (string | PickerOption)[];
   type: PermissionType;
   isLoading?: boolean;
   /**
@@ -44,9 +48,6 @@ export const GrantPermissionModal: React.FC<GrantPermissionModalProps> = ({
 
   const suggestionsId = useId();
   const identifier = selectedUsername.trim();
-  const normalizedOptions = options.map((opt) =>
-    typeof opt === "string" ? { label: opt, value: opt } : opt,
-  );
 
   const handleSave = async () => {
     if (!identifier) return;
@@ -68,7 +69,7 @@ export const GrantPermissionModal: React.FC<GrantPermissionModalProps> = ({
           containerClassName="mb-4"
         >
           <datalist id={suggestionsId}>
-            {normalizedOptions.map((opt) => (
+            {options.map(toOption).map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
               </option>
@@ -76,17 +77,14 @@ export const GrantPermissionModal: React.FC<GrantPermissionModalProps> = ({
           </datalist>
         </Input>
       ) : (
-        <Select
+        <SearchableSelect
           id="username-select"
           label={label}
-          value={selectedUsername}
-          onChange={(e) => setSelectedUsername(e.target.value)}
+          options={options}
+          value={selectedUsername || null}
+          onChange={(value) => setSelectedUsername(value ?? "")}
+          placeholder={`Search ${label.toLowerCase()}...`}
           required
-          options={[
-            { label: `Select ${label.toLowerCase()}...`, value: "" },
-            ...normalizedOptions,
-          ]}
-          containerClassName="mb-4"
         />
       )}
 

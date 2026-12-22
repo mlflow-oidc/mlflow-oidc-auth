@@ -268,4 +268,30 @@ describe("BulkAssignModal", () => {
       expect(defaultProps.onGrant).toHaveBeenCalledWith("alice", "MANAGE");
     });
   });
+
+  it("shows and filters by the label, and grants to the value", async () => {
+    const onGrant = vi.fn().mockResolvedValue(true);
+    render(
+      <BulkAssignModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onGrant={onGrant}
+        onSuccess={vi.fn()}
+        title="Bulk"
+        nameLabel="Users"
+        options={[
+          { label: "Jane Smith (f8085)", value: "f8085" },
+          { label: "John Doe (f1234)", value: "f1234" },
+        ]}
+      />,
+    );
+    fireEvent.change(screen.getByPlaceholderText("Filter users..."), {
+      target: { value: "smith" },
+    });
+    expect(screen.queryByText("John Doe (f1234)")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("Jane Smith (f8085)"));
+    fireEvent.click(screen.getByText(/Assign 1 Selected/));
+    await waitFor(() => expect(onGrant).toHaveBeenCalledWith("f8085", "READ"));
+    expect(onGrant).toHaveBeenCalledTimes(1);
+  });
 });

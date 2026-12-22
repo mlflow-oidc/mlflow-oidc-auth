@@ -5,6 +5,9 @@ type Schemas = components["schemas"];
 /** `GET /users/current` and `GET /users/{username}`. Generated from the API contract. */
 export type CurrentUser = Schemas["CurrentUserProfile"];
 
+/** A user as a picker shows it (`GET /users/names`). Generated from the API contract. */
+export type UserName = Schemas["UserName"];
+
 /**
  * A user with its lifecycle state (`GET /users/details`). Generated from the API contract.
  * `managed_by` is "manual", "scim", "oidc:<provider_id>" or "saml:<provider_id>";

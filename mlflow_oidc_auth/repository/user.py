@@ -359,6 +359,12 @@ class UserRepository:
             rows = session.query(SqlUser.username).filter(SqlUser.is_service_account == is_service_account).all()
             return [r[0] for r in rows]
 
+    def list_user_names(self, is_service_account: bool = False) -> List[dict]:
+        """Usernames with their display names, without loading any relationships."""
+        with self._Session() as session:
+            rows = session.query(SqlUser.username, SqlUser.display_name).filter(SqlUser.is_service_account == is_service_account).all()
+            return [{"username": username, "display_name": display_name} for username, display_name in rows]
+
     @staticmethod
     def _changed_fields(user, **supplied) -> set:
         """The fields a write would actually change, for the ownership guard.
