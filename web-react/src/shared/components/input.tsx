@@ -36,6 +36,8 @@ export const Input = ({
       <input
         ref={ref}
         id={id}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error && id ? `${id}-error` : undefined}
         className={`w-full px-3 py-2 border rounded-md focus:outline-none
             text-ui-text dark:text-ui-text-dark
             bg-ui-bg dark:bg-ui-bg-dark
@@ -50,7 +52,10 @@ export const Input = ({
       />
       {children}
       {errorContent && (
-        <p className={`mt-1 text-sm ${error ? "text-red-500" : "invisible"}`}>
+        <p
+          id={error && id ? `${id}-error` : undefined}
+          className={`mt-1 text-sm ${error ? "text-red-500" : "invisible"}`}
+        >
           {errorContent}
         </p>
       )}

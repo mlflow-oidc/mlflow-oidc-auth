@@ -76,8 +76,8 @@ These pages require admin privileges:
 | Check access | `/check-access` | See what a user may do on one resource and what decided it: a direct or group permission, a pattern, the workspace, or the default. Admins can ask about anyone; everyone else sees **Check my access** and asks about themselves |
 
 The answer comes from the same rules that judge requests
-([`GET /permissions/effective`](api-reference)), in the workspace selected in the header. You can type the name
-of a resource that is not in the list. If you cannot read it, the answer is the same whether or not it exists.
+([`GET /permissions/effective`](api-reference)), in the workspace selected in the workspace picker. You can
+also type a resource that is not in the list: an experiment by its ID, anything else by its name. If you cannot read it, the answer is the same whether or not it exists.
 The page's address holds the question, so an admin can bookmark it or send it to another admin.
 
 ## Managing Permissions

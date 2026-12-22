@@ -1,6 +1,8 @@
+import { useState } from "react";
 import { useSearchParams } from "react-router";
 import PageContainer from "../../shared/components/page/page-container";
 import PageStatus from "../../shared/components/page/page-status";
+import { useApi } from "../../core/hooks/use-api";
 import { useUser } from "../../core/hooks/use-user";
 import { useRuntimeConfig } from "../../shared/context/use-runtime-config";
 import { AccessAnswer } from "./components/access-answer";
@@ -9,19 +11,30 @@ import type {
   AccessQuestion,
   ResourceType,
 } from "./services/effective-permission-service";
-import { RESOURCE_KINDS, isResourceType } from "./utils/resource-types";
+import {
+  RESOURCE_KINDS,
+  isResourceType,
+  takesExperimentId,
+  type Suggestion,
+} from "./utils/resource-types";
 
-/** The question the address holds, or null when it is incomplete. */
+const nothingToName = (): Promise<Suggestion[]> => Promise.resolve([]);
+
+/** The question the address holds, or null when it is not one this user can ask here. */
 function readQuestion(
   params: URLSearchParams,
   types: ResourceType[],
+  self: string,
+  isAdmin: boolean,
 ): AccessQuestion | null {
   const type = params.get("type");
   const resource = params.get("resource");
   const scorer = params.get("scorer");
   if (!isResourceType(type) || !types.includes(type) || !resource) return null;
   if (type === "scorer" && !scorer) return null;
-  const username = params.get("user");
+  const user = params.get("user");
+  const username = user?.toLowerCase() === self.toLowerCase() ? null : user;
+  if (username && !isAdmin) return null;
   return {
     type,
     resource,
@@ -44,15 +57,26 @@ export default function CheckAccessPage() {
     },
   );
   const isAdmin = currentUser?.is_admin ?? false;
-  const question = readQuestion(params, types);
+  const question = currentUser
+    ? readQuestion(params, types, currentUser.username, isAdmin)
+    : null;
+  // Asking the same question again is a new attempt: a permission may have changed meanwhile.
+  const [attempt, setAttempt] = useState(0);
+  const { data: names, isStale } = useApi(
+    question && takesExperimentId(question.type)
+      ? RESOURCE_KINDS.experiment.suggest
+      : nothingToName,
+  );
 
-  const ask = ({ username, type, resource, scorer }: AccessQuestion) =>
+  const ask = ({ username, type, resource, scorer }: AccessQuestion) => {
+    setAttempt((n) => n + 1);
     setParams({
       ...(username ? { user: username } : {}),
       type,
       resource,
       ...(scorer ? { scorer } : {}),
     });
+  };
 
   return (
     <PageContainer title={isAdmin ? "Check access" : "Check my access"}>
@@ -66,21 +90,33 @@ export default function CheckAccessPage() {
               : "See what you may do on a resource, and which permission decides it."}
           </p>
           <CheckAccessForm
-            // The form starts from the address, also after Back or a followed link.
-            key={params.toString()}
             question={question}
             types={types}
             self={currentUser.username}
             isAdmin={isAdmin}
             onAsk={ask}
           />
-          {question && (
-            <AccessAnswer
-              question={question}
-              self={currentUser.username}
-              isAdmin={isAdmin}
-            />
-          )}
+          {/* Always there, so that what appears in it is announced. */}
+          <div role="status">
+            {question ? (
+              <AccessAnswer
+                key={attempt}
+                question={question}
+                self={currentUser.username}
+                isAdmin={isAdmin}
+                names={isStale ? [] : (names ?? [])}
+              />
+            ) : (
+              params.size > 0 && (
+                <p className="mt-6 max-w-2xl text-sm text-text-primary dark:text-text-primary-dark">
+                  This link holds a question that cannot be answered here: it is
+                  incomplete, asks about a resource type this server does not
+                  have, or asks about another user, which only administrators
+                  can do.
+                </p>
+              )
+            )}
+          </div>
         </>
       )}
     </PageContainer>

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, useLocation } from "react-router";
+import { MemoryRouter, useLocation, useNavigate } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import CheckAccessPage from "./check-access-page";
 import {
@@ -54,7 +54,15 @@ const answer = (over: Partial<EffectivePermission>): EffectivePermission => ({
   ...over,
 });
 
-const Address = () => <p data-testid="address">{useLocation().search}</p>;
+const Address = () => {
+  const navigate = useNavigate();
+  return (
+    <>
+      <p data-testid="address">{useLocation().search}</p>
+      <button onClick={() => void navigate(-1)}>Back</button>
+    </>
+  );
+};
 
 const open = (address = "") =>
   render(
@@ -94,8 +102,10 @@ describe("CheckAccessPage", () => {
     type(/^User/, "alice");
     type(/^Experiment/, "churn (ID 7)");
     submit();
-    expect(await screen.findByRole("status")).toHaveTextContent(
-      "alice has READ on experiment churn (ID 7)",
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "alice has READ on experiment churn (ID 7)",
+      ),
     );
     expect(
       screen.getByText("A group permission, held through data-readers."),
@@ -149,8 +159,8 @@ describe("CheckAccessPage", () => {
     type("Type", "registered_model");
     type(/^Name/, "hidden");
     submit();
-    expect(await screen.findByRole("status")).toHaveTextContent(
-      "on model hidden",
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("on model hidden"),
     );
   });
 
@@ -209,6 +219,63 @@ describe("CheckAccessPage", () => {
     expect(ask).not.toHaveBeenCalled();
   });
 
+  it("asks again when the same question is submitted, without losing the focus", async () => {
+    open("?user=alice&type=experiment&resource=7");
+    await waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    await screen.findByText("READ");
+    ask.mockResolvedValue(answer({ permission: "EDIT" }));
+    const button = screen.getByRole("button", { name: "Check access" });
+    button.focus();
+    submit();
+    expect(await screen.findByText("EDIT")).toBeInTheDocument();
+    expect(button).toHaveFocus();
+  });
+
+  it("follows Back to the previous question", async () => {
+    open("?user=alice&type=experiment&resource=7");
+    await screen.findByText("READ");
+    type("Type", "prompt");
+    type(/^Name/, "greeting");
+    submit();
+    await waitFor(() =>
+      expect(screen.getByTestId("address")).toHaveTextContent("greeting"),
+    );
+    expect(screen.getByLabelText(/^Name/)).toHaveValue("greeting");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() =>
+      expect(screen.getByLabelText(/^Experiment/)).toHaveValue("churn (ID 7)"),
+    );
+    expect(ask.mock.lastCall?.[0]).toMatchObject({ resource: "7" });
+  });
+
+  it("says that a workspace refused, not that it gave a permission", async () => {
+    ask.mockResolvedValue(
+      answer({
+        permission: "NO_PERMISSIONS",
+        source: "workspace",
+        workspace: "team-a",
+        workspace_source: null,
+        groups: [],
+      }),
+    );
+    open("?user=alice&type=experiment&resource=7");
+    expect(
+      await screen.findByText(
+        "The workspace team-a gives no access to this resource.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("ties the error to the field and moves there", () => {
+    open();
+    type(/^Experiment/, "typo");
+    submit();
+    const field = screen.getByLabelText(/^Experiment/);
+    expect(field).toHaveFocus();
+    expect(field).toHaveAccessibleDescription(/Pick an experiment/);
+    expect(field).toBeInvalid();
+  });
+
   describe("for a user who is not an administrator", () => {
     beforeEach(() => {
       state.user = { username: "alice", is_admin: false };
@@ -222,8 +289,10 @@ describe("CheckAccessPage", () => {
       expect(screen.queryByLabelText(/^User/)).toBeNull();
       type(/^Experiment/, "7");
       submit();
-      expect(await screen.findByRole("status")).toHaveTextContent(
-        "You have READ on",
+      await waitFor(() =>
+        expect(screen.getByRole("status")).toHaveTextContent(
+          "You have READ on",
+        ),
       );
       expect(ask.mock.calls[0][0].username).toBeUndefined();
       expect(screen.queryByRole("link")).toBeNull();
@@ -234,10 +303,40 @@ describe("CheckAccessPage", () => {
         answer({ permission: "NO_PERMISSIONS", source: null, groups: [] }),
       );
       open("?type=experiment&resource=99");
-      expect(await screen.findByRole("status")).toHaveTextContent(
-        "You have no access to",
+      await waitFor(() =>
+        expect(screen.getByRole("status")).toHaveTextContent(
+          "You have no access to",
+        ),
       );
       expect(screen.getByText(/or it does not exist/)).toBeInTheDocument();
     });
+
+    it("cannot follow a link about someone else", () => {
+      open("?user=bob&type=experiment&resource=7");
+      expect(ask).not.toHaveBeenCalled();
+      expect(screen.getByRole("status")).toHaveTextContent(
+        /cannot be answered here/,
+      );
+    });
+
+    it.each([
+      [false, 0],
+      [true, 1],
+    ])(
+      "links to a scorer's experiment only when its MANAGE is the experiment's (%s)",
+      async (inherited, links) => {
+        ask.mockResolvedValue(
+          answer({
+            resource_type: "scorer",
+            scorer_name: "tone",
+            permission: "MANAGE",
+            inherited_from_experiment: inherited,
+          }),
+        );
+        open("?type=scorer&resource=7&scorer=tone");
+        await screen.findByText("MANAGE");
+        expect(screen.queryAllByRole("link")).toHaveLength(links);
+      },
+    );
   });
 });

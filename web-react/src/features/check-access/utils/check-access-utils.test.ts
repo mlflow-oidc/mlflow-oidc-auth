@@ -41,6 +41,12 @@ describe("explainSource", () => {
     ["regex", { pattern: "team-.*" }, /pattern team-\.\* on the user/],
     ["group-regex", { groups: ["a"], pattern: "x.*" }, /x\.\* on the group a/],
     ["group-regex", { groups: ["a"], pattern: null }, /^A pattern on .* a\.$/],
+    ["group", { groups: [] }, /^A group permission\.$/],
+    [
+      "group-regex",
+      { groups: [] },
+      /^A pattern on one of the user's groups\.$/,
+    ],
     ["workspace", {}, /on the workspace team-a,/],
     ["default", {}, /default permission/],
     ["deactivated", {}, /deactivated/],

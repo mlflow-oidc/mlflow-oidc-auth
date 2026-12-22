@@ -9,16 +9,24 @@ import {
   type AccessQuestion,
 } from "../services/effective-permission-service";
 import { explainSource } from "../utils/explain-source";
-import { RESOURCE_KINDS } from "../utils/resource-types";
+import { RESOURCE_KINDS, type Suggestion } from "../utils/resource-types";
 
 interface AccessAnswerProps {
   question: AccessQuestion;
   /** The signed-in user, who is addressed as "you". */
   self: string;
   isAdmin: boolean;
+  /** What the resources of this type are called, where that is not their ID. */
+  names: Suggestion[];
 }
 
-export function AccessAnswer({ question, self, isAdmin }: AccessAnswerProps) {
+/** Rendered inside the page's live region, so it is announced as it changes. */
+export function AccessAnswer({
+  question,
+  self,
+  isAdmin,
+  names,
+}: AccessAnswerProps) {
   const { username, type, resource, scorer } = question;
   const fetcher = useCallback(
     (signal?: AbortSignal) =>
@@ -27,7 +35,6 @@ export function AccessAnswer({ question, self, isAdmin }: AccessAnswerProps) {
   );
   const { data, isLoading, error, refetch, isStale } = useApi(fetcher);
   const workspace = useSelectedWorkspace();
-  const { data: known } = useApi(RESOURCE_KINDS[type].suggest);
 
   if (isLoading || error || !data || isStale) {
     return (
@@ -43,24 +50,35 @@ export function AccessAnswer({ question, self, isAdmin }: AccessAnswerProps) {
   const kind = RESOURCE_KINDS[data.resource_type];
   const isSelf = data.username === self;
   const name =
-    known?.find(({ id }) => id === data.resource_id)?.label ?? data.resource_id;
+    names.find(({ id }) => id === data.resource_id)?.label ?? data.resource_id;
   const target = data.scorer_name
     ? `${data.scorer_name} in experiment ${name}`
     : name;
   const denied = data.permission === "NO_PERMISSIONS";
-  const reason = explainSource(data, data.workspace);
+  // A workspace that decided without a permission of its own refused: the user has none on it, or
+  // the resource belongs to another workspace.
+  const refusedByWorkspace =
+    data.source === "workspace" && !data.workspace_source;
+  const reason = refusedByWorkspace
+    ? `${data.workspace ? `The workspace ${data.workspace}` : "The workspace"} gives no access to this resource.`
+    : explainSource(data, data.workspace);
   const workspaceReason =
     data.source === "workspace"
       ? explainSource({ ...data, source: data.workspace_source })
       : null;
-  const canManage = isAdmin || (isSelf && data.permission === "MANAGE");
+  // A scorer's permissions are on its experiment's page, which its own MANAGE does not open.
+  const canManage =
+    isAdmin ||
+    (isSelf &&
+      data.permission === "MANAGE" &&
+      (!data.scorer_name || data.inherited_from_experiment === true));
 
   const facts: [string, string][] = [
     [
       reason ? "Decided by" : "Why",
       reason ??
         (isAdmin
-          ? "The deciding permission could not be determined."
+          ? "No permission that covers this resource was found."
           : "You may not have permission to see this, or it does not exist."),
     ],
   ];
@@ -71,14 +89,15 @@ export function AccessAnswer({ question, self, isAdmin }: AccessAnswerProps) {
       "It has no permission of its own and follows its experiment.",
     ]);
   }
-  if (workspace) facts.push(["Checked in", `Workspace ${workspace}`]);
+  if (workspace && data.resource_type !== "workspace")
+    facts.push(["Checked in", `Workspace ${workspace}`]);
 
   return (
     <section
       aria-label="Answer"
       className="mt-6 max-w-2xl rounded border p-4 text-sm border-btn-secondary-border dark:border-btn-secondary-border-dark text-text-primary dark:text-text-primary-dark"
     >
-      <p role="status" className="text-base break-words">
+      <p className="text-base break-words">
         {isSelf ? "You have " : `${data.username} has `}
         <strong
           className={

@@ -16,17 +16,22 @@ export function explainSource(
     case "user":
       return "A permission given to the user directly.";
     case "group":
-      return `A group permission, held through ${list(held)}.`;
+      return held.length > 0
+        ? `A group permission, held through ${list(held)}.`
+        : "A group permission.";
     case "regex":
       return pattern
         ? `The pattern ${pattern} on the user.`
         : "A pattern on the user.";
     case "group-regex":
-      return pattern
-        ? `The pattern ${pattern} on the group ${list(held)}.`
-        : `A pattern on the group ${list(held)}.`;
+      return (
+        (pattern ? `The pattern ${pattern}` : "A pattern") +
+        (held.length > 0
+          ? ` on the group ${list(held)}.`
+          : " on one of the user's groups.")
+      );
     case "workspace":
-      return `The permission on the workspace ${workspace ?? ""}, because no other permission covers this resource.`;
+      return `The permission on ${workspace ? `the workspace ${workspace}` : "its workspace"}, because no other permission covers this resource.`;
     case "default":
       return "The server's default permission, because no other permission covers this resource.";
     case "deactivated":

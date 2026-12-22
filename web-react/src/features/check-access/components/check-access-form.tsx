@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Button } from "../../../shared/components/button";
 import { Input } from "../../../shared/components/input";
 import { Select } from "../../../shared/components/select";
@@ -59,11 +59,30 @@ export function CheckAccessForm({
   const [typed, setTyped] = useState<string | null>(null);
   const [scorer, setScorer] = useState(question?.scorer ?? "");
   const [resourceError, setResourceError] = useState<string>();
-  const { data: suggestions } = useApi(RESOURCE_KINDS[type].suggest);
+  const { data, isStale } = useApi(RESOURCE_KINDS[type].suggest);
+  const suggestions = isStale ? null : data;
+  const resourceRef = useRef<HTMLInputElement>(null);
 
-  const asked = question?.resource ?? "";
+  // The form follows the address (Back, Forward, a followed link), but not when the address only
+  // follows the form: then the fields already say it, and keep the focus.
+  const address = JSON.stringify(question);
+  const [shown, setShown] = useState(address);
+  const [submitted, setSubmitted] = useState<string | null>(null);
+  if (address !== shown) {
+    setShown(address);
+    setSubmitted(null);
+    if (address !== submitted) {
+      setUsername(question?.username ?? self);
+      setType(question?.type ?? types[0]);
+      setScorer(question?.scorer ?? "");
+      setTyped(null);
+      setResourceError(undefined);
+    }
+  }
+
+  const current = question?.resource ?? "";
   const resource =
-    typed ?? suggestions?.find(({ id }) => id === asked)?.label ?? asked;
+    typed ?? suggestions?.find(({ id }) => id === current)?.label ?? current;
   const byExperiment = takesExperimentId(type);
   const isComplete =
     resource.trim() !== "" &&
@@ -76,15 +95,18 @@ export function CheckAccessForm({
     const id = resolveResource(type, resource, suggestions ?? []);
     if (id === null) {
       setResourceError("Pick an experiment from the list, or type its ID.");
+      resourceRef.current?.focus();
       return;
     }
     const account = username.trim();
-    onAsk({
+    const asked: AccessQuestion = {
       type,
       resource: id,
       ...(type === "scorer" ? { scorer: scorer.trim() } : {}),
       ...(isAdmin && account !== self ? { username: account } : {}),
-    });
+    };
+    setSubmitted(JSON.stringify(asked));
+    onAsk(asked);
   };
 
   return (
@@ -119,6 +141,7 @@ export function CheckAccessForm({
         }))}
       />
       <Input
+        ref={resourceRef}
         id="check-access-resource"
         label={byExperiment ? "Experiment" : "Name"}
         value={resource}
@@ -132,7 +155,6 @@ export function CheckAccessForm({
         list={`${listId}-resources`}
         autoComplete="off"
         error={resourceError}
-        aria-invalid={resourceError !== undefined}
         required
       />
       <datalist id={`${listId}-resources`}>
