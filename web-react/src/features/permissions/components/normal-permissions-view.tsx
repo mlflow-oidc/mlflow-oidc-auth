@@ -44,7 +44,7 @@ import { useAllExperiments } from "../../../core/hooks/use-all-experiments";
 import { useAllModels } from "../../../core/hooks/use-all-models";
 import { useAllPrompts } from "../../../core/hooks/use-all-prompts";
 import { GrantPermissionModal } from "./grant-permission-modal";
-import { traceLimitOf, tracesText } from "../../../shared/utils/trace-limit";
+import { tracesText } from "../../../shared/utils/trace-limit";
 import { Button } from "../../../shared/components/button";
 
 interface NormalPermissionsViewProps {
@@ -224,6 +224,12 @@ export const NormalPermissionsView = ({
     setEditingItem(null);
   };
 
+  // The permission shown comes from elsewhere (a group, a pattern): saving adds a grant of its own.
+  const isNewGrant = (item: PermissionItem) =>
+    entityKind === "user"
+      ? item.kind !== "user" && item.kind !== "service-account"
+      : item.kind !== "group";
+
   const handleSavePermission = async (
     newPermission: PermissionLevel,
     _regex?: string,
@@ -239,13 +245,7 @@ export const NormalPermissionsView = ({
 
       const target = { entityKind, entityName, type, identifier };
 
-      const isTargetType =
-        entityKind === "user"
-          ? editingItem.kind === "user" ||
-            editingItem.kind === "service-account"
-          : editingItem.kind === "group";
-      const isCreate = !isTargetType;
-      const method = isCreate ? "post" : "patch";
+      const method = isNewGrant(editingItem) ? "post" : "patch";
 
       await requestPermission(target, method, {
         permission: newPermission,
@@ -329,11 +329,7 @@ export const NormalPermissionsView = ({
       ? [
           {
             header: "Traces",
-            render: (item: PermissionItem) =>
-              tracesText(
-                item.permission,
-                traceLimitOf(item, entityKind === "user"),
-              ),
+            render: (item: PermissionItem) => tracesText(item),
           },
         ]
       : []),
@@ -445,7 +441,7 @@ export const NormalPermissionsView = ({
           username={entityName}
           type={type}
           isLoading={isSaving}
-          isEffective={entityKind === "user"}
+          isNewGrant={isNewGrant(editingItem)}
           key={"id" in editingItem ? String(editingItem.id) : editingItem.name}
         />
       )}

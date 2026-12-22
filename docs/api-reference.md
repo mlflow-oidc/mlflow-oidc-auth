@@ -512,7 +512,7 @@ For each resource type, regex pattern permissions are also available:
 }
 ```
 
-**Trace limit:** experiment grants and experiment patterns also take an optional `traces_permission`: `INHERIT`, `READ` or `NO_PERMISSIONS`. Left out, a new grant gets `INHERIT` and an existing one keeps its value. A limit together with `MANAGE` is refused with `400`. See [Limiting access to traces](permissions#limiting-access-to-traces).
+**Trace limit:** experiment grants and experiment patterns also take an optional `traces_permission`: `INHERIT`, `READ` or `NO_PERMISSIONS`. Left out, a new grant gets `INHERIT` and an existing one keeps its value. A limit together with `MANAGE` is refused with `400`. A user's experiment list shows both what results (`traces_permission`) and the limit stored in the user's own grant (`traces_limit`, `null` without one). See [Limiting access to traces](permissions#limiting-access-to-traces).
 
 **Pattern path segments:** `experiment-patterns`, `registered-models-patterns`, `prompts-patterns`, `scorer-patterns`, `gateways/endpoints-patterns`, `gateways/secrets-patterns`, `gateways/model-definitions-patterns`
 

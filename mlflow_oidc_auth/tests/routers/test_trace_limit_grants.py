@@ -128,6 +128,23 @@ def test_an_unknown_value_is_refused(grant, value):
     assert grant.create("EDIT", traces_permission=value).status_code == 422
 
 
+@pytest.mark.parametrize("field", ["tracesPermission", "trace_permission", "Traces_Permission"])
+def test_a_misspelled_limit_is_refused_rather_than_ignored(grant, field):
+    assert grant.create("EDIT", **{field: "NO_PERMISSIONS"}).status_code == 422
+
+
+@pytest.mark.parametrize("permission, traces", [("READ", "READ"), ("NO_PERMISSIONS", "NO_PERMISSIONS"), ("EDIT", "READ")])
+def test_a_users_list_shows_the_stored_limit_beside_the_effective_level(admin, permission, traces):  # noqa: F811
+    path = KINDS["user"][0]
+    listed = f"{API}/users/{ALICE}/experiments"
+    row = lambda: next(r for r in admin.get(listed).json() if r["id"] == EXPERIMENT_ID)  # noqa: E731
+    assert row()["traces_limit"] is None
+    admin.post(path, json={"permission": permission, "traces_permission": traces})
+    assert (row()["traces_permission"], row()["traces_limit"]) == (traces, traces)
+    admin.patch(path, json={"permission": "MANAGE"})
+    assert (row()["traces_permission"], row()["traces_limit"]) == ("MANAGE", traces)
+
+
 def test_the_change_is_audited(grant, monkeypatch):
     from mlflow_oidc_auth.routers import _permission_routes
 

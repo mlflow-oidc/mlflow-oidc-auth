@@ -1,6 +1,5 @@
 import type {
   AnyPermissionItem,
-  GrantedPermission,
   PermissionLevel,
   PermissionType,
   TracesPermission,
@@ -16,44 +15,66 @@ export const TRACES_LABELS: Record<TracesPermission, string> = {
 const isTracesPermission = (value: string): value is TracesPermission =>
   Object.prototype.hasOwnProperty.call(TRACES_LABELS, value);
 
+/** The trace fields of a row; a row of anything but an experiment has none of them. */
+type TraceFields = Pick<AnyPermissionItem, "permission"> & {
+  /** On a grant's row the stored limit; on a row of a user's experiments the level that results. */
+  traces_permission?: string;
+  /** Only on a row of a user's experiments: the limit stored in the user's own grant, if any. */
+  traces_limit?: string | null;
+};
+
+const isEffective = (item: TraceFields) => item.traces_limit !== undefined;
+
+/** A value that is not a limit gives no traces on the server, so it reads as "No access" here. */
+const toLimit = (value: string): TracesPermission =>
+  isTracesPermission(value) ? value : "NO_PERMISSIONS";
+
+/** The limit a resulting level amounts to. */
+const limitBehind = (item: TraceFields, traces: string): TracesPermission =>
+  traces === (item.permission as string) ? "INHERIT" : toLimit(traces);
+
 /**
- * The trace limit of an experiment's row, or undefined for a row that has none (another resource).
- *
- * A grant's row carries its stored limit. A row of a user's experiments carries what the user may
- * do with the traces after any limit, which equals the permission when there is none. A value that
- * is neither gives no traces on the server, so it reads as "No access" here.
+ * The trace limit an edit form starts from, or undefined where there is none to set. It is the
+ * stored one. Where a user has no grant of their own, it is the limit behind what they have now.
  */
-export function traceLimitOf(
-  item: Pick<AnyPermissionItem, "permission"> & { traces_permission?: string },
-  isEffective = false,
-): TracesPermission | undefined {
+export function traceLimitOf(item: TraceFields): TracesPermission | undefined {
   const traces = item.traces_permission;
   if (traces === undefined) return undefined;
-  if (isEffective && traces === (item.permission as string)) return "INHERIT";
-  return isTracesPermission(traces) ? traces : "NO_PERMISSIONS";
+  if (item.traces_limit) return toLimit(item.traces_limit);
+  return isEffective(item) ? limitBehind(item, traces) : toLimit(traces);
 }
 
-/** The text of a "Traces" cell. */
-export function tracesText(
-  permission: GrantedPermission,
-  limit: TracesPermission | undefined,
-): string {
-  if (permission === "NO_PERMISSIONS") return TRACES_LABELS.NO_PERMISSIONS;
-  if (permission === "MANAGE" || limit === undefined)
-    return TRACES_LABELS.INHERIT;
-  return TRACES_LABELS[limit];
+/** The text of a "Traces" cell: what the grant, or the user, has on the traces. */
+export function tracesText(item: TraceFields): string {
+  const traces = item.traces_permission;
+  if (item.permission === "NO_PERMISSIONS") return TRACES_LABELS.NO_PERMISSIONS;
+  if (traces === undefined) return TRACES_LABELS.INHERIT;
+  if (isEffective(item)) return TRACES_LABELS[limitBehind(item, traces)];
+  // A single MANAGE grant is never limited, whatever limit it still stores.
+  return TRACES_LABELS[
+    item.permission === "MANAGE" ? "INHERIT" : toLimit(traces)
+  ];
 }
 
 /**
- * The trace limit to save with a permission: what the form shows, or undefined where it shows
- * none (another resource, or no access to the experiment at all), which leaves it unchanged.
+ * The trace limit to send with a permission, or undefined to send none, which leaves the stored
+ * limit of an existing grant as it is. Sent only where the form offers a choice.
+ *
+ * @param initial - For an existing grant, the limit the form started from: a limit nobody changed
+ * is not sent, so saving another field can never lift one that was set in the meantime.
  */
 export function traceLimitToSave(
   type: PermissionType,
   permission: PermissionLevel,
   limit: TracesPermission | undefined,
+  initial?: TracesPermission,
 ): TracesPermission | undefined {
-  if (type !== "experiments" || permission === "NO_PERMISSIONS")
+  if (
+    type !== "experiments" ||
+    permission === "NO_PERMISSIONS" ||
+    permission === "MANAGE" ||
+    limit === initial
+  )
     return undefined;
-  return permission === "MANAGE" && limit !== undefined ? "INHERIT" : limit;
+  return limit;
 }

@@ -4343,6 +4343,11 @@ export interface components {
              */
             permission: string;
             /**
+             * Traces Limit
+             * @description The limit stored in the user's own grant on the experiment; null when the user has none
+             */
+            traces_limit?: string | null;
+            /**
              * Traces Permission
              * @description What the user may do with the experiment's traces, after any limit in the deciding grant
              */

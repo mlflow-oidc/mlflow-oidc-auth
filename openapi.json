@@ -860,6 +860,18 @@
             "title": "Permission",
             "type": "string"
           },
+          "traces_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The limit stored in the user's own grant on the experiment; null when the user has none",
+            "title": "Traces Limit"
+          },
           "traces_permission": {
             "description": "What the user may do with the experiment's traces, after any limit in the deciding grant",
             "title": "Traces Permission",

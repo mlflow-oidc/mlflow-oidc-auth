@@ -96,13 +96,15 @@ describe("NormalPermissionsView", () => {
       kind: "user",
       id: "id1",
       traces_permission: "READ",
+      traces_limit: "READ",
     },
     {
       name: "item2",
       permission: "MANAGE",
       kind: "service-account",
       id: "id2",
-      traces_permission: "MANAGE",
+      traces_permission: "NO_PERMISSIONS",
+      traces_limit: null,
     },
     {
       name: "fallback",
@@ -110,6 +112,7 @@ describe("NormalPermissionsView", () => {
       kind: "fallback",
       id: "f1",
       traces_permission: "NO_PERMISSIONS",
+      traces_limit: null,
     },
   ];
 
@@ -525,23 +528,19 @@ describe("NormalPermissionsView", () => {
         entityName="user1"
       />,
     );
-    // The grants shown are what the user ends up with: READ with traces READ has no limit.
+    // What the user ends up with, a manager limited through another group included.
     const traces = screen
       .getAllByRole("row")
       .slice(1)
       .map((row) => row.children[2].textContent);
-    expect(traces).toEqual([
-      "Follows experiment",
-      "Follows experiment",
-      "No access",
-    ]);
+    expect(traces).toEqual(["Follows experiment", "No access", "No access"]);
 
     fireEvent.click(screen.getAllByTitle("Edit permission")[0]);
     fireEvent.change(screen.getByLabelText("Permission Level*"), {
       target: { value: "EDIT" },
     });
     fireEvent.change(screen.getByLabelText("Traces"), {
-      target: { value: "READ" },
+      target: { value: "NO_PERMISSIONS" },
     });
     fireEvent.click(screen.getByText("Ok"));
 
@@ -549,7 +548,7 @@ describe("NormalPermissionsView", () => {
     const [, request] = vi.mocked(httpModule.http).mock.calls[0];
     expect(JSON.parse(request?.body as string)).toEqual({
       permission: "EDIT",
-      traces_permission: "READ",
+      traces_permission: "NO_PERMISSIONS",
     });
   });
 

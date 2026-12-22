@@ -23,7 +23,7 @@ import { EntityListTable } from "../../../shared/components/entity-list-table";
 import PageStatus from "../../../shared/components/page/page-status";
 import { SearchInput } from "../../../shared/components/search-input";
 import { IconButton } from "../../../shared/components/icon-button";
-import { traceLimitOf, tracesText } from "../../../shared/utils/trace-limit";
+import { tracesText } from "../../../shared/utils/trace-limit";
 import { Button } from "../../../shared/components/button";
 import { faEdit, faTrash, faPlus } from "@fortawesome/free-solid-svg-icons";
 import type {
@@ -264,8 +264,7 @@ export const RegexPermissionsView = ({
       ? [
           {
             header: "Traces",
-            render: (item: PatternPermissionItem) =>
-              tracesText(item.permission, traceLimitOf(item)),
+            render: (item: PatternPermissionItem) => tracesText(item),
           },
         ]
       : []),

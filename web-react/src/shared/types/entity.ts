@@ -63,7 +63,12 @@ export type Granted<T extends { permission: string }> = Omit<
 
 /** A user's, group's or resource's grant: a name, a level and why it applies. */
 export type EntityPermission = Granted<Schemas["NamedPermissionSummary"]> &
-  Partial<Pick<Schemas["ExperimentUserPermission"], "traces_permission">>;
+  Partial<
+    Pick<
+      Schemas["ExperimentPermissionSummary"],
+      "traces_permission" | "traces_limit"
+    >
+  >;
 
 /** What an experiment grant allows on the experiment's traces. */
 export type TracesPermission = NonNullable<

@@ -25,8 +25,8 @@ interface EditPermissionModalProps {
     priority?: number,
     traces?: TracesPermission,
   ) => Promise<void>;
-  /** The item shows what the user ends up with, not the grant itself (a user's list of experiments). */
-  isEffective?: boolean;
+  /** Saving creates a grant: the item's permission comes from somewhere else (a group, a pattern). */
+  isNewGrant?: boolean;
   item: AnyPermissionItem | null;
   username: string;
   resourceId?: string;
@@ -43,7 +43,7 @@ export const EditPermissionModal: React.FC<EditPermissionModalProps> = ({
   resourceId,
   type,
   isLoading = false,
-  isEffective = false,
+  isNewGrant = false,
 }) => {
   // A permission that is not a known level starts unselected: defaulting it to READ would let
   // "Ok" silently overwrite the grant.
@@ -58,18 +58,22 @@ export const EditPermissionModal: React.FC<EditPermissionModalProps> = ({
   );
 
   // Undefined for anything but an experiment: the field is not shown.
-  const [traces, setTraces] = useState(() =>
-    item && type === "experiments"
-      ? traceLimitOf(item, isEffective)
-      : undefined,
+  const [initialTraces] = useState(() =>
+    item && type === "experiments" ? traceLimitOf(item) : undefined,
   );
+  const [traces, setTraces] = useState(initialTraces);
 
   if (!isOpen || !item) return null;
 
   const handleSave = async () => {
     if (selectedPermission === "") return;
     const isRegex = "regex" in item;
-    const limit = traceLimitToSave(type, selectedPermission, traces);
+    const limit = traceLimitToSave(
+      type,
+      selectedPermission,
+      traces,
+      isNewGrant ? undefined : initialTraces,
+    );
     await onSave(
       selectedPermission,
       isRegex ? regex : undefined,

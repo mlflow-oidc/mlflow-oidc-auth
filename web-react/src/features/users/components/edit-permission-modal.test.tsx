@@ -165,9 +165,47 @@ describe("EditPermissionModal", () => {
       ]);
     });
 
-    it("keeps the limit when only the level changes", async () => {
-      const onSave = open("READ", "NO_PERMISSIONS");
+    it("does not send a limit nobody changed, so saving cannot lift one set meanwhile", async () => {
+      const onSave = open("READ", "INHERIT");
       level("EDIT");
+      expect((await saved(onSave))[3]).toBeUndefined();
+    });
+
+    it.each([
+      ["READ", "READ", "READ"],
+      ["NO_PERMISSIONS", "NO_PERMISSIONS", "NO_PERMISSIONS"],
+      ["MANAGE", "MANAGE", "READ"],
+    ] as const)(
+      "shows and keeps the stored limit on a user's page: %s with traces %s, limit %s",
+      async (permission, effective, traces_limit) => {
+        const onSave = vi.fn();
+        render(
+          <EditPermissionModal
+            isOpen={true}
+            onClose={() => {}}
+            onSave={onSave}
+            item={{
+              id: "1",
+              name: "a",
+              permission,
+              kind: "user",
+              traces_permission: effective,
+              traces_limit,
+            }}
+            username="a"
+            type="experiments"
+          />,
+        );
+        level("EDIT");
+        expect(traces()).toHaveValue(traces_limit);
+        expect((await saved(onSave))[3]).toBeUndefined();
+      },
+    );
+
+    it("starts a new grant from what the user has now, and sends it", async () => {
+      const onSave = open("EDIT", "NO_PERMISSIONS", {
+        isNewGrant: true,
+      });
       expect((await saved(onSave))[3]).toBe("NO_PERMISSIONS");
     });
 
@@ -177,7 +215,7 @@ describe("EditPermissionModal", () => {
       expect(traces()).toBeDisabled();
       expect(traces()).toHaveValue("INHERIT");
       expect(traces()).toHaveAccessibleDescription(/cannot be limited/);
-      expect((await saved(onSave))[3]).toBe("INHERIT");
+      expect((await saved(onSave))[3]).toBeUndefined();
     });
 
     it("is hidden without access to the experiment, and then left unchanged", async () => {
@@ -192,11 +230,6 @@ describe("EditPermissionModal", () => {
       expect(offered()).toContain("Read only");
       fireEvent.change(traces(), { target: { value: "INHERIT" } });
       expect(offered()).not.toContain("Read only");
-    });
-
-    it("reads what a user ends up with as the limit behind it", () => {
-      open("EDIT", "EDIT", { isEffective: true });
-      expect(traces()).toHaveValue("INHERIT");
     });
 
     it("shows a value it does not know as no access, as the server treats it", () => {

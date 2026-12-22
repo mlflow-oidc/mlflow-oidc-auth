@@ -387,7 +387,8 @@ pattern) carries a **Traces** setting, `traces_permission` in the API:
 
 - **It only narrows.** Nobody gets the traces of an experiment they cannot read.
 - **`MANAGE` cannot be limited**, because a manager could remove the limit. The API refuses a limit on
-  a `MANAGE` grant. Administrators are never limited either.
+  a `MANAGE` grant. Administrators are never limited either. If one of a user's groups gives `MANAGE` and
+  another gives no access to traces, no access to traces wins, as it does for the permission itself.
 - **An update that leaves the setting out keeps it**, so a client that does not know it cannot reopen
   traces. A limit kept this way on a grant raised to `MANAGE` has no effect until it is lowered again.
 - **The limit comes from the [source](#permission-sources) that decides the experiment.** If several
@@ -404,7 +405,8 @@ pattern) carries a **Traces** setting, `traces_permission` in the API:
 
 > **Finish an upgrade before setting the first limit.** A server still on an older version ignores
 > limits. Downgrading the database below the release that added them turns every limited grant into
-> `NO_PERMISSIONS` on the whole experiment, rather than reopening its traces.
+> `NO_PERMISSIONS` on the whole experiment, rather than reopening its traces. `MANAGE` grants stay as
+> they are.
 
 ## Experiment-scoped GenAI routes
 

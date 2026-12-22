@@ -191,6 +191,8 @@ async def get_user_experiment_permissions(
         current_user_permissions = batch_resolve_experiment_permissions(current_username, all_experiments)
         list_experiments = [exp for exp in all_experiments if current_user_permissions[exp.experiment_id].permission.can_manage]
 
+    limits = {grant.experiment_id: grant.traces_permission for grant in store.list_experiment_permissions(username)}
+
     # Format experiment information with permissions (reuse pre-computed permissions)
     return [
         ExperimentPermissionSummary(
@@ -199,6 +201,7 @@ async def get_user_experiment_permissions(
             permission=experiment_permissions[exp.experiment_id].permission.name,
             kind=experiment_permissions[exp.experiment_id].kind,
             traces_permission=experiment_permissions[exp.experiment_id].trace_permission.name,
+            traces_limit=limits.get(exp.experiment_id),
         )
         for exp in list_experiments
     ]

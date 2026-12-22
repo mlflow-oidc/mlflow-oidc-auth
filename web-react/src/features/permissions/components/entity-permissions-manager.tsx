@@ -15,7 +15,7 @@ import { useAllUsers } from "../../../core/hooks/use-all-users";
 import { useAllServiceAccounts } from "../../../core/hooks/use-all-accounts";
 import { useAllGroups } from "../../../core/hooks/use-all-groups";
 import { nameOptions, userOptions } from "../../../shared/utils/picker-options";
-import { traceLimitOf, tracesText } from "../../../shared/utils/trace-limit";
+import { tracesText } from "../../../shared/utils/trace-limit";
 import { Button } from "../../../shared/components/button";
 import { GrantPermissionModal } from "./grant-permission-modal";
 import { GrantWorkspaceNotice } from "./grant-workspace-notice";
@@ -108,8 +108,7 @@ export function EntityPermissionsManager({
       ? [
           {
             header: "Traces",
-            render: (item: EntityPermission) =>
-              tracesText(item.permission, traceLimitOf(item)),
+            render: (item: EntityPermission) => tracesText(item),
           },
         ]
       : []),

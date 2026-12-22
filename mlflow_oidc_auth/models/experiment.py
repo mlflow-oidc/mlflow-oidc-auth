@@ -4,10 +4,10 @@ from pydantic import BaseModel, Field
 
 from mlflow_oidc_auth.models.group import GroupPermissionEntry
 from mlflow_oidc_auth.models.permission import UserPermission
-from mlflow_oidc_auth.models.trace_limit import TRACES_REQUEST, TRACES_STORED, TracesPermission
+from mlflow_oidc_auth.models.trace_limit import TRACES_STORED, TraceLimitBody
 
 
-class ExperimentPermission(BaseModel):
+class ExperimentPermission(TraceLimitBody):
     """
     Model for creating or updating an experiment permission.
 
@@ -18,10 +18,9 @@ class ExperimentPermission(BaseModel):
     """
 
     permission: str = Field(..., description="Permission level for the experiment")
-    traces_permission: Optional[TracesPermission] = Field(None, description=TRACES_REQUEST)
 
 
-class ExperimentRegexCreate(BaseModel):
+class ExperimentRegexCreate(TraceLimitBody):
     """
     Model for creating or updating a regex-based experiment permission.
 
@@ -38,7 +37,6 @@ class ExperimentRegexCreate(BaseModel):
     regex: str = Field(..., description="Regex pattern to match experiments")
     priority: int = Field(..., description="Priority of the permission rule")
     permission: str = Field(..., description="Permission level for matching experiments")
-    traces_permission: Optional[TracesPermission] = Field(None, description=TRACES_REQUEST)
 
 
 class ExperimentPermissionSummary(BaseModel):
@@ -62,6 +60,7 @@ class ExperimentPermissionSummary(BaseModel):
     permission: str = Field(..., description="The permission level")
     kind: str = Field(..., description="The kind of permission (direct, regex, etc.)")
     traces_permission: str = Field(..., description="What the user may do with the experiment's traces, after any limit in the deciding grant")
+    traces_limit: Optional[str] = Field(None, description="The limit stored in the user's own grant on the experiment; null when the user has none")
 
 
 class ExperimentSummary(BaseModel):
