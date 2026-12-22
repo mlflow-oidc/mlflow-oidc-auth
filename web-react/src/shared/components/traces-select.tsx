@@ -7,6 +7,8 @@ interface TracesSelectProps {
   /** The permission on the experiment chosen in the same form. */
   permission: PermissionLevel | "";
   value: TracesPermission;
+  /** The limit the grant had when the form opened. */
+  initial?: TracesPermission;
   onChange: (value: TracesPermission) => void;
 }
 
@@ -20,15 +22,19 @@ const HELP: Record<TracesPermission, string> = {
 export function TracesSelect({
   permission,
   value,
+  initial,
   onChange,
 }: TracesSelectProps) {
   const helpId = useId();
   if (permission === "NO_PERMISSIONS") return null;
 
   const isManager = permission === "MANAGE";
-  // With READ on the experiment, "Read only" changes nothing. It stays listed if it is what is set.
+  // With READ on the experiment, "Read only" changes nothing. It stays listed if the grant has it.
   const values = (Object.keys(TRACES_LABELS) as TracesPermission[]).filter(
-    (v) => v !== "READ" || permission !== "READ" || value === "READ",
+    (v) =>
+      v !== "READ" ||
+      permission !== "READ" ||
+      [value, initial].includes("READ"),
   );
   const shown = isManager ? "INHERIT" : value;
 
@@ -50,6 +56,10 @@ export function TracesSelect({
         {isManager
           ? "Managers can change permissions, so their access to traces cannot be limited."
           : HELP[shown]}
+        {isManager &&
+          initial !== undefined &&
+          initial !== "INHERIT" &&
+          ` The limit stored now, "${TRACES_LABELS[initial]}", applies again if the level is lowered.`}
         {shown !== "INHERIT" &&
           " Files, datasets and issues that contain copied trace text stay visible."}
       </p>

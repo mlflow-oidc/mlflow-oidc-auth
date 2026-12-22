@@ -387,8 +387,8 @@ pattern) carries a **Traces** setting, `traces_permission` in the API:
 
 - **It only narrows.** Nobody gets the traces of an experiment they cannot read.
 - **`MANAGE` cannot be limited**, because a manager could remove the limit. The API refuses a limit on
-  a `MANAGE` grant. Administrators are never limited either. If one of a user's groups gives `MANAGE` and
-  another gives no access to traces, no access to traces wins, as it does for the permission itself.
+  a `MANAGE` grant. Administrators are never limited either. Where one of a
+  user's groups gives `MANAGE`, a limit in another group does not apply.
 - **An update that leaves the setting out keeps it**, so a client that does not know it cannot reopen
   traces. A limit kept this way on a grant raised to `MANAGE` has no effect until it is lowered again.
 - **The limit comes from the [source](#permission-sources) that decides the experiment.** If several

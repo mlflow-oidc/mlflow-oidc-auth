@@ -29,9 +29,15 @@ const isEffective = (item: TraceFields) => item.traces_limit !== undefined;
 const toLimit = (value: string): TracesPermission =>
   isTracesPermission(value) ? value : "NO_PERMISSIONS";
 
-/** The limit a resulting level amounts to. */
-const limitBehind = (item: TraceFields, traces: string): TracesPermission =>
-  traces === (item.permission as string) ? "INHERIT" : toLimit(traces);
+/** The limit a resulting level amounts to. Traces have nothing to "use", so `USE` only reads them. */
+export const limitBehind = (
+  permission: string,
+  traces: string,
+  stored?: string | null,
+): TracesPermission => {
+  if (traces === permission && traces !== stored) return "INHERIT";
+  return toLimit(traces === "USE" ? "READ" : traces);
+};
 
 /**
  * The trace limit an edit form starts from, or undefined where there is none to set. It is the
@@ -41,7 +47,9 @@ export function traceLimitOf(item: TraceFields): TracesPermission | undefined {
   const traces = item.traces_permission;
   if (traces === undefined) return undefined;
   if (item.traces_limit) return toLimit(item.traces_limit);
-  return isEffective(item) ? limitBehind(item, traces) : toLimit(traces);
+  return isEffective(item)
+    ? limitBehind(item.permission, traces)
+    : toLimit(traces);
 }
 
 /** The text of a "Traces" cell: what the grant, or the user, has on the traces. */
@@ -49,7 +57,10 @@ export function tracesText(item: TraceFields): string {
   const traces = item.traces_permission;
   if (item.permission === "NO_PERMISSIONS") return TRACES_LABELS.NO_PERMISSIONS;
   if (traces === undefined) return TRACES_LABELS.INHERIT;
-  if (isEffective(item)) return TRACES_LABELS[limitBehind(item, traces)];
+  if (isEffective(item))
+    return TRACES_LABELS[
+      limitBehind(item.permission, traces, item.traces_limit)
+    ];
   // A single MANAGE grant is never limited, whatever limit it still stores.
   return TRACES_LABELS[
     item.permission === "MANAGE" ? "INHERIT" : toLimit(traces)

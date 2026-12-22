@@ -214,7 +214,9 @@ describe("EditPermissionModal", () => {
       level("MANAGE");
       expect(traces()).toBeDisabled();
       expect(traces()).toHaveValue("INHERIT");
-      expect(traces()).toHaveAccessibleDescription(/cannot be limited/);
+      expect(traces()).toHaveAccessibleDescription(
+        /cannot be limited.*"Read only", applies again/,
+      );
       expect((await saved(onSave))[3]).toBeUndefined();
     });
 
@@ -228,8 +230,14 @@ describe("EditPermissionModal", () => {
     it("offers Read only with READ just when it is what is set", () => {
       open("READ", "READ");
       expect(offered()).toContain("Read only");
+      // Still there after picking something else, so the change can be undone.
       fireEvent.change(traces(), { target: { value: "INHERIT" } });
-      expect(offered()).not.toContain("Read only");
+      expect(offered()).toContain("Read only");
+    });
+
+    it("does not offer Read only with READ otherwise", () => {
+      open("READ", "INHERIT");
+      expect(offered()).toEqual(["Follows experiment", "No access"]);
     });
 
     it("shows a value it does not know as no access, as the server treats it", () => {

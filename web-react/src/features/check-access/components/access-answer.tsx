@@ -1,3 +1,4 @@
+import { limitBehind, TRACES_LABELS } from "../../../shared/utils/trace-limit";
 import { useCallback } from "react";
 import { AppLink } from "../../../shared/components/app-link";
 import PageStatus from "../../../shared/components/page/page-status";
@@ -88,9 +89,7 @@ export function AccessAnswer({
   if (data.traces_permission && data.traces_permission !== data.permission) {
     facts.unshift([
       "Traces",
-      data.traces_permission === "NO_PERMISSIONS"
-        ? "No access"
-        : data.traces_permission,
+      TRACES_LABELS[limitBehind(data.permission, data.traces_permission)],
     ]);
   }
   if (workspaceReason) facts.push(["In that workspace", workspaceReason]);

@@ -224,11 +224,13 @@ export const NormalPermissionsView = ({
     setEditingItem(null);
   };
 
-  // The permission shown comes from elsewhere (a group, a pattern): saving adds a grant of its own.
-  const isNewGrant = (item: PermissionItem) =>
-    entityKind === "user"
-      ? item.kind !== "user" && item.kind !== "service-account"
-      : item.kind !== "group";
+  // The permission shown comes from elsewhere (a group, a pattern): saving adds a grant of its own,
+  // unless the user has one that another source outranks (an experiment's row says so).
+  const isNewGrant = (item: PermissionItem) => {
+    if (entityKind !== "user") return item.kind !== "group";
+    if (item.kind === "user" || item.kind === "service-account") return false;
+    return !("traces_limit" in item && item.traces_limit);
+  };
 
   const handleSavePermission = async (
     newPermission: PermissionLevel,
@@ -337,14 +339,8 @@ export const NormalPermissionsView = ({
     {
       header: "Actions",
       render: (item) => {
-        const isFallback = item.kind === "fallback";
-        const isTargetType =
-          entityKind === "user"
-            ? item.kind === "user" || item.kind === "service-account"
-            : item.kind === "group";
-        const isCreate = !isTargetType || isFallback;
+        const isCreate = isNewGrant(item);
         const editIcon = isCreate ? faPlus : faEdit;
-        const deleteDisabled = !isTargetType;
 
         return (
           <div className="flex space-x-2">
@@ -363,7 +359,7 @@ export const NormalPermissionsView = ({
               onClick={() => {
                 void handleRemovePermission(item);
               }}
-              disabled={deleteDisabled || !scope.canChange}
+              disabled={isCreate || !scope.canChange}
             />
           </div>
         );

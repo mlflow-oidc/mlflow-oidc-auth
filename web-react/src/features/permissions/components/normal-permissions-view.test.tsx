@@ -103,7 +103,7 @@ describe("NormalPermissionsView", () => {
       permission: "MANAGE",
       kind: "service-account",
       id: "id2",
-      traces_permission: "NO_PERMISSIONS",
+      traces_permission: "MANAGE",
       traces_limit: null,
     },
     {
@@ -528,12 +528,12 @@ describe("NormalPermissionsView", () => {
         entityName="user1"
       />,
     );
-    // What the user ends up with, a manager limited through another group included.
+    // What the user ends up with. item1 stores the limit READ, on READ.
     const traces = screen
       .getAllByRole("row")
       .slice(1)
       .map((row) => row.children[2].textContent);
-    expect(traces).toEqual(["Follows experiment", "No access", "No access"]);
+    expect(traces).toEqual(["Read only", "Follows experiment", "No access"]);
 
     fireEvent.click(screen.getAllByTitle("Edit permission")[0]);
     fireEvent.change(screen.getByLabelText("Permission Level*"), {
@@ -551,6 +551,53 @@ describe("NormalPermissionsView", () => {
       traces_permission: "NO_PERMISSIONS",
     });
   });
+
+  it.each([
+    ["Edit permission", "READ", "PATCH", { permission: "EDIT" }],
+    [
+      "Add permission",
+      null,
+      "POST",
+      { permission: "EDIT", traces_permission: "NO_PERMISSIONS" },
+    ],
+  ] as const)(
+    "offers %s when a pattern decides and the user's own limit is %s",
+    async (action, traces_limit, method, body) => {
+      vi.spyOn(useExpHooks, "useUserExperimentPermissions").mockReturnValue({
+        isLoading: false,
+        error: null,
+        refresh: mockRefresh,
+        permissions: [
+          {
+            name: "exp",
+            id: "7",
+            permission: "EDIT",
+            kind: "regex",
+            traces_permission: "NO_PERMISSIONS",
+            traces_limit,
+          },
+        ],
+      });
+      vi.spyOn(httpModule, "http").mockResolvedValue({} as Response);
+      render(
+        <NormalPermissionsView
+          type="experiments"
+          entityKind="user"
+          entityName="user1"
+        />,
+      );
+      const remove = screen.getByTitle("Remove permission");
+      if (method === "POST") expect(remove).toBeDisabled();
+      else expect(remove).toBeEnabled();
+      fireEvent.click(screen.getByTitle(action));
+      fireEvent.click(screen.getByText("Ok"));
+
+      await waitFor(() => expect(httpModule.http).toHaveBeenCalled());
+      const [, request] = vi.mocked(httpModule.http).mock.calls[0];
+      expect(request?.method).toBe(method);
+      expect(JSON.parse(request?.body as string)).toEqual(body);
+    },
+  );
 
   it("prefixes URL with basePath from runtime config", async () => {
     vi.mocked(getRuntimeConfig).mockResolvedValue({

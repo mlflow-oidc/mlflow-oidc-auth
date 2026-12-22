@@ -128,6 +128,7 @@ export const EditPermissionModal: React.FC<EditPermissionModalProps> = ({
         <TracesSelect
           permission={selectedPermission}
           value={traces}
+          initial={isNewGrant ? undefined : initialTraces}
           onChange={setTraces}
         />
       )}
