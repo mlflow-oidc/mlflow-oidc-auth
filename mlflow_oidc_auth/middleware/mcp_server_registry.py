@@ -124,23 +124,12 @@ def mcp_route_prefixes() -> tuple[str, ...]:
     """Every prefix the registry may be served under: the bare paths and the static-prefixed ones.
 
     MLflow mounts the registry at ``get_mcp_server_api_route_prefixes()``, which puts its static
-    prefix in front of both paths. On an MLflow without the registry the static prefix is applied
-    here the same way, so the match never depends on the installed version.
+    prefix in front of both paths.
     """
-    prefixes = list(MCP_SERVER_PREFIXES)
-    try:
-        from mlflow.server.mcp_server_api import get_mcp_server_api_route_prefixes
+    from mlflow.server.mcp_server_api import get_mcp_server_api_route_prefixes
 
-        prefixes.extend(get_mcp_server_api_route_prefixes())
-    except ImportError:
-        try:
-            from mlflow.server.handlers import _add_static_prefix
-
-            prefixes.extend(_add_static_prefix(p) for p in MCP_SERVER_PREFIXES)
-        except Exception:
-            logger.debug("Could not apply MLflow's static prefix to the MCP registry paths")
     # Longest first, so a static-prefixed mount is never mistaken for a bare one.
-    return tuple(sorted(set(prefixes), key=len, reverse=True))
+    return tuple(sorted({*MCP_SERVER_PREFIXES, *get_mcp_server_api_route_prefixes()}, key=len, reverse=True))
 
 
 def is_mcp_server_path(path: str) -> bool:

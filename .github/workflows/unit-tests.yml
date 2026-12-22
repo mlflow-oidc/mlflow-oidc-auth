@@ -80,7 +80,8 @@ jobs:
           yarn test:coverage
         working-directory: web-react
 
-  # The suite on the newest Python and on the declared floor (requires-python >= 3.11, #471): code using 3.12+
+  # The suite on the newest Python with the newest MLflow, and on both declared floors together, the
+  # oldest Python and the oldest MLflow of pyproject.toml. On Python (requires-python >= 3.11, #471): code using 3.12+
   # syntax or stdlib would pass 3.14 and then fail to import for a user on 3.11. Both run the whole suite,
   # hooks (the authz boundary) included, sharded the same way; `tox -e py` uses whichever Python
   # setup-python made active. The aggregator checks each version's shard reports.
@@ -131,6 +132,15 @@ jobs:
         if: matrix.python-version == '3.11' && matrix.shard == 0
         run: |
           python -c "import compileall, sys; sys.exit(0 if compileall.compile_dir('mlflow_oidc_auth', quiet=1) else 1)"
+      # pip installs the newest MLflow otherwise, and nothing here would test the oldest supported one.
+      - name: Hold MLflow at its floor
+        if: matrix.python-version == '3.11'
+        run: |
+          floor="$(python -c "import re, tomllib; deps = tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']; print(next(re.search(r'>=([0-9.]+)', d)[1] for d in deps if re.match(r'mlflow[<>=]', d)))")"
+          echo "mlflow==${floor}" > "${RUNNER_TEMP}/mlflow-floor.txt"
+          echo "MLFLOW_FLOOR=${floor}" >> "${GITHUB_ENV}"
+          # tox passes PIP_* on to the environments it creates.
+          echo "PIP_CONSTRAINT=${RUNNER_TEMP}/mlflow-floor.txt" >> "${GITHUB_ENV}"
       - name: Run tests
         env:
           MLFLOW_OIDC_TEST_POSTGRES_URI: postgresql+psycopg2://mlflow_oidc:mlflow_oidc@localhost:5432/mlflow_oidc_test
@@ -139,6 +149,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install tox
           tox -e py -- "--shard-count=${SHARD_COUNT}" "--shard-index=${SHARD_INDEX}" --shard-report=shard-report.json --junitxml=junit.xml
+      - name: Check which MLflow was tested
+        if: matrix.python-version == '3.11'
+        run: |
+          tested="$(.tox/py/bin/python -c "import importlib.metadata; print(importlib.metadata.version('mlflow'))")"
+          echo "tested MLflow ${tested}, floor ${MLFLOW_FLOOR}"
+          [ "${tested}" = "${MLFLOW_FLOOR}" ]
       - name: Upload shard report
         if: always()
         uses: actions/upload-artifact@v7

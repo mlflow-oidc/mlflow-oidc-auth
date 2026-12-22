@@ -946,27 +946,14 @@ class TestRoutePathConstants:
         assert GATEWAY_SECRETS_CONFIG in {str(rule) for rule in mlflow_flask_app.url_map.iter_rules()}
 
 
-class TestBudgetPolicyForwardCompat:
-    """Tests for Gateway Budget Policy forward-compatible imports."""
+class TestBudgetPolicy:
+    def test_budget_policy_routes_are_admin_only(self):
+        """Every budget policy RPC has a validator, and it refuses non-admins."""
+        from mlflow_oidc_auth.hooks.before_request import _BUDGET_POLICY_PROTOS, BEFORE_REQUEST_HANDLERS
 
-    def test_budget_policy_protos_list_exists(self):
-        """_BUDGET_POLICY_PROTOS should be a list (possibly empty if protos unavailable)."""
-        from mlflow_oidc_auth.hooks.before_request import _BUDGET_POLICY_PROTOS
-
-        assert isinstance(_BUDGET_POLICY_PROTOS, list)
-
-    def test_budget_policy_handlers_registered_if_protos_available(self):
-        """If budget policy protos exist, they should be in BEFORE_REQUEST_HANDLERS."""
-        from mlflow_oidc_auth.hooks.before_request import (
-            _BUDGET_POLICY_PROTOS,
-            BEFORE_REQUEST_HANDLERS,
-        )
-
+        assert len(_BUDGET_POLICY_PROTOS) == 6
         for proto in _BUDGET_POLICY_PROTOS:
-            assert proto in BEFORE_REQUEST_HANDLERS
-            # The handler should deny non-admins (always return False)
-            handler = BEFORE_REQUEST_HANDLERS[proto]
-            assert handler("any_user") is False
+            assert BEFORE_REQUEST_HANDLERS[proto]("any_user") is False
 
 
 class TestValidatorRouteCoverage:

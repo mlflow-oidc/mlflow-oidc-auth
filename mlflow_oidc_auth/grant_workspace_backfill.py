@@ -68,7 +68,7 @@ def _mlflow_resource_workspaces() -> Optional[Dict[str, Dict[str, Set[str]]]]:
     try:
         from mlflow.server.handlers import _get_model_registry_store, _get_tracking_store
         from mlflow.store.model_registry.dbmodels.models import SqlRegisteredModel
-        from mlflow.store.tracking.dbmodels.models import SqlGatewayEndpoint, SqlGatewayModelDefinition, SqlGatewaySecret
+        from mlflow.store.tracking.dbmodels.models import SqlGatewayEndpoint, SqlGatewayModelDefinition, SqlGatewaySecret, SqlMCPServer
 
         registry, tracking = _get_model_registry_store(), _get_tracking_store()
         found: Dict[str, Dict[str, Set[str]]] = {
@@ -92,17 +92,11 @@ def _mlflow_resource_workspaces() -> Optional[Dict[str, Dict[str, Set[str]]]]:
                 for workspace, name in session.query(model.workspace, column).all():
                     if name:
                         found[kind][name].add(workspace)
-            # MLflow 3.15+: the MCP server registry. Its grant tables are created with the workspace
-            # column already written, so they only hold unassigned rows if written by hand; older
-            # MLflow releases have no registry, and such rows are left with no candidate workspace.
-            try:
-                from mlflow.store.tracking.dbmodels.models import SqlMCPServer
-            except ImportError:
-                SqlMCPServer = None
-            if SqlMCPServer is not None:
-                for workspace, name in session.query(SqlMCPServer.workspace, SqlMCPServer.name).all():
-                    if name:
-                        found["mcp_server"][name].add(workspace)
+            # The MCP server registry. Its grant tables are created with the workspace column already
+            # written, so they only hold unassigned rows if written by hand.
+            for workspace, name in session.query(SqlMCPServer.workspace, SqlMCPServer.name).all():
+                if name:
+                    found["mcp_server"][name].add(workspace)
             # MLflow 3.18+: the skill registry, keyed here as its grants are (utils/skill_key.py). As
             # for MCP servers, its grant tables only hold unassigned rows if written by hand.
             try:

@@ -391,15 +391,11 @@ def fetch_all_skills() -> List[Dict[str, Any]]:
 def fetch_all_mcp_servers() -> List[Dict[str, Any]]:
     """Fetch every MCP server of the request's workspace from MLflow's MCP server registry.
 
-    The registry exists from MLflow 3.15; on an older MLflow there is nothing to list.
-
     Returns:
         One dictionary per server with ``name``, ``display_name``, ``description``, ``status``,
         ``latest_version`` and ``workspace``.
     """
     store = _get_tracking_store()
-    if not hasattr(store, "search_mcp_servers"):
-        return []
     servers: List[Dict[str, Any]] = []
     page_token = None
     while True:

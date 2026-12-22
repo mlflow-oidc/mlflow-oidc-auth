@@ -187,7 +187,8 @@ Plain `tox -e py` (and plain `pytest`) still runs everything in one process.
 
 The declared Python floor (3.11) has its own environment, `tox -e py311`. It is not in the default
 `envlist` (a bare `tox` would fail where 3.11 is not installed); CI runs it sharded the same way,
-and the aggregator checks its shard reports too.
+and the aggregator checks its shard reports too. Those jobs also hold MLflow at its declared floor (read from
+`pyproject.toml`), while the 3.14 jobs install the newest MLflow, so both ends of the supported range are tested.
 
 The final "Run Unit testing" job — the check name to gate on — passes only if the frontend job
 and every shard passed, and runs `scripts/ci/check_shards.py` to confirm the shards (3.14 and 3.11) collected the
