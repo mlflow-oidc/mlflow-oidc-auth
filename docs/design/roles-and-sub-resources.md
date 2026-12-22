@@ -1,6 +1,7 @@
 # Named roles and sub-resource permissions
 
-Status: proposal, for a decision. It answers issue #553 and changes no code. Statements about this
+Status: accepted by the maintainer on 2026-12-22, for the check access page and trace limits. Roles
+wait (decision 4). It answers issue #553 and changes no code. Statements about this
 plugin were checked against commit `898e4f89`, and statements about MLflow against MLflow 3.19.0
 (`mlflow/server/auth`).
 
@@ -22,19 +23,18 @@ Why this order:
 - **Roles save work but add no new ability.** Groups, group patterns and workspace rules already
   cover most of what roles do. Only repeating the same patterns for many groups remains.
 
-## Decisions for the maintainer
+## Decisions
 
-1. **Traces only?** Build a trace limit and leave every other sub-resource with its parent.
-   Recommended: yes.
-2. **What should a downgrade do with trace limits?** Dropping the columns would show the traces
-   again. Recommended: the downgrade first turns each limited grant into `NO_PERMISSIONS`, so
-   access is lost rather than gained.
-3. **May people with `MANAGE` on an experiment set trace limits, or only administrators?**
-   Recommended: `MANAGE` is enough, as for every other grant on the experiment.
-4. **Build roles now, or wait until a deployment asks?** Recommended: wait until the first two steps
-   are released, then build the small version described here.
-5. **May workspace managers define roles for their own workspace?** Recommended: not in the first
-   version. Pattern grants are administrator-only today, and a role is a set of patterns.
+Made by the maintainer on 2026-12-22:
+
+1. **Traces only.** A trace limit is built; every other sub-resource stays with its parent.
+2. **A downgrade takes access away rather than giving it.** Dropping the columns would show the
+   traces again, so the downgrade first turns each limited grant into `NO_PERMISSIONS`.
+3. **`MANAGE` on the experiment is enough to set a trace limit**, as for every other grant on it.
+4. **Roles wait** until the check access page and trace limits are released. Then the small version
+   described here is built.
+5. **Workspace managers cannot define roles in the first version.** Pattern grants are
+   administrator-only today, and a role is a set of patterns.
 
 ## What exists today
 
