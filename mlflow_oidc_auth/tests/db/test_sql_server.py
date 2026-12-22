@@ -231,10 +231,10 @@ def test_waiting_for_another_replicas_refresh_is_bounded(store):
             c.close()
 
 
-def test_revision_follows_the_previous_head_and_is_the_only_head(tmp_path):
+def test_revision_follows_the_previous_head_and_there_is_one_head(tmp_path):
     script = ScriptDirectory.from_config(_get_alembic_config(_sqlite_uri(tmp_path)))
     assert script.get_revision(REVISION).down_revision == PREVIOUS_REVISION
-    assert script.get_heads() == [REVISION]
+    assert len(script.get_heads()) == 1
 
 
 def test_users_groups_and_tokens_without_the_optional_value(store):

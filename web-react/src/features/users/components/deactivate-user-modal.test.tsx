@@ -8,6 +8,7 @@ const manualUser: UserDetails = {
   display_name: "Alice",
   is_admin: false,
   is_service_account: false,
+  can_create_workspaces: false,
   active: true,
   managed_by: "manual",
   service_account_source: null,

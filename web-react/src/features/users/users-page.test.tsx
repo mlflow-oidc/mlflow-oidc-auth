@@ -17,6 +17,11 @@ const mockUseAllUserDetails = vi.fn();
 const mockUseSearch = vi.fn();
 const mockUseUser = vi.fn();
 const mockShowToast = vi.fn();
+const mockRuntimeConfig = vi.fn(() => ({ workspaces_enabled: true }));
+
+vi.mock("../../shared/context/use-runtime-config", () => ({
+  useRuntimeConfig: () => mockRuntimeConfig(),
+}));
 
 // The non-admin view pages usernames through usePagedList; the mock serves
 // mockLegacyUsers' list and applies the search the way the server does.
@@ -64,6 +69,7 @@ vi.mock("../../core/services/user-service", async () => {
   return {
     ...actual,
     setUserActive: vi.fn(),
+    setCanCreateWorkspaces: vi.fn(),
   };
 });
 
@@ -120,6 +126,7 @@ const adminUser: UserDetails = {
   display_name: "Alice",
   is_admin: true,
   is_service_account: false,
+  can_create_workspaces: false,
   active: true,
   managed_by: "manual",
   service_account_source: null,
@@ -130,6 +137,7 @@ const scimUser: UserDetails = {
   display_name: "Bob",
   is_admin: false,
   is_service_account: false,
+  can_create_workspaces: false,
   active: true,
   managed_by: "scim",
   service_account_source: null,
@@ -140,6 +148,7 @@ const inactiveUser: UserDetails = {
   display_name: "Carol",
   is_admin: false,
   is_service_account: false,
+  can_create_workspaces: false,
   active: false,
   managed_by: "oidc:okta-prod",
   service_account_source: null,
@@ -150,6 +159,7 @@ const inactiveScimUser: UserDetails = {
   display_name: "Dave",
   is_admin: false,
   is_service_account: false,
+  can_create_workspaces: false,
   active: false,
   managed_by: "scim",
   service_account_source: null,
@@ -297,6 +307,80 @@ describe("UsersPage", () => {
       expect(
         screen.getByRole("button", { name: "Deactivate user" }),
       ).toBeInTheDocument();
+    });
+
+    describe("workspace creation", () => {
+      const updateLocalUser = vi.fn();
+      const creator = { ...scimUser, can_create_workspaces: true };
+      const show = (...users: UserDetails[]) => {
+        mockUseAllUserDetails.mockReturnValue({
+          isLoading: false,
+          error: null,
+          refresh: vi.fn(),
+          updateLocalUser,
+          users,
+        });
+        renderPage();
+      };
+
+      it.each([
+        [scimUser, "Let this user create workspaces", true],
+        [creator, "Stop letting this user create workspaces", false],
+      ])("toggles the option", async (user, title, allowed) => {
+        const updated = { ...user, can_create_workspaces: allowed };
+        vi.mocked(userService.setCanCreateWorkspaces).mockResolvedValue(
+          updated,
+        );
+        show(user);
+        expect(
+          screen.queryAllByLabelText("Can create workspaces"),
+        ).toHaveLength(allowed ? 0 : 1);
+
+        fireEvent.click(screen.getByTitle(title));
+
+        await waitFor(() => {
+          expect(updateLocalUser).toHaveBeenCalledWith(user.username, updated);
+        });
+        expect(userService.setCanCreateWorkspaces).toHaveBeenCalledWith(
+          user.username,
+          allowed,
+        );
+      });
+
+      it("shows a refusal and changes nothing", async () => {
+        vi.mocked(userService.setCanCreateWorkspaces).mockRejectedValue(
+          new Error("HTTP 404: User not found"),
+        );
+        show(scimUser);
+        fireEvent.click(screen.getByTitle("Let this user create workspaces"));
+        await waitFor(() => {
+          expect(mockShowToast).toHaveBeenCalledWith(
+            expect.any(String),
+            "error",
+          );
+        });
+        expect(updateLocalUser).not.toHaveBeenCalled();
+      });
+
+      it("offers no toggle for an administrator, who always may", () => {
+        show(adminUser);
+        expect(screen.getByLabelText("Can create workspaces")).toBeVisible();
+        expect(screen.queryByTitle(/create workspaces$/)).toHaveAttribute(
+          "aria-label",
+          "Can create workspaces",
+        );
+      });
+
+      it("is absent while workspaces are off", () => {
+        mockRuntimeConfig.mockReturnValueOnce({ workspaces_enabled: false });
+        show(creator);
+        expect(
+          screen.queryByTitle("Stop letting this user create workspaces"),
+        ).not.toBeInTheDocument();
+        expect(
+          screen.queryByText("Creates workspaces"),
+        ).not.toBeInTheDocument();
+      });
     });
 
     it("opens the sessions modal for a user", () => {

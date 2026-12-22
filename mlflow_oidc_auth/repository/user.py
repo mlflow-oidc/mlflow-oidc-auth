@@ -271,6 +271,28 @@ class UserRepository:
             user.service_account_source = source
             session.flush()
 
+    def set_can_create_workspaces(self, username: str, allowed: bool) -> bool:
+        """Let ``username`` create workspaces, or stop letting them (#539).
+
+        The option is this plugin's own, not an attribute a directory manages, so it does not go
+        through the ownership guard.
+
+        Returns:
+            Whether the option changed.
+
+        Raises:
+            MlflowException: ``RESOURCE_DOES_NOT_EXIST`` for an unknown user.
+        """
+        username = normalize_username(username)
+        with self._Session(read_only=False) as session:
+            user = session.query(SqlUser).filter(SqlUser.username == username).one_or_none()
+            if user is None:
+                raise MlflowException(f"User '{username}' not found", RESOURCE_DOES_NOT_EXIST)
+            changed = bool(user.can_create_workspaces) != allowed
+            user.can_create_workspaces = allowed
+            session.flush()
+            return changed
+
     def get_profile(self, username: str) -> User:
         """Fetch a lightweight user entity without loading permission relationships.
 
@@ -304,6 +326,8 @@ class UserRepository:
                         # How a service account signs in, checked on every authenticated request:
                         # same row, same statement.
                         SqlUser.service_account_source,
+                        # For the UI's "Create Workspace" button and the creation check: same row again.
+                        SqlUser.can_create_workspaces,
                     ),
                     selectinload(SqlUser.groups).load_only(SqlGroup.id, SqlGroup.group_name),
                     # The User entity below is built by hand with these lists hardcoded to [],
@@ -332,6 +356,7 @@ class UserRepository:
                 active=u.active,
                 managed_by=u.managed_by,
                 service_account_source=u.service_account_source,
+                can_create_workspaces=bool(u.can_create_workspaces),
                 experiment_permissions=[],
                 registered_model_permissions=[],
                 scorer_permissions=[],

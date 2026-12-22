@@ -28,6 +28,7 @@ class User:
         active: bool = True,
         managed_by: str = "manual",
         service_account_source: str | None = None,
+        can_create_workspaces: bool = False,
     ):
         # Provide sensible defaults so tests can construct User with partial data.
         # ``active`` defaults True and ``managed_by`` to "manual" to match the #333 backfill:
@@ -48,6 +49,7 @@ class User:
         self._active = active
         self._managed_by = managed_by
         self._service_account_source = service_account_source
+        self._can_create_workspaces = can_create_workspaces
 
     @property
     def id(self):
@@ -151,6 +153,11 @@ class User:
     def service_account_source(self) -> str | None:
         """How a service account signs in: ``internal`` (tokens this plugin issues) or a provider id. None for a person."""
         return self._service_account_source
+
+    @property
+    def can_create_workspaces(self) -> bool:
+        """Whether an administrator lets this user create workspaces (#539). Administrators may whatever this says."""
+        return self._can_create_workspaces
 
     @groups.setter
     def groups(self, groups):

@@ -10,6 +10,7 @@ describe("UserDetailsCard", () => {
     display_name: "Test User",
     is_admin: true,
     is_service_account: false,
+    can_create_workspaces: false,
     groups: [
       { id: 1, group_name: "group1" },
       { id: 2, group_name: "group2" },
@@ -32,6 +33,7 @@ describe("UserDetailsCard", () => {
       display_name: "",
       is_admin: false,
       is_service_account: false,
+      can_create_workspaces: false,
       groups: [],
     };
     const { getByText, queryByText } = render(

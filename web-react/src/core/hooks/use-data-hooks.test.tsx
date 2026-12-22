@@ -51,6 +51,7 @@ describe("Core Data Hooks", () => {
         groups: [],
         id: 1,
         is_service_account: false,
+        can_create_workspaces: false,
       };
       vi.spyOn(userService, "fetchCurrentUser").mockResolvedValue(mockUser);
 

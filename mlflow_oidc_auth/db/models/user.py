@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, func, text, true
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, false, func, text, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from mlflow_oidc_auth.db.models._base import Base
@@ -30,6 +30,8 @@ class SqlUser(Base):
     # tokens this plugin issues — or the id of the one provider whose tokens it accepts. None for
     # a person's account.
     service_account_source: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # Whether an administrator lets this user create workspaces (#539). Administrators always may.
+    can_create_workspaces: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false(), default=False)
     # Nullable at the DB level: they are added to an existing table, and SQLite refuses
     # ADD COLUMN with a non-constant default once the table has rows. The migration backfills
     # existing rows; ``default`` populates new ones.
@@ -63,6 +65,7 @@ class SqlUser(Base):
             active=self.active,
             managed_by=self.managed_by,
             service_account_source=self.service_account_source,
+            can_create_workspaces=self.can_create_workspaces,
             experiment_permissions=[p.to_mlflow_entity() for p in self.experiment_permissions],
             registered_model_permissions=[p.to_mlflow_entity() for p in self.registered_model_permissions],
             scorer_permissions=[p.to_mlflow_entity() for p in self.scorer_permissions],

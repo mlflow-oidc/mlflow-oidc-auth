@@ -34,6 +34,7 @@ class TestUserDetails:
             "active": True,
             "managed_by": "manual",
             "service_account_source": None,
+            "can_create_workspaces": False,
         }
         assert rows[ADMIN]["is_admin"] is True
         assert rows["svc-bot"]["is_service_account"] is True
@@ -91,6 +92,7 @@ class TestSetActive:
             "active": False,
             "managed_by": "manual",
             "service_account_source": None,
+            "can_create_workspaces": False,
         }
         assert client.get(PROTECTED).status_code == 401, "the live session is revoked"
         assert client.get(PROTECTED, headers=bob).status_code == 401, "the token is revoked"

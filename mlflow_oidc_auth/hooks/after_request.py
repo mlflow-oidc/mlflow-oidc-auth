@@ -924,8 +924,9 @@ def _auto_grant_workspace_manage_permission(resp: Response) -> None:
     auth_context = get_auth_context()
     try:
         store.create_workspace_permission(workspace_name, auth_context.username, MANAGE.name)
-    except Exception:
-        get_logger().warning("Failed to auto-grant MANAGE on workspace for user")
+    except Exception as exc:
+        # The workspace exists, so its creator cannot simply try again: an administrator has to grant it.
+        get_logger().error("Workspace %r was created, but MANAGE could not be granted to %r (%s)", workspace_name, auth_context.username, type(exc).__name__)
     flush_workspace_cache()
 
 

@@ -86,6 +86,7 @@ describe("CreateWorkspaceModal", () => {
         isOpen={true}
         onClose={mockOnClose}
         onSuccess={mockOnSuccess}
+        canSetStorage
       />,
     );
 
@@ -101,6 +102,7 @@ describe("CreateWorkspaceModal", () => {
         isOpen={true}
         onClose={mockOnClose}
         onSuccess={mockOnSuccess}
+        canSetStorage
       />,
     );
 
@@ -118,6 +120,7 @@ describe("CreateWorkspaceModal", () => {
         isOpen={true}
         onClose={mockOnClose}
         onSuccess={mockOnSuccess}
+        canSetStorage
       />,
     );
 
@@ -134,6 +137,7 @@ describe("CreateWorkspaceModal", () => {
         isOpen={true}
         onClose={mockOnClose}
         onSuccess={mockOnSuccess}
+        canSetStorage
       />,
     );
 
@@ -160,6 +164,7 @@ describe("CreateWorkspaceModal", () => {
         isOpen={true}
         onClose={mockOnClose}
         onSuccess={mockOnSuccess}
+        canSetStorage
       />,
     );
 
@@ -199,6 +204,7 @@ describe("CreateWorkspaceModal", () => {
         isOpen={true}
         onClose={mockOnClose}
         onSuccess={mockOnSuccess}
+        canSetStorage
       />,
     );
 
@@ -234,6 +240,7 @@ describe("CreateWorkspaceModal", () => {
         isOpen={true}
         onClose={mockOnClose}
         onSuccess={mockOnSuccess}
+        canSetStorage
       />,
     );
 
@@ -250,12 +257,45 @@ describe("CreateWorkspaceModal", () => {
     });
   });
 
+  it("offers no storage field without canSetStorage, and explains a refusal", async () => {
+    const mockCreateWorkspace = vi.spyOn(
+      workspaceServiceModule,
+      "createWorkspace",
+    );
+    mockCreateWorkspace.mockRejectedValue(new Error("HTTP 403: Forbidden"));
+
+    render(
+      <CreateWorkspaceModal
+        isOpen={true}
+        onClose={mockOnClose}
+        onSuccess={mockOnSuccess}
+        canSetStorage={false}
+      />,
+    );
+
+    expect(
+      screen.queryByLabelText("Default Artifact Root"),
+    ).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Name*"), {
+      target: { value: "finance" },
+    });
+    fireEvent.submit(screen.getByRole("form"));
+
+    await waitFor(() => {
+      expect(mockShowToast).toHaveBeenCalledWith(
+        "You may not create this workspace. Its name may be taken or reserved: ask an administrator.",
+        "error",
+      );
+    });
+  });
+
   it("calls onClose when Cancel is clicked", () => {
     render(
       <CreateWorkspaceModal
         isOpen={true}
         onClose={mockOnClose}
         onSuccess={mockOnSuccess}
+        canSetStorage
       />,
     );
 

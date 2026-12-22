@@ -555,6 +555,10 @@ class SqlAlchemyStore:
         """Record how service account ``username`` signs in (see utils/service_accounts.py)."""
         self.user_repo.set_service_account_source(username, source)
 
+    def set_can_create_workspaces(self, username: str, allowed: bool) -> bool:
+        """Let a user create workspaces, or stop letting them (#539). Returns whether it changed."""
+        return self.user_repo.set_can_create_workspaces(username, allowed)
+
     def create_auth_session(self, username: str, expires_at, provider_id: Optional[str] = None, encrypted_tokens: Optional[str] = None) -> str:
         """Open a server-side session and return its opaque id (issue #310).
 
@@ -1954,6 +1958,7 @@ class SqlAlchemyStore:
             "active": bool(row.active),
             "managed_by": row.managed_by,
             "service_account_source": row.service_account_source,
+            "can_create_workspaces": bool(row.can_create_workspaces),
             "external_id": row.external_id,
             "created_at": row.created_at,
             "updated_at": row.updated_at,
@@ -1980,8 +1985,8 @@ class SqlAlchemyStore:
 
         Returns:
             ``(total, rows)`` where each row has ``username``, ``display_name``, ``is_admin``,
-            ``is_service_account``, ``active``, ``managed_by``, ``external_id``, ``created_at``
-            and ``updated_at``.
+            ``is_service_account``, ``active``, ``managed_by``, ``service_account_source``,
+            ``can_create_workspaces``, ``external_id``, ``created_at`` and ``updated_at``.
         """
         from mlflow_oidc_auth.db.models import SqlUser
         from mlflow_oidc_auth.repository.user import normalize_username
@@ -1994,6 +1999,7 @@ class SqlAlchemyStore:
             SqlUser.active,
             SqlUser.managed_by,
             SqlUser.service_account_source,
+            SqlUser.can_create_workspaces,
             SqlUser.external_id,
             SqlUser.created_at,
             SqlUser.updated_at,

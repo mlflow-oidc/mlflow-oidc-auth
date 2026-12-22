@@ -139,6 +139,7 @@ def _user_details(stack, mock_store):
             "active": True,
             "managed_by": "manual",
             "service_account_source": None,
+            "can_create_workspaces": False,
             "id": i,
         }
         for i, n in enumerate(NAMES)

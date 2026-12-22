@@ -10,12 +10,15 @@ interface CreateWorkspaceModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
+  /** Only administrators choose where a workspace stores its data; the server refuses it from others. */
+  canSetStorage: boolean;
 }
 
 export const CreateWorkspaceModal: React.FC<CreateWorkspaceModalProps> = ({
   isOpen,
   onClose,
   onSuccess,
+  canSetStorage,
 }) => {
   const { showToast } = useToast();
   const [name, setName] = useState("");
@@ -48,14 +51,24 @@ export const CreateWorkspaceModal: React.FC<CreateWorkspaceModalProps> = ({
       await createWorkspace({
         name: trimmedName,
         description: trimmedDescription || undefined,
-        default_artifact_root: trimmedArtifactRoot || undefined,
+        default_artifact_root:
+          (canSetStorage && trimmedArtifactRoot) || undefined,
       });
       showToast("Workspace created successfully", "success");
       onSuccess();
       onClose();
     } catch (err) {
       console.error("Failed to create workspace:", err);
-      showToast("Failed to create workspace", "error");
+      const refused =
+        !canSetStorage &&
+        err instanceof Error &&
+        err.message.startsWith("HTTP 403");
+      showToast(
+        refused
+          ? "You may not create this workspace. Its name may be taken or reserved: ask an administrator."
+          : "Failed to create workspace",
+        "error",
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -88,14 +101,16 @@ export const CreateWorkspaceModal: React.FC<CreateWorkspaceModalProps> = ({
             placeholder="Optional description"
             containerClassName="mt-2"
           />
-          <Input
-            id="workspace-artifact-root"
-            label="Default Artifact Root"
-            value={artifactRoot}
-            onChange={(e) => setArtifactRoot(e.target.value)}
-            placeholder="e.g. s3://team-artifacts"
-            containerClassName="mt-2"
-          />
+          {canSetStorage && (
+            <Input
+              id="workspace-artifact-root"
+              label="Default Artifact Root"
+              value={artifactRoot}
+              onChange={(e) => setArtifactRoot(e.target.value)}
+              placeholder="e.g. s3://team-artifacts"
+              containerClassName="mt-2"
+            />
+          )}
           <div className="flex justify-end space-x-3 mt-6">
             <Button variant="ghost" onClick={onClose}>
               Cancel

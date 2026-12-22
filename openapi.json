@@ -318,6 +318,12 @@
       "CurrentUserProfile": {
         "description": "Lightweight current-user profile.\n\nThis model intentionally excludes permission collections to keep the payload\nsmall and avoid heavy DB loads on common UI calls.",
         "properties": {
+          "can_create_workspaces": {
+            "default": false,
+            "description": "Whether an administrator lets the user create workspaces; administrators always may",
+            "title": "Can Create Workspaces",
+            "type": "boolean"
+          },
           "display_name": {
             "description": "Display name",
             "title": "Display Name",
@@ -358,7 +364,8 @@
           "id",
           "is_admin",
           "is_service_account",
-          "username"
+          "username",
+          "can_create_workspaces"
         ],
         "title": "CurrentUserProfile",
         "type": "object"
@@ -3663,6 +3670,11 @@
             "title": "Active",
             "type": "boolean"
           },
+          "can_create_workspaces": {
+            "description": "Whether an administrator lets the user create workspaces; administrators always may",
+            "title": "Can Create Workspaces",
+            "type": "boolean"
+          },
           "display_name": {
             "title": "Display Name",
             "type": "string"
@@ -3704,7 +3716,8 @@
           "is_service_account",
           "active",
           "managed_by",
-          "service_account_source"
+          "service_account_source",
+          "can_create_workspaces"
         ],
         "title": "UserDetail",
         "type": "object"
@@ -4527,6 +4540,21 @@
           }
         },
         "title": "WebhookUpdateRequest",
+        "type": "object"
+      },
+      "WorkspaceCreatorRequest": {
+        "description": "``PUT /users/{username}/can-create-workspaces``.",
+        "properties": {
+          "can_create_workspaces": {
+            "description": "Whether the user may create workspaces",
+            "title": "Can Create Workspaces",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "can_create_workspaces"
+        ],
+        "title": "WorkspaceCreatorRequest",
         "type": "object"
       },
       "WorkspaceGroupPermissionRequest": {
@@ -18233,6 +18261,65 @@
           }
         },
         "summary": "Activate or deactivate a user",
+        "tags": [
+          "users"
+        ]
+      }
+    },
+    "/api/2.0/mlflow/users/{username}/can-create-workspaces": {
+      "put": {
+        "description": "Lets a user who is not an administrator create workspaces, or stops letting them. They get MANAGE on the workspaces they create and nothing on any other. Turning it off keeps their grants. Admins only.",
+        "operationId": "set_can_create_workspaces_api_2_0_mlflow_users__username__can_create_workspaces_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "username",
+            "required": true,
+            "schema": {
+              "title": "Username",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceCreatorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "Forbidden - Insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Let a user create workspaces",
         "tags": [
           "users"
         ]
