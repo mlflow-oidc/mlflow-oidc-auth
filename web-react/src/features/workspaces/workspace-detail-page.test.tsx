@@ -6,7 +6,6 @@ import WorkspaceDetailPage from "./workspace-detail-page";
 import type {
   WorkspaceUserPermission,
   WorkspaceGroupPermission,
-  PermissionLevel,
 } from "../../shared/types/entity";
 import type { Mock } from "vitest";
 
@@ -282,12 +281,12 @@ describe("WorkspaceDetailPage", () => {
         {
           workspace: "test-workspace",
           username: "alice",
-          permission: "MANAGE" as PermissionLevel,
+          permission: "MANAGE",
         },
         {
           workspace: "test-workspace",
           username: "bob",
-          permission: "READ" as PermissionLevel,
+          permission: "READ",
         },
       ],
       isLoading: false,
@@ -310,12 +309,12 @@ describe("WorkspaceDetailPage", () => {
         {
           workspace: "test-workspace",
           group_name: "admins",
-          permission: "MANAGE" as PermissionLevel,
+          permission: "MANAGE",
         },
         {
           workspace: "test-workspace",
           group_name: "viewers",
-          permission: "READ" as PermissionLevel,
+          permission: "READ",
         },
       ],
       isLoading: false,
@@ -390,7 +389,7 @@ describe("WorkspaceDetailPage", () => {
         {
           workspace: "test-workspace",
           username: "alice",
-          permission: "MANAGE" as PermissionLevel,
+          permission: "MANAGE",
         },
       ],
       isLoading: false,
@@ -532,7 +531,7 @@ describe("WorkspaceDetailPage", () => {
         {
           workspace: "test-workspace",
           username: "admin",
-          permission: "READ" as PermissionLevel,
+          permission: "READ",
         },
       ],
       isLoading: false,
@@ -554,7 +553,7 @@ describe("WorkspaceDetailPage", () => {
         {
           workspace: "test-workspace",
           username: "admin",
-          permission: "MANAGE" as PermissionLevel,
+          permission: "MANAGE",
         },
       ],
       isLoading: false,
@@ -584,7 +583,7 @@ describe("WorkspaceDetailPage", () => {
         {
           workspace: "test-workspace",
           group_name: "team-alpha",
-          permission: "MANAGE" as PermissionLevel,
+          permission: "MANAGE",
         },
       ],
       isLoading: false,
@@ -612,7 +611,7 @@ describe("WorkspaceDetailPage", () => {
         {
           workspace: "test-workspace",
           username: "admin",
-          permission: "MANAGE" as PermissionLevel,
+          permission: "MANAGE",
         },
       ],
       isLoading: false,

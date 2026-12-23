@@ -124,7 +124,7 @@ describe("ScimPage", () => {
     vi.spyOn(useToastModule, "useToast").mockReturnValue({
       showToast: mockShowToast,
       removeToast: vi.fn(),
-    } as unknown as ReturnType<typeof useToastModule.useToast>);
+    });
   });
 
   it("renders the provisioning endpoint and the tokens table", () => {

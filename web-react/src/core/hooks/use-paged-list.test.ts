@@ -19,7 +19,7 @@ describe("usePagedList", () => {
     _resetPageSizeForTests();
     vi.spyOn(useAuthModule, "useAuth").mockReturnValue({
       isAuthenticated: true,
-    } as ReturnType<typeof useAuthModule.useAuth>);
+    });
     vi.spyOn(workspaceContext, "useSelectedWorkspace").mockReturnValue(null);
   });
 

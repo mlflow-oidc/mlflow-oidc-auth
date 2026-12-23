@@ -141,7 +141,7 @@ describe("ServiceAccountsPage", () => {
     vi.spyOn(useToastModule, "useToast").mockReturnValue({
       showToast: mockShowToast,
       removeToast: vi.fn(),
-    } as unknown as ReturnType<typeof useToastModule.useToast>);
+    });
 
     vi.spyOn(useSearchModule, "useSearch").mockReturnValue({
       searchTerm: "",
@@ -149,7 +149,7 @@ describe("ServiceAccountsPage", () => {
       handleInputChange: vi.fn(),
       handleSearchSubmit: vi.fn(),
       handleClearSearch: vi.fn(),
-    } as unknown as ReturnType<typeof useSearchModule.useSearch>);
+    });
   });
 
   it("renders correctly", () => {
@@ -164,7 +164,7 @@ describe("ServiceAccountsPage", () => {
       handleInputChange: vi.fn(),
       handleSearchSubmit: vi.fn(),
       handleClearSearch: vi.fn(),
-    } as unknown as ReturnType<typeof useSearchModule.useSearch>);
+    });
 
     renderPage();
     expect(usePagedListModule.usePagedList).toHaveBeenCalledWith(

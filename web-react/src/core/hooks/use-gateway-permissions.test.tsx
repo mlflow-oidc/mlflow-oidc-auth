@@ -29,8 +29,6 @@ import { useGroupGatewayModelPatternPermissions } from "./use-group-gateway-mode
 // Import fetchers to mock
 import * as gatewayService from "../services/gateway-service";
 
-import type { UseAuthResult } from "./use-auth";
-
 vi.mock("./use-auth");
 vi.mock("../services/gateway-service");
 
@@ -41,7 +39,7 @@ describe("Gateway Permission Hooks", () => {
     vi.clearAllMocks();
     vi.spyOn(useAuthModule, "useAuth").mockReturnValue({
       isAuthenticated: true,
-    } as UseAuthResult);
+    });
   });
 
   const testHook = <

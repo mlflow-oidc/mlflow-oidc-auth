@@ -3,7 +3,6 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { useScimStatus } from "./use-scim-status";
 import * as service from "../services/scim-activity-service";
 import * as useAuthModule from "../../../core/hooks/use-auth";
-import type { UseAuthResult } from "../../../core/hooks/use-auth";
 import * as workspaceContext from "../../../shared/context/use-workspace";
 import type { ScimProvisioningStatus } from "../../../shared/types/scim";
 
@@ -30,7 +29,7 @@ describe("useScimStatus", () => {
     vi.clearAllMocks();
     vi.spyOn(useAuthModule, "useAuth").mockReturnValue({
       isAuthenticated: true,
-    } as UseAuthResult);
+    });
     vi.spyOn(workspaceContext, "useSelectedWorkspace").mockReturnValue(
       "default",
     );

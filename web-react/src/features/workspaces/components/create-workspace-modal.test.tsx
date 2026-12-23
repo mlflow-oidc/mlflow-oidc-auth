@@ -77,7 +77,7 @@ describe("CreateWorkspaceModal", () => {
     vi.spyOn(useToastModule, "useToast").mockReturnValue({
       showToast: mockShowToast,
       removeToast: vi.fn(),
-    } as unknown as ReturnType<typeof useToastModule.useToast>);
+    });
   });
 
   it("renders correctly when open", () => {

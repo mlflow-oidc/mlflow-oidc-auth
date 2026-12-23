@@ -8,6 +8,7 @@ flexible deployment across different environments (AWS, Azure, Kubernetes, local
 
 import os
 import sys
+from importlib import import_module
 from importlib.metadata import entry_points
 from typing import Any
 
@@ -16,6 +17,15 @@ from mlflow_oidc_auth.config_providers.env_provider import EnvProvider
 from mlflow_oidc_auth.logger import get_logger
 
 logger = get_logger()
+
+#: The built-in providers whose dependencies are optional, as (module, class).
+_OPTIONAL_PROVIDERS = (
+    ("aws_secrets_provider", "AWSSecretsManagerProvider"),
+    ("aws_parameter_store_provider", "AWSParameterStoreProvider"),
+    ("azure_keyvault_provider", "AzureKeyVaultProvider"),
+    ("vault_provider", "HashiCorpVaultProvider"),
+    ("kubernetes_provider", "KubernetesSecretsProvider"),
+)
 
 _TRUE_VALUES = ("true", "1", "t")
 _FALSE_VALUES = ("false", "0", "f", "no", "off", "n")
@@ -118,51 +128,13 @@ class ConfigManager:
             List of instantiated provider objects.
         """
         providers: list[ConfigProvider] = []
-
-        # AWS Secrets Manager
-        try:
-            from mlflow_oidc_auth.config_providers.aws_secrets_provider import AWSSecretsManagerProvider
-
-            providers.append(AWSSecretsManagerProvider())
-        except ImportError:
-            # Optional dependency (boto3) not installed; provider is simply not offered.
-            pass
-
-        # AWS Parameter Store
-        try:
-            from mlflow_oidc_auth.config_providers.aws_parameter_store_provider import AWSParameterStoreProvider
-
-            providers.append(AWSParameterStoreProvider())
-        except ImportError:
-            # Optional dependency (boto3) not installed; provider is simply not offered.
-            pass
-
-        # Azure Key Vault
-        try:
-            from mlflow_oidc_auth.config_providers.azure_keyvault_provider import AzureKeyVaultProvider
-
-            providers.append(AzureKeyVaultProvider())
-        except ImportError:
-            # Optional dependency (azure-keyvault-secrets) not installed; provider is simply not offered.
-            pass
-
-        # HashiCorp Vault
-        try:
-            from mlflow_oidc_auth.config_providers.vault_provider import HashiCorpVaultProvider
-
-            providers.append(HashiCorpVaultProvider())
-        except ImportError:
-            # Optional dependency (hvac) not installed; provider is simply not offered.
-            pass
-
-        # Kubernetes Secrets
-        try:
-            from mlflow_oidc_auth.config_providers.kubernetes_provider import KubernetesSecretsProvider
-
-            providers.append(KubernetesSecretsProvider())
-        except ImportError:
-            # Provider module unavailable in this environment; provider is simply not offered.
-            pass
+        for module, name in _OPTIONAL_PROVIDERS:
+            try:
+                provider_class = getattr(import_module(f"mlflow_oidc_auth.config_providers.{module}"), name)
+                providers.append(provider_class())
+            except ImportError:
+                # The provider's optional dependency is not installed; it is simply not offered.
+                continue
 
         # Environment variables (always included as fallback)
         providers.append(EnvProvider())

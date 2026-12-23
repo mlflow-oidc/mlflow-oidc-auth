@@ -21,7 +21,7 @@ describe("CreateScimTokenModal", () => {
     vi.spyOn(useToastModule, "useToast").mockReturnValue({
       showToast: vi.fn(),
       removeToast: vi.fn(),
-    } as unknown as ReturnType<typeof useToastModule.useToast>);
+    });
   });
 
   afterEach(() => {

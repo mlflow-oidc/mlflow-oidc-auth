@@ -52,8 +52,7 @@ function paginatingBackend(sendTotal = true) {
 }
 
 const lastQuery = (): Query =>
-  (vi.mocked(apiUtils.requestWithHeaders).mock.lastCall?.[1]?.queryParams ??
-    {}) as Query;
+  vi.mocked(apiUtils.requestWithHeaders).mock.lastCall?.[1]?.queryParams ?? {};
 
 const renderPage = () =>
   render(
@@ -69,7 +68,7 @@ describe("ExperimentsPage server-side pagination", () => {
     _resetPageSizeForTests();
     vi.spyOn(useAuthModule, "useAuth").mockReturnValue({
       isAuthenticated: true,
-    } as ReturnType<typeof useAuthModule.useAuth>);
+    });
     vi.spyOn(workspaceContext, "useSelectedWorkspace").mockReturnValue(null);
   });
 

@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook, waitFor } from "@testing-library/react";
 import * as useAuthModule from "./use-auth";
-import type { UseAuthResult } from "./use-auth";
 import * as skillService from "../services/skill-service";
 import { useSkillUserPermissions } from "./use-skill-user-permissions";
 import { useSkillGroupPermissions } from "./use-skill-group-permissions";
@@ -47,7 +46,7 @@ describe("skill permission hooks", () => {
     vi.clearAllMocks();
     vi.spyOn(useAuthModule, "useAuth").mockReturnValue({
       isAuthenticated: true,
-    } as UseAuthResult);
+    });
   });
 
   describe.each(cases)("$label", ({ useRun, fetcher }) => {

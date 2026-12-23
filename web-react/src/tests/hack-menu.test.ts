@@ -7,7 +7,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import menuHtml from "../../../mlflow_oidc_auth/hack/menu.html?raw";
 
-const script = /<script>([\s\S]*)<\/script>/.exec(menuHtml)?.[1] ?? "";
+const script =
+  new DOMParser().parseFromString(menuHtml, "text/html").querySelector("script")
+    ?.textContent ?? "";
 const ITEMS = ["Alice", "Permissions", "Logout"];
 
 class FakeXhr {

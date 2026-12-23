@@ -15,7 +15,7 @@ describe("CreateGroupModal", () => {
     vi.spyOn(useToastModule, "useToast").mockReturnValue({
       showToast,
       removeToast: vi.fn(),
-    } as unknown as ReturnType<typeof useToastModule.useToast>);
+    });
   });
 
   it("disables Create until a name is entered", () => {

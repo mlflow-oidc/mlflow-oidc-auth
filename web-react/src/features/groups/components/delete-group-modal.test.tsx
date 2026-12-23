@@ -15,7 +15,7 @@ describe("DeleteGroupModal", () => {
     vi.spyOn(useToastModule, "useToast").mockReturnValue({
       showToast,
       removeToast: vi.fn(),
-    } as unknown as ReturnType<typeof useToastModule.useToast>);
+    });
   });
 
   const renderModal = (onDeleted = vi.fn(), directoryManaged = false) =>

@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook, waitFor } from "@testing-library/react";
 import * as useAuthModule from "./use-auth";
-import type { UseAuthResult } from "./use-auth";
 import * as mcpServerService from "../services/mcp-server-service";
 import { useMcpServerUserPermissions } from "./use-mcp-server-user-permissions";
 import { useMcpServerGroupPermissions } from "./use-mcp-server-group-permissions";
@@ -47,7 +46,7 @@ describe("MCP server permission hooks", () => {
     vi.clearAllMocks();
     vi.spyOn(useAuthModule, "useAuth").mockReturnValue({
       isAuthenticated: true,
-    } as UseAuthResult);
+    });
   });
 
   describe.each(cases)("$label", ({ useRun, fetcher }) => {

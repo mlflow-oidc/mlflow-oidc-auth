@@ -4,7 +4,6 @@ import { useAllUserDetails } from "./use-all-user-details";
 import * as userService from "../services/user-service";
 import type { UserDetails } from "../../shared/types/user";
 import * as useAuthModule from "./use-auth";
-import type { UseAuthResult } from "./use-auth";
 import * as workspaceContext from "../../shared/context/use-workspace";
 
 vi.mock("../services/user-service");
@@ -39,7 +38,7 @@ describe("useAllUserDetails", () => {
     vi.clearAllMocks();
     vi.spyOn(useAuthModule, "useAuth").mockReturnValue({
       isAuthenticated: true,
-    } as UseAuthResult);
+    });
     vi.spyOn(workspaceContext, "useSelectedWorkspace").mockReturnValue(
       "default",
     );
