@@ -9,13 +9,14 @@ describe("sidebar-data", () => {
     expect(data.map((item) => item.label)).toContain("MCP Servers");
     expect(data.map((item) => item.label)).toContain("Skills");
     expect(data.map((item) => item.label)).not.toContain("Trash");
+    expect(data.map((item) => item.label)).not.toContain("Roles");
     expect(data.map((item) => item.label)).not.toContain("Detection schedules");
   });
 
   it("returns extra links for admin", () => {
     const data = getSidebarData(true, false, false);
-    // 8 base + Trash + Webhooks + SCIM + Detection schedules + Check access = 13
-    expect(data).toHaveLength(13);
+    // 8 base + Roles + Trash + Webhooks + SCIM + Detection schedules + Check access = 14
+    expect(data).toHaveLength(14);
     expect(data.map((item) => item.label)).toContain("Trash");
     expect(data.map((item) => item.label)).toContain("Webhooks");
     expect(data.map((item) => item.label)).toContain("SCIM");
@@ -40,8 +41,8 @@ describe("sidebar-data", () => {
 
   it("returns all links when everything enabled", () => {
     const data = getSidebarData(true, true, true);
-    // 8 base + 3 AI + 1 workspace + 4 admin + Workspace rules + Check access = 18
-    expect(data).toHaveLength(18);
+    // 8 base + 3 AI + 1 workspace + 5 admin + Workspace rules + Check access = 19
+    expect(data).toHaveLength(19);
     expect(data.map((item) => item.label)).toContain("AI Endpoints");
     expect(data.map((item) => item.label)).toContain("Workspaces");
     expect(data.map((item) => item.label)).toContain("Trash");
@@ -62,8 +63,8 @@ describe("sidebar-data", () => {
   });
 
   it.each([
-    [true, true, true, ["AI Endpoints", "Workspaces", "Trash"]],
-    [true, false, false, ["Trash"]],
+    [true, true, true, ["AI Endpoints", "Workspaces", "Roles"]],
+    [true, false, false, ["Roles"]],
     [false, false, true, ["Workspaces"]],
     [false, false, false, []],
   ])(

@@ -2,7 +2,7 @@ import type { PermissionType } from "../../shared/types/entity";
 import { SharedPermissionsPage } from "../permissions/shared-permissions-page";
 
 interface GroupPermissionsPageProps {
-  type: PermissionType;
+  type: PermissionType | "roles";
 }
 
 export default function GroupPermissionsPage({

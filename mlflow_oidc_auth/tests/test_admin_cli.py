@@ -750,8 +750,8 @@ class TestPermissionCache:
 
         assert result.exit_code == 0, result.output
         by_prefix = {c.prefix: c for c in caches}
-        assert by_prefix["shared:permissions_v3:"].cleared == 1
-        assert by_prefix["shared:grant_context_v3:"].cleared == 1
+        assert by_prefix["shared:permissions_v4:"].cleared == 1
+        assert by_prefix["shared:grant_context_v4:"].cleared == 1
         assert all(c.url == "redis://cache.example:6379/0" for c in caches)
         assert "may keep serving" not in caplog.text
 

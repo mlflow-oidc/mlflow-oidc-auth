@@ -440,8 +440,8 @@ class _Patterns:
     """One user's pattern grants on one resource type.
 
     Attributes:
-        regex: The user's patterns, in ``(priority, id)`` order, precompiled.
-        group_regex: The user's groups' patterns, in ``(priority, id)`` order, precompiled.
+        regex: The user's patterns and those of the roles given to the user, in ``(priority, id)`` order, precompiled.
+        group_regex: The user's groups' patterns and those of the roles given to the groups, in ``(priority, id)`` order, precompiled.
         loaded_at: When they were read (``time.time()``).
     """
 
@@ -509,19 +509,41 @@ def _load_direct(spec: TypeSpec, username: str) -> _DirectGrants:
     )
 
 
+def user_patterns(store: Any, spec: TypeSpec, username: str) -> List[Any]:
+    """``username``'s patterns on one type, those of the roles given to them included, in pattern order."""
+    if spec.regex is None:
+        return []
+    return in_regex_grant_order([*spec.regex(store, username), *store.list_role_patterns(spec.name, username=username)])
+
+
+def group_patterns(store: Any, spec: TypeSpec, group_ids: Sequence[int]) -> List[Any]:
+    """The groups' patterns on one type, those of the roles given to them included, in pattern order."""
+    if spec.group_regex is None or not group_ids:
+        return []
+    return in_regex_grant_order([*spec.group_regex(store, list(group_ids)), *store.list_role_patterns(spec.name, group_ids=group_ids)])
+
+
 def _load_patterns(spec: TypeSpec, username: str, group_ids: Callable[[], List[int]]) -> _Patterns:
-    """Read ``username``'s patterns on one type: two statements, plus the group ids if not known yet."""
+    """Read ``username``'s patterns on one type: three statements, plus the group ids if not known yet.
+
+    As :func:`user_patterns` and :func:`group_patterns`, with the roles of both read together.
+    """
     store = _store()
     loaded_at = time.time()
-    regex: Tuple[_Pattern, ...] = ()
-    group_regex: Tuple[_Pattern, ...] = ()
-    if spec.regex is not None:
-        regex = tuple(_compile_pattern(r) for r in in_regex_grant_order(list(spec.regex(store, username))))
-    if spec.group_regex is not None:
+    regex: List[Any] = []
+    group_regex: List[Any] = []
+    if spec.regex is not None and spec.group_regex is not None:
+        regex.extend(spec.regex(store, username))
         ids = group_ids()
         if ids:
-            group_regex = tuple(_compile_pattern(r) for r in in_regex_grant_order(list(spec.group_regex(store, ids))))
-    return _Patterns(regex=regex, group_regex=group_regex, loaded_at=loaded_at)
+            group_regex.extend(spec.group_regex(store, ids))
+        for pattern in store.list_role_patterns(spec.name, username=username, group_ids=ids):
+            (regex if pattern.group_id is None else group_regex).append(pattern)
+    return _Patterns(
+        regex=tuple(_compile_pattern(r) for r in in_regex_grant_order(regex)),
+        group_regex=tuple(_compile_pattern(r) for r in in_regex_grant_order(group_regex)),
+        loaded_at=loaded_at,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -549,13 +571,13 @@ def _get_section_cache() -> CacheBackend:
     """The cross-request cache of grant reads (lazy init).
 
     Its own namespace: neither the permission cache's nor the workspace caches' clear or prefix
-    delete reaches into it, nor its into theirs. "_v3": experiment entries hold a trace level.
+    delete reaches into it, nor its into theirs. "_v4": pattern entries hold the patterns of the user's roles.
     """
     global _section_cache
     if _section_cache is None:
         with CACHE_INIT_LOCK:
             if _section_cache is None:
-                _section_cache = get_cache_backend("grant_context_v3", maxsize=config.PERMISSION_CACHE_MAX_SIZE, ttl=permission_cache_ttl())
+                _section_cache = get_cache_backend("grant_context_v4", maxsize=config.PERMISSION_CACHE_MAX_SIZE, ttl=permission_cache_ttl())
     return _section_cache
 
 

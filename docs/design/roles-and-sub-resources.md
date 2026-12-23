@@ -1,7 +1,7 @@
 # Named roles and sub-resource permissions
 
-Status: accepted by the maintainer on 2026-12-22, for the check access page and trace limits. Roles
-wait (decision 4). It answers issue #553 and changes no code. Statements about this
+Status: accepted by the maintainer on 2026-12-22. The check access page and trace limits are released, and
+roles followed them (decision 4). It answers issue #553. Statements about this
 plugin were checked against commit `898e4f89`, and statements about MLflow against MLflow 3.19.0
 (`mlflow/server/auth`).
 
@@ -82,6 +82,7 @@ Given to: groups team-a, team-b; user alice
 - **Only pattern grants.** Exact-name grants are about one resource and gain nothing from sharing.
   MCP servers and skills are left out, because they have no pattern grants
   (`utils/grant_context.py`).
+- **A grant on experiments can limit their traces**, like any other experiment pattern.
 - **No grants on workspaces.** Workspace rules do that, with a permission ceiling that roles must not
   bypass.
 - **Scope works as it does for patterns today:** one workspace, or `*` for every workspace
@@ -114,7 +115,7 @@ those tables allow each pattern once per holder and workspace.
 | Value | Meaning |
 |---|---|
 | A role with no grants, or given to nobody | Grants nothing |
-| A level or resource type this version does not know | `NO_PERMISSIONS` for what the pattern matches; for an unknown resource type nothing is granted. It is logged and never skipped in favour of a weaker rule |
+| A level or resource type this version does not know | `NO_PERMISSIONS` for what the pattern matches; for an unknown resource type nothing is granted. An unknown level is logged and never skipped in favour of a weaker rule |
 | A failed read of the roles | The request is denied, as for any other source that fails |
 
 ### Compared with MLflow
@@ -284,7 +285,7 @@ nothing they add has an effect until an administrator uses it.
 ### Roles
 
 - Three new tables: `roles` (name, description, workspace; the name is unique per workspace),
-  `role_grants` (role, resource type, pattern, priority, level) and `role_assignments` (role, and
+  `role_grants` (role, resource type, pattern, priority, level, trace limit) and `role_assignments` (role, and
   either a user or a group).
 - The downgrade drops the tables. Holders lose the roles' grants. If a role held a
   `NO_PERMISSIONS` pattern, losing it can widen access, so the downgrade must log which roles did.

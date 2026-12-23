@@ -326,6 +326,7 @@ without one, would get.
   "source": "group-regex",
   "groups": ["data-science"],
   "pattern": "^churn",
+  "role": null,
   "inherited_from_experiment": false,
   "workspace": null,
   "workspace_source": null
@@ -343,6 +344,8 @@ without one, would get.
   whose pattern decided, even when another group has an equal pattern.
 - `pattern` is shown to users for their own patterns. The text of a group's pattern can name other tenants,
   so only administrators see it.
+- `role` names the role that holds the deciding pattern, and `pattern` is then the role's. Only administrators
+  see either; it is `null` for a pattern granted directly.
 - `inherited_from_experiment` is true for a scorer without a grant of its own; the rest of the answer
   then describes its experiment's permission.
 - For an MCP server the permission also follows the [registry's own rules](permissions#mcp-server-registry): at most
@@ -855,6 +858,28 @@ Base path: `/api/3.0/mlflow/permissions/workspaces/regex`
 | DELETE | `.../regex/group/{id}` | Delete group regex workspace permission |
 
 > **Behaviour change:** `group_name` in the `GET .../regex/group` response used to carry the group's internal id (for example `"7"`). It now carries the group's name, as the field says and as the create and update responses already did. A client that mapped the id back to a group must read the name instead.
+
+### Roles (Admin Only)
+
+Base path: `/api/3.0/mlflow/permissions/roles` (and its `/ajax-api` twin). A role is a named set of
+pattern grants that users and groups can be given; see [Permissions → Roles](permissions#roles). Every
+endpoint returns `403` to a non-admin.
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | `/` | List roles with their `grants`, `users` and `groups`; `?username=` or `?group_name=` lists the roles given to one user directly or to one group |
+| POST | `/` | Create a role (`201`): `name`, optional `description`, and `workspace`, a workspace name or `*` for every workspace. `workspace` is required while workspaces are enabled |
+| GET | `/{id}` | Get a role |
+| PATCH | `/{id}` | Change `name` or `description` |
+| DELETE | `/{id}` | Delete a role with its grants, and take it from everyone. Returns what it was |
+| POST | `/{id}/grants` | Add a grant (`201`): `resource_type`, `regex`, `priority`, `permission`, and for experiments an optional `traces_permission` |
+| PATCH | `/{id}/grants/{grant_id}` | Change a grant; fields left out keep their value |
+| DELETE | `/{id}/grants/{grant_id}` | Remove a grant |
+| POST | `/{id}/holders` | Give the role to one holder (`201`): `username` or `group_name` |
+| DELETE | `/{id}/holders?username=` or `?group_name=` | Take the role from one holder |
+
+`resource_type` is one of `experiment`, `registered_model`, `prompt`, `scorer`, `gateway_endpoint`,
+`gateway_model_definition` and `gateway_secret`. A name, pattern or holder that is already there is a `409`.
 
 ### Workspace Group Rules (Admin Only)
 

@@ -34,6 +34,8 @@ from mlflow_oidc_auth.utils.grant_context import (
     best_matching_regex,
     load_grant_context,
     resolve_workspace_permission,
+    group_patterns,
+    user_patterns,
 )
 from mlflow_oidc_auth.utils.grant_workspace import current_grant_workspace
 from mlflow_oidc_auth.utils.permissions import (
@@ -138,7 +140,7 @@ def explain(resource_type: str, resource_id: str, username: str, *, scorer_name:
             kind = PERMISSION_REGISTRY[REGISTERED_MODEL if grant_type == PROMPT else grant_type].kind
             answer.groups = store.list_user_groups_holding(kind, (resource_id, name)[: len(kind.key_columns)], username, held)
         elif result.kind != "user":
-            answer.groups, answer.pattern = _deciding_pattern(grant_type, resource_id, name, username, result.kind, held)
+            answer.groups, answer.pattern, answer.role = _deciding_pattern(grant_type, resource_id, name, username, result.kind, held)
     return answer
 
 
@@ -211,11 +213,12 @@ def for_non_admin(answer: EffectivePermission) -> EffectivePermission:
     otherwise stand out wherever a pattern, a workspace or the default grants access to it.
 
     A group's pattern is left out: it is written for every member's resources, and its text may name
-    other tenants. The user's own patterns are theirs to see.
+    other tenants. So are the name and the pattern of a role, for the same reason. The user's own
+    patterns are theirs to see.
     """
     if answer.permission != NO_PERMISSIONS.name and _exists(answer.resource_type, answer.resource_id, answer.scorer_name):
-        if "group-regex" in (answer.source, answer.workspace_source):
-            answer.pattern = None
+        if answer.role is not None or "group-regex" in (answer.source, answer.workspace_source):
+            answer.pattern = answer.role = None
         return answer
     return EffectivePermission(
         username=answer.username,
@@ -239,25 +242,27 @@ def _group_patterns(read: Callable[[List[int]], List[Any]], username: str) -> Tu
     return rules, owner
 
 
-def _deciding_pattern(grant_type: str, resource_id: str, name: Optional[str], username: str, kind: str, permission: str) -> Tuple[List[str], Optional[str]]:
-    """``(groups, pattern)`` of the pattern that decided a resource's permission."""
+def _deciding_pattern(
+    grant_type: str, resource_id: str, name: Optional[str], username: str, kind: str, permission: str
+) -> Tuple[List[str], Optional[str], Optional[str]]:
+    """``(groups, pattern, role)`` of the pattern that decided a resource's permission; ``role`` when a role holds it."""
     spec = PERMISSION_REGISTRY[grant_type]
     owner: Callable[[Any], List[str]] = lambda rule: []  # noqa: E731
     if kind == "regex":
-        rules = spec.regex(store, username)
+        rules = user_patterns(store, spec, username)
     else:
-        rules, owner = _group_patterns(lambda ids: spec.group_regex(store, ids), username)
+        rules, owner = _group_patterns(lambda ids: group_patterns(store, spec, ids), username)
     if spec.kind.regex_key_index is None:
         try:
             target = load_grant_context(username).experiment_name(resource_id)
         except MlflowException:  # deleted since the decision
-            return [], None
+            return [], None, None
     else:
         target = (resource_id, name)[spec.kind.regex_key_index]
     rule = best_matching_regex(rules, target, spec.label)
     if rule is None or rule.permission != permission:
-        return [], None
-    return owner(rule), rule.regex
+        return [], None, None
+    return owner(rule), rule.regex, getattr(rule, "role_name", None)
 
 
 def _workspace_reason(workspace: str, username: str, permission: str) -> Tuple[Optional[str], List[str], Optional[str]]:

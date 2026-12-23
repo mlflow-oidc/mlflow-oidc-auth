@@ -219,8 +219,9 @@ class TestPermissionContextBuild:
         JOINs took the old build from 20 statements to 15, and the model and prompt pattern lists
         JOINing too (#459) to 13. The grant context reads the group ids once, each type's two
         pattern lists, and the direct grants once per grant table — prompts share the
-        registered-model read: 11. The assertion is exact so a regression, or a further
-        improvement, has to be acknowledged.
+        registered-model read: 11. The grants of the user's roles are one read per type more
+        (#553): 14. The assertion is exact so a regression, or a further improvement, has to be
+        acknowledged.
         """
         import mlflow_oidc_auth.store as store_mod
         import mlflow_oidc_auth.utils.batch_permissions as bp
@@ -231,7 +232,7 @@ class TestPermissionContextBuild:
         ctx = _read_all(bp.build_user_permission_context(username), self.TYPES)
 
         assert ctx.username == username
-        assert counter.count == 11, counter.report()
+        assert counter.count == 14, counter.report()
 
     def test_context_build_is_constant_in_group_count(self, store, counter, monkeypatch):
         import mlflow_oidc_auth.store as store_mod
@@ -251,6 +252,33 @@ class TestPermissionContextBuild:
             counts[n_groups] = counter.count
 
         assert len(set(counts.values())) == 1, f"context build scales with group count: {counts}"
+
+    def test_roles_cost_one_statement_per_type_however_many_are_held(self, store, counter, monkeypatch):
+        import mlflow_oidc_auth.store as store_mod
+        import mlflow_oidc_auth.utils.batch_permissions as bp
+
+        monkeypatch.setattr(store_mod, "store", store)
+        counts = {}
+        for n_roles in (0, 1, 6):
+            username = f"roles{n_roles}@example.com"
+            groups = [f"rg{n_roles}-{i}" for i in range(4)]
+            store.create_user(username, username)
+            store.populate_groups(groups)
+            store.set_user_groups(username, groups)
+            for i in range(n_roles):
+                role = store.create_role(name=f"role{n_roles}-{i}", description=None, workspace="*", created_by=None)
+                for j in range(5):
+                    store.create_role_grant(role.id, resource_type="experiment", regex=f"^{i}-{j}", priority=j, permission="READ")
+                store.assign_role(role.id, username=username)
+                store.assign_role(role.id, group_name=groups[i % 4])
+
+            counter.reset()
+            ctx = _read_all(bp.build_user_permission_context(username), self.TYPES)
+            counts[n_roles] = counter.count
+            patterns = ctx.patterns("experiment")
+            assert (len(patterns.regex), len(patterns.group_regex)) == (5 * n_roles, 5 * n_roles)
+
+        assert set(counts.values()) == {14}, counts
 
 
 class TestWorkspaceFallbackMemo:
@@ -591,9 +619,9 @@ class TestSingleCheckCost:
             counts[n_grants], result = self._count_one_check(counter, monkeypatch, username, experiment_id)
             assert result.permission.can_manage is granted
         assert counts[10] == counts[1000], f"a single check scales with the user's grants: {counts}"
-        # Found directly: one indexed lookup. Not found: the two direct lookups, the group ids and
-        # the user's pattern list (no groups, so no group pattern list).
-        assert counts[1000] == (1 if granted else 4), counter.report()
+        # Found directly: one indexed lookup. Not found: the two direct lookups, the group ids, the
+        # user's pattern list and their roles' (no groups, so no group pattern list).
+        assert counts[1000] == (1 if granted else 5), counter.report()
 
 
 def _gateway_item(key):

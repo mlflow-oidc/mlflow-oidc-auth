@@ -18,6 +18,7 @@ import {
   faWandMagicSparkles,
   faCalendarCheck,
   faUserCheck,
+  faIdBadge,
 } from "@fortawesome/free-solid-svg-icons";
 
 export const getSidebarData = (
@@ -122,11 +123,17 @@ export const getSidebarData = (
   if (isAdmin) {
     const adminLinks: NavLinkData[] = [
       {
+        label: "Roles",
+        href: "/roles",
+        isInternalLink: true,
+        icon: faIdBadge,
+        startsGroup: true,
+      },
+      {
         label: "Trash",
         href: "/trash",
         isInternalLink: true,
         icon: faTrash,
-        startsGroup: true,
       },
       {
         label: "Webhooks",

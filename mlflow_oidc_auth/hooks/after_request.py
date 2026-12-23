@@ -1,4 +1,4 @@
-from typing import Any, Callable, Optional
+from typing import Any, Callable, List, Optional
 from flask import Response, g, has_app_context, request
 from mlflow.server import app as mlflow_flask_app
 from mlflow.protos.model_registry_pb2 import (
@@ -52,9 +52,11 @@ from mlflow.utils.workspace_utils import resolve_entity_workspace_name
 
 import json
 
+from mlflow_oidc_auth.audit import emit_audit_event_after_commit
 from mlflow_oidc_auth.bridge import get_fastapi_admin_status, get_fastapi_username
 from mlflow_oidc_auth.bridge.user import get_auth_context
 from mlflow_oidc_auth.config import config
+from mlflow_oidc_auth.entities.role import Role
 from mlflow_oidc_auth.hooks.http_method import authorization_method
 from mlflow_oidc_auth.logger import get_logger
 from mlflow_oidc_auth.models import PermissionResult
@@ -944,10 +946,15 @@ def _cascade_delete_workspace_permissions(resp: Response) -> None:
     name = getattr(g, "_deleting_workspace_name", None)
     if not name:
         return
+    deleted_roles: List[Role] = []
     try:
-        store.wipe_workspace_permissions(name)
-    except Exception:
-        get_logger().warning("Failed to cascade-delete permissions for workspace")
+        store.wipe_workspace_permissions(name, deleted_roles)
+    except Exception as exc:
+        # The grants stay, and would apply to a workspace created later under the same name.
+        get_logger().error("Workspace %r was deleted, but its permissions could not be (%s)", name, type(exc).__name__)
+    for role in deleted_roles:
+        detail = {**role.audit_detail(), "reason": "workspace deleted"}
+        emit_audit_event_after_commit("role.delete", get_fastapi_username(), resource_type="role", resource_id=str(role.id), detail=detail)
     flush_workspace_cache()
 
 

@@ -50,6 +50,13 @@ vi.mock("../../../core/hooks/use-group-gateway-secret-pattern-permissions");
 vi.mock("../../../core/hooks/use-user-gateway-model-pattern-permissions");
 vi.mock("../../../core/hooks/use-group-gateway-model-pattern-permissions");
 
+// The patterns of roles have their own tests (features/roles).
+vi.mock("../../roles/components/role-patterns", () => ({
+  RolePatterns: ({ type }: { type: string }) => (
+    <div data-testid="role-patterns">{type}</div>
+  ),
+}));
+
 describe("RegexPermissionsView", () => {
   const mockShowToast = vi.fn();
   const mockRefresh = vi.fn();
@@ -491,5 +498,16 @@ describe("RegexPermissionsView", () => {
     );
 
     expect(defaultSearch.handleClearSearch).toHaveBeenCalled();
+  });
+
+  it("lists the patterns held through roles below the table", () => {
+    render(
+      <RegexPermissionsView
+        type="models"
+        entityKind="user"
+        entityName="user1"
+      />,
+    );
+    expect(screen.getByTestId("role-patterns")).toHaveTextContent("models");
   });
 });

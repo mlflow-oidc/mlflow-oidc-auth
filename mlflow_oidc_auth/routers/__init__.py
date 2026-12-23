@@ -21,6 +21,7 @@ from mlflow_oidc_auth.routers.prompt_permissions import prompt_permissions_route
 from mlflow_oidc_auth.routers.registered_model_permissions import (
     registered_model_permissions_router,
 )
+from mlflow_oidc_auth.routers.roles import roles_router
 from mlflow_oidc_auth.routers.saml import saml_router
 from mlflow_oidc_auth.routers.scim import scim_admin_router, scim_router, scim_tokens_router
 from mlflow_oidc_auth.routers.scorers_permissions import scorers_permissions_router
@@ -88,6 +89,7 @@ __all__ = [
     "workspace_permissions_router",
     "workspace_regex_permissions_router",
     "workspace_rules_router",
+    "roles_router",
 ]
 
 
@@ -237,4 +239,5 @@ def get_all_routers() -> List[APIRouter]:
         webhook_router,
         # Always registered: it answers 404 itself while MLFLOW_ENABLE_WORKSPACES is off (#418).
         workspace_rules_router,
+        roles_router,
     ]

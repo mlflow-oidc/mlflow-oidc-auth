@@ -584,7 +584,7 @@
                 "type": "null"
               }
             ],
-            "description": "The deciding pattern, for a regex source; a group's pattern is shown to administrators only",
+            "description": "The deciding pattern, for a regex source; a group's or a role's pattern is shown to administrators only",
             "title": "Pattern"
           },
           "permission": {
@@ -611,6 +611,18 @@
             ],
             "title": "Resource Type",
             "type": "string"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The role that holds the deciding pattern, for a regex source; null for a pattern granted directly. Shown to administrators only",
+            "title": "Role"
           },
           "scorer_name": {
             "anyOf": [
@@ -2762,6 +2774,409 @@
           "revoked"
         ],
         "title": "RevokedCountResponse",
+        "type": "object"
+      },
+      "RoleCreateRequest": {
+        "additionalProperties": false,
+        "description": "Create a role. It grants nothing until it has grants and holders.",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "name": {
+            "maxLength": 255,
+            "title": "Name",
+            "type": "string"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "maxLength": 63,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace its grants apply in, or \"*\" for every workspace. Required when workspaces are enabled.",
+            "title": "Workspace"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "RoleCreateRequest",
+        "type": "object"
+      },
+      "RoleGrantCreateRequest": {
+        "additionalProperties": false,
+        "description": "Add a pattern grant to a role.",
+        "properties": {
+          "permission": {
+            "enum": [
+              "READ",
+              "USE",
+              "EDIT",
+              "MANAGE",
+              "NO_PERMISSIONS"
+            ],
+            "title": "Permission",
+            "type": "string"
+          },
+          "priority": {
+            "description": "Lower numbers are considered first",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Priority",
+            "type": "integer"
+          },
+          "regex": {
+            "description": "Python regex, matched from the start of the resource's name",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Regex",
+            "type": "string"
+          },
+          "resource_type": {
+            "enum": [
+              "experiment",
+              "registered_model",
+              "prompt",
+              "scorer",
+              "gateway_endpoint",
+              "gateway_model_definition",
+              "gateway_secret"
+            ],
+            "title": "Resource Type",
+            "type": "string"
+          },
+          "traces_permission": {
+            "default": "INHERIT",
+            "description": "For experiments only: what the grant allows on their traces. INHERIT follows the experiment.",
+            "enum": [
+              "INHERIT",
+              "READ",
+              "NO_PERMISSIONS"
+            ],
+            "title": "Traces Permission",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resource_type",
+          "regex",
+          "priority",
+          "permission"
+        ],
+        "title": "RoleGrantCreateRequest",
+        "type": "object"
+      },
+      "RoleGrantResponse": {
+        "description": "One pattern grant of a role, as stored.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "permission": {
+            "title": "Permission",
+            "type": "string"
+          },
+          "priority": {
+            "title": "Priority",
+            "type": "integer"
+          },
+          "regex": {
+            "title": "Regex",
+            "type": "string"
+          },
+          "resource_type": {
+            "title": "Resource Type",
+            "type": "string"
+          },
+          "traces_permission": {
+            "title": "Traces Permission",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "resource_type",
+          "regex",
+          "priority",
+          "permission",
+          "traces_permission"
+        ],
+        "title": "RoleGrantResponse",
+        "type": "object"
+      },
+      "RoleGrantUpdateRequest": {
+        "additionalProperties": false,
+        "description": "Change a role's grant. Omitted fields keep their value.",
+        "properties": {
+          "permission": {
+            "anyOf": [
+              {
+                "enum": [
+                  "READ",
+                  "USE",
+                  "EDIT",
+                  "MANAGE",
+                  "NO_PERMISSIONS"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permission"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "description": "Lower numbers are considered first",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Priority"
+          },
+          "regex": {
+            "anyOf": [
+              {
+                "description": "Python regex, matched from the start of the resource's name",
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Regex"
+          },
+          "resource_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "experiment",
+                  "registered_model",
+                  "prompt",
+                  "scorer",
+                  "gateway_endpoint",
+                  "gateway_model_definition",
+                  "gateway_secret"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resource Type"
+          },
+          "traces_permission": {
+            "anyOf": [
+              {
+                "enum": [
+                  "INHERIT",
+                  "READ",
+                  "NO_PERMISSIONS"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For experiments only: what the grant allows on their traces. INHERIT follows the experiment.",
+            "title": "Traces Permission"
+          }
+        },
+        "title": "RoleGrantUpdateRequest",
+        "type": "object"
+      },
+      "RoleHolderRequest": {
+        "additionalProperties": false,
+        "description": "Who to give a role to: a user or a group, not both.",
+        "properties": {
+          "group_name": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Name"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Username"
+          }
+        },
+        "title": "RoleHolderRequest",
+        "type": "object"
+      },
+      "RoleListResponse": {
+        "description": "Roles by name.",
+        "properties": {
+          "roles": {
+            "items": {
+              "$ref": "#/components/schemas/RoleResponse"
+            },
+            "title": "Roles",
+            "type": "array"
+          }
+        },
+        "required": [
+          "roles"
+        ],
+        "title": "RoleListResponse",
+        "type": "object"
+      },
+      "RoleResponse": {
+        "description": "A role, what it grants and who holds it.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/RoleGrantResponse"
+            },
+            "title": "Grants",
+            "type": "array"
+          },
+          "groups": {
+            "description": "The groups it is given to",
+            "items": {
+              "type": "string"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "users": {
+            "description": "The users it is given to directly",
+            "items": {
+              "type": "string"
+            },
+            "title": "Users",
+            "type": "array"
+          },
+          "workspace": {
+            "description": "The workspace its grants apply in; \"*\" for every workspace",
+            "title": "Workspace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "workspace",
+          "created_at",
+          "updated_at",
+          "grants",
+          "users",
+          "groups"
+        ],
+        "title": "RoleResponse",
+        "type": "object"
+      },
+      "RoleUpdateRequest": {
+        "additionalProperties": false,
+        "description": "Rename or describe a role. Omitted fields keep their value; the workspace cannot change.",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "title": "RoleUpdateRequest",
         "type": "object"
       },
       "ScimActivityPage": {
@@ -19400,6 +19815,709 @@
         "summary": "Check issue detection schedules now",
         "tags": [
           "issue detection schedules"
+        ]
+      }
+    },
+    "/api/3.0/mlflow/permissions/roles": {
+      "get": {
+        "description": "Every role with its grants and holders, by name; or the ones a user or a group was given.",
+        "operationId": "list_roles_api_3_0_mlflow_permissions_roles_get",
+        "parameters": [
+          {
+            "description": "Only roles given to this user directly",
+            "in": "query",
+            "name": "username",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only roles given to this user directly",
+              "title": "Username"
+            }
+          },
+          {
+            "description": "Only roles given to this group",
+            "in": "query",
+            "name": "group_name",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only roles given to this group",
+              "title": "Group Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Invalid value"
+          },
+          "403": {
+            "description": "Forbidden - administrators only"
+          },
+          "404": {
+            "description": "The role, grant, user or group does not exist"
+          },
+          "409": {
+            "description": "The name, pattern or holder is already there"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List roles",
+        "tags": [
+          "roles"
+        ]
+      },
+      "post": {
+        "description": "Create a role. It grants nothing until it has grants and holders.",
+        "operationId": "create_role_api_3_0_mlflow_permissions_roles_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Invalid value"
+          },
+          "403": {
+            "description": "Forbidden - administrators only"
+          },
+          "404": {
+            "description": "The role, grant, user or group does not exist"
+          },
+          "409": {
+            "description": "The name, pattern or holder is already there"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create a role",
+        "tags": [
+          "roles"
+        ]
+      }
+    },
+    "/api/3.0/mlflow/permissions/roles/{role_id}": {
+      "delete": {
+        "description": "Delete a role with its grants. Its holders lose what it granted, and also what it denied. Returns what it was.",
+        "operationId": "delete_role_api_3_0_mlflow_permissions_roles__role_id__delete",
+        "parameters": [
+          {
+            "description": "The role id",
+            "in": "path",
+            "name": "role_id",
+            "required": true,
+            "schema": {
+              "description": "The role id",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Role Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Invalid value"
+          },
+          "403": {
+            "description": "Forbidden - administrators only"
+          },
+          "404": {
+            "description": "The role, grant, user or group does not exist"
+          },
+          "409": {
+            "description": "The name, pattern or holder is already there"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete a role",
+        "tags": [
+          "roles"
+        ]
+      },
+      "get": {
+        "operationId": "get_role_api_3_0_mlflow_permissions_roles__role_id__get",
+        "parameters": [
+          {
+            "description": "The role id",
+            "in": "path",
+            "name": "role_id",
+            "required": true,
+            "schema": {
+              "description": "The role id",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Role Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Invalid value"
+          },
+          "403": {
+            "description": "Forbidden - administrators only"
+          },
+          "404": {
+            "description": "The role, grant, user or group does not exist"
+          },
+          "409": {
+            "description": "The name, pattern or holder is already there"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get a role",
+        "tags": [
+          "roles"
+        ]
+      },
+      "patch": {
+        "description": "Change the name or description. Neither changes what anyone may do.",
+        "operationId": "update_role_api_3_0_mlflow_permissions_roles__role_id__patch",
+        "parameters": [
+          {
+            "description": "The role id",
+            "in": "path",
+            "name": "role_id",
+            "required": true,
+            "schema": {
+              "description": "The role id",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Role Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Invalid value"
+          },
+          "403": {
+            "description": "Forbidden - administrators only"
+          },
+          "404": {
+            "description": "The role, grant, user or group does not exist"
+          },
+          "409": {
+            "description": "The name, pattern or holder is already there"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Rename or describe a role",
+        "tags": [
+          "roles"
+        ]
+      }
+    },
+    "/api/3.0/mlflow/permissions/roles/{role_id}/grants": {
+      "post": {
+        "description": "Add a pattern grant. It applies to every holder at once.",
+        "operationId": "create_role_grant_api_3_0_mlflow_permissions_roles__role_id__grants_post",
+        "parameters": [
+          {
+            "description": "The role id",
+            "in": "path",
+            "name": "role_id",
+            "required": true,
+            "schema": {
+              "description": "The role id",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Role Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleGrantCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleGrantResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Invalid value"
+          },
+          "403": {
+            "description": "Forbidden - administrators only"
+          },
+          "404": {
+            "description": "The role, grant, user or group does not exist"
+          },
+          "409": {
+            "description": "The name, pattern or holder is already there"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add a grant to a role",
+        "tags": [
+          "roles"
+        ]
+      }
+    },
+    "/api/3.0/mlflow/permissions/roles/{role_id}/grants/{grant_id}": {
+      "delete": {
+        "description": "Remove a pattern grant from every holder. Returns what it was.",
+        "operationId": "delete_role_grant_api_3_0_mlflow_permissions_roles__role_id__grants__grant_id__delete",
+        "parameters": [
+          {
+            "description": "The role id",
+            "in": "path",
+            "name": "role_id",
+            "required": true,
+            "schema": {
+              "description": "The role id",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Role Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The grant id",
+            "in": "path",
+            "name": "grant_id",
+            "required": true,
+            "schema": {
+              "description": "The grant id",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Grant Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleGrantResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Invalid value"
+          },
+          "403": {
+            "description": "Forbidden - administrators only"
+          },
+          "404": {
+            "description": "The role, grant, user or group does not exist"
+          },
+          "409": {
+            "description": "The name, pattern or holder is already there"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remove a grant from a role",
+        "tags": [
+          "roles"
+        ]
+      },
+      "patch": {
+        "description": "Change a pattern grant. It applies to every holder at once.",
+        "operationId": "update_role_grant_api_3_0_mlflow_permissions_roles__role_id__grants__grant_id__patch",
+        "parameters": [
+          {
+            "description": "The role id",
+            "in": "path",
+            "name": "role_id",
+            "required": true,
+            "schema": {
+              "description": "The role id",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Role Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The grant id",
+            "in": "path",
+            "name": "grant_id",
+            "required": true,
+            "schema": {
+              "description": "The grant id",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Grant Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleGrantUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleGrantResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Invalid value"
+          },
+          "403": {
+            "description": "Forbidden - administrators only"
+          },
+          "404": {
+            "description": "The role, grant, user or group does not exist"
+          },
+          "409": {
+            "description": "The name, pattern or holder is already there"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Change a grant of a role",
+        "tags": [
+          "roles"
+        ]
+      }
+    },
+    "/api/3.0/mlflow/permissions/roles/{role_id}/holders": {
+      "delete": {
+        "description": "Take the role from one user or one group; name exactly one.",
+        "operationId": "unassign_role_api_3_0_mlflow_permissions_roles__role_id__holders_delete",
+        "parameters": [
+          {
+            "description": "The role id",
+            "in": "path",
+            "name": "role_id",
+            "required": true,
+            "schema": {
+              "description": "The role id",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Role Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "username",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Username"
+            }
+          },
+          {
+            "in": "query",
+            "name": "group_name",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Group Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Invalid value"
+          },
+          "403": {
+            "description": "Forbidden - administrators only"
+          },
+          "404": {
+            "description": "The role, grant, user or group does not exist"
+          },
+          "409": {
+            "description": "The name, pattern or holder is already there"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Take a role from a user or a group",
+        "tags": [
+          "roles"
+        ]
+      },
+      "post": {
+        "description": "Give the role to one user or one group.",
+        "operationId": "assign_role_api_3_0_mlflow_permissions_roles__role_id__holders_post",
+        "parameters": [
+          {
+            "description": "The role id",
+            "in": "path",
+            "name": "role_id",
+            "required": true,
+            "schema": {
+              "description": "The role id",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Role Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleHolderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Invalid value"
+          },
+          "403": {
+            "description": "Forbidden - administrators only"
+          },
+          "404": {
+            "description": "The role, grant, user or group does not exist"
+          },
+          "409": {
+            "description": "The name, pattern or holder is already there"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Give a role to a user or a group",
+        "tags": [
+          "roles"
         ]
       }
     },

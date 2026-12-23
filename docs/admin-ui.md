@@ -59,6 +59,7 @@ These pages require admin privileges:
 
 | Page | Path | Description |
 |------|------|-------------|
+| Roles | `/roles` | Define named sets of patterns and give them to users and groups. See [Roles](#roles) |
 | Trash | `/trash` | View and manage deleted experiments and runs. Restore or permanently delete |
 | Webhooks | `/webhooks` | Create, edit, test, and delete webhooks |
 | SCIM | `/scim` | Manage SCIM provisioning tokens. See [SCIM page](#scim-page) |
@@ -104,7 +105,22 @@ When you click a user or group, you see their permissions across all resource ty
 - **MCP Servers**: Direct permissions only (there are no regex patterns for MCP servers)
 - **Skills**: Direct permissions only (there are no regex patterns for skills)
 
-Regex pattern permissions are managed separately from direct permissions, with priority ordering.
+Regex pattern permissions are managed separately from direct permissions, with priority ordering. In regex mode,
+patterns the user or group has through a role are listed below, under **From roles**; change them on the role.
+
+Admins also see a **Roles** tab with the roles given to this user or group, where they can add or remove one.
+
+### Roles
+
+The **Roles** page (`/roles`, admin only) lists every [role](permissions#roles) with its scope, its number of grants and who
+has it. **Create role** asks for a name, a description and, with workspaces enabled, the scope: one workspace or every
+workspace. The scope cannot be changed later. A role's page has two tabs:
+
+- **Grants**: the role's patterns, each with a type, level, priority and, for experiments, a **Traces** setting.
+- **Given to**: the users, service accounts and groups that have the role.
+
+Changes apply to everyone who has the role at once. Deleting a role asks for confirmation, says how many
+users and groups lose it, and warns when it also blocks access.
 
 ### Access token tabs
 

@@ -210,6 +210,8 @@ The plugin uses TTL caches to avoid repeated database lookups on every request. 
 >
 > The release that adds trace limits moves both once more, to `permissions_v3` and `grant_context_v3`, with the same effect while old and new replicas run side by side. Once the last old replica is gone, delete `mlflow_oidc_auth:permissions_v2:*` and `mlflow_oidc_auth:grant_context_v2:*`, which nothing reads any more, and once also `mlflow_oidc_auth:permissions_v3:*` and `mlflow_oidc_auth:grant_context_v3:*`, which may still hold a grant an old replica revoked.
 >
+> The release that adds [roles](permissions#roles) does the same again, moving to `permissions_v4` and `grant_context_v4`. Once the last old replica is gone, delete `mlflow_oidc_auth:permissions_v3:*` and `mlflow_oidc_auth:grant_context_v3:*`, and once also `mlflow_oidc_auth:permissions_v4:*` and `mlflow_oidc_auth:grant_context_v4:*`.
+>
 > With `CACHE_BACKEND=local` there is nothing to do.
 
 > **Compatibility:** Any Redis-protocol-compatible server works — including [Valkey](https://valkey.io/), [Dragonfly](https://www.dragonflydb.io/), and [KeyDB](https://docs.keydb.dev/). The plugin uses standard Redis commands (`GET`, `SET`, `DELETE`, `SCAN`) via the `redis-py` client library.

@@ -40,7 +40,10 @@ class EffectivePermission(BaseModel):
         default_factory=list,
         description="The user's groups holding the deciding grant, for a group source; the group whose pattern decided, for a group-regex source",
     )
-    pattern: Optional[str] = Field(None, description="The deciding pattern, for a regex source; a group's pattern is shown to administrators only")
+    pattern: Optional[str] = Field(None, description="The deciding pattern, for a regex source; a group's or a role's pattern is shown to administrators only")
+    role: Optional[str] = Field(
+        None, description="The role that holds the deciding pattern, for a regex source; null for a pattern granted directly. Shown to administrators only"
+    )
     inherited_from_experiment: bool = Field(False, description="The scorer has no grant of its own and follows its experiment")
     workspace: Optional[str] = Field(None, description="The workspace whose permission decided, for a workspace source")
     workspace_source: Optional[PermissionSource] = Field(

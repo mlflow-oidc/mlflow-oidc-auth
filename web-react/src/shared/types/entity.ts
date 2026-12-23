@@ -253,6 +253,26 @@ export type WorkspaceRuleCreateRequest = Narrow<
 
 export type WorkspaceRuleUpdateRequest = Partial<WorkspaceRuleCreateRequest>;
 
+/** A pattern grant of a role, as stored. */
+export type RoleGrant = Narrow<
+  components["schemas"]["RoleGrantResponse"],
+  { resource_type: RoleResourceType }
+>;
+
+export type RoleGrantInput = components["schemas"]["RoleGrantCreateRequest"];
+
+/** The types a role can grant. */
+export type RoleResourceType = RoleGrantInput["resource_type"];
+
+/** A named set of pattern grants that users and groups can be given (issue #553). */
+export type Role = Narrow<
+  components["schemas"]["RoleResponse"],
+  { grants: RoleGrant[] }
+>;
+
+/** Who holds a role: a user (or service account), or a group. */
+export type RoleHolder = { username: string } | { group_name: string };
+
 export type WorkspaceCrudCreateRequest = {
   name: string;
   description?: string;
