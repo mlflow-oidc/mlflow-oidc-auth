@@ -559,6 +559,26 @@ endpoints with sanitize guardrails. A client that sends its own provider key in 
 (some CLI tools do) cannot use that key through this plugin, which reads `Authorization` as its own
 credential.
 
+### Guardrails with a gateway judge
+
+A guardrail whose judge uses a `gateway:/<endpoint>` model makes MLflow call its own gateway from
+inside the server. Up to and including MLflow 3.19.0 that call carries no caller credentials, so every
+request to the guarded endpoint fails. The fix,
+[mlflow/mlflow#29595](https://github.com/mlflow/mlflow/pull/29595), was merged after 3.19.0; check the
+MLflow release notes for the first version that has it. On older versions, use a judge that calls its provider directly, such as `openai:/<model>`.
+
+With the fix, the judge runs as the caller of the guarded endpoint:
+
+- The caller needs `USE` on the judge endpoint as well as the guarded one.
+- Callers using Basic auth or a Bearer token on the two routes that keep `Authorization` (see the
+  table above) work. Browser sessions, and every caller on the other `/gateway/` routes, still fail,
+  because this plugin removes the credentials the judge would need
+  ([#499](https://github.com/mlflow-oidc/mlflow-oidc-auth/issues/499)).
+- Run the server on uvloop. On Python's standard asyncio loop, a burst of guarded requests can hang
+  the worker's gateway requests, unguarded ones included
+  ([mlflow/mlflow#29611](https://github.com/mlflow/mlflow/issues/29611)). See
+  [installation](installation#with-ai-gateway-guardrails).
+
 ## Job API
 
 MLflow's FastAPI job API (`/ajax-api/3.0/jobs/…`) records the user who submitted a job as its

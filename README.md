@@ -36,6 +36,8 @@ python3 -m pip install mlflow-oidc-auth[full]
 mlflow server --app-name oidc-auth --host 0.0.0.0 --port 8080
 ```
 
+If you use AI Gateway guardrails, also install `mlflow[genai]`, which `[full]` does not include: see [With AI Gateway Guardrails](docs/installation.md#with-ai-gateway-guardrails).
+
 ## Webhook secret encryption key 🔐
 
 Webhook secrets are stored encrypted in the database using a Fernet key. If you plan to use MLflow webhooks with secrets, set the encryption key in the environment variable `MLFLOW_WEBHOOK_SECRET_ENCRYPTION_KEY` before creating any webhooks. Generate a key with:
