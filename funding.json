@@ -1,7 +1,7 @@
 {
   "$schema": "https://fundingjson.org/schema/v1.1.1.json",
   "entity": {
-    "description": "Toronto-based maintainer of mlflow-oidc-auth since 2024, operating as Kharkevich Engineering Lab (sole proprietorship), a private AI infrastructure and networking practice. The project is maintained in the open with no venture funding, no paid support tier, and no corporate sponsor to date; maintenance, security response, and release engineering are funded out of consulting income.",
+    "description": "Toronto-based maintainer of mlflow-oidc-auth since 2024, operating as Kharkevich Engineering Lab (sole proprietorship), a private AI infrastructure and networking practice. The project has a core team of two maintainers working part-time, no venture funding, no paid support tier, and no corporate sponsor to date ($0 raised); maintenance, security response, and release engineering are funded out of consulting income.",
     "email": "alex@kharkevich.org",
     "name": "Alexander Kharkevich",
     "role": "maintainer",
@@ -56,7 +56,7 @@
   },
   "projects": [
     {
-      "description": "Authentication and access control for MLflow tracking servers: single sign-on (OIDC, SAML 2.0), SCIM 2.0 user and group provisioning, service accounts, short-lived workload identities, personal access tokens, and per-resource permissions (READ/USE/EDIT/MANAGE) for users, groups and workspaces, with deny-by-default, an admin UI, server-side sessions and an audit log. It is the layer that decides who can see and change experiments, registered models and prompts on shared MLflow deployments, so a flaw here is an authorization bypass into other teams' ML assets. Apache-2.0, in production use since 2024: 141 GitHub stars, 71 forks, roughly 40,000-60,000 PyPI downloads per month and about 675,000 all-time (December 2026). Not affiliated with the MLflow Project or Databricks.",
+      "description": "Authentication and access control for MLflow tracking servers: single sign-on (OIDC, SAML 2.0), SCIM 2.0 user and group provisioning, service accounts, short-lived workload identities, personal access tokens, and per-resource permissions (READ/USE/EDIT/MANAGE) for users, groups and workspaces, an admin UI, server-side sessions and an audit log. It is the layer that decides who can see and change experiments, registered models and prompts on shared MLflow deployments, so a flaw here is an authorization bypass into other teams' ML assets. Apache-2.0, in production use since 2024: 141 GitHub stars, 71 forks, roughly 40,000-60,000 PyPI downloads per month and about 675,000 all-time (December 2026). Not affiliated with the MLflow Project or Databricks.",
       "guid": "mlflow-oidc-auth",
       "licenses": [
         "spdx:Apache-2.0"
