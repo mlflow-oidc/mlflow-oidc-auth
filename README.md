@@ -36,7 +36,7 @@ python3 -m pip install mlflow-oidc-auth[full]
 mlflow server --app-name oidc-auth --host 0.0.0.0 --port 8080
 ```
 
-If you use AI Gateway guardrails, also install `mlflow[genai]`: see [With AI Gateway Guardrails](docs/installation.md#with-ai-gateway-guardrails).
+If you use AI Gateway guardrails, also install `mlflow[genai]`, which `[full]` does not include: see [With AI Gateway Guardrails](docs/installation.md#with-ai-gateway-guardrails).
 
 ## Webhook secret encryption key 🔐
 

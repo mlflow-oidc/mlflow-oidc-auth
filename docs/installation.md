@@ -70,8 +70,8 @@ without it the plugin runs unchanged and any SAML provider is skipped with a log
 pip install "mlflow-oidc-auth" "mlflow[genai]"
 ```
 
-`mlflow[genai]` installs uvloop on Linux and macOS, and the server then uses it automatically unless
-`--uvicorn-opts` sets another `--loop`. Without uvloop, a burst of requests to an endpoint whose
+`mlflow[genai]` installs uvloop on Linux and macOS; `mlflow-oidc-auth[full]` does not. Uvicorn, the
+default server, then uses it automatically unless `--uvicorn-opts` sets another `--loop`. Without uvloop, a burst of requests to an endpoint whose
 guardrail judge uses a `gateway:/` model can hang the worker's gateway requests. uvloop is not available
 on Windows. The published Docker image already includes it. See
 [Guardrails with a gateway judge](permissions#guardrails-with-a-gateway-judge) for the MLflow version

@@ -564,8 +564,8 @@ credential.
 A guardrail whose judge uses a `gateway:/<endpoint>` model makes MLflow call its own gateway from
 inside the server. Up to and including MLflow 3.19.0 that call carries no caller credentials, so every
 request to the guarded endpoint fails. The fix,
-[mlflow/mlflow#29595](https://github.com/mlflow/mlflow/pull/29595), is merged but not released yet.
-Until then, use a judge that calls its provider directly, such as `openai:/<model>`.
+[mlflow/mlflow#29595](https://github.com/mlflow/mlflow/pull/29595), was merged after 3.19.0; check the
+MLflow release notes for the first version that has it. On older versions, use a judge that calls its provider directly, such as `openai:/<model>`.
 
 With the fix, the judge runs as the caller of the guarded endpoint:
 
