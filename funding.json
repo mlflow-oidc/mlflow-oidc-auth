@@ -33,7 +33,7 @@
           "github-sponsors"
         ],
         "currency": "USD",
-        "description": "US$25,000 for one year of sustained work on an authorization-critical component: maintainer time for issue triage, releases and compatibility with new MLflow versions; a focused security pass over permission checks, session handling, token validation and SCIM provisioning, including negative/authorization-bypass tests; identity-provider compatibility testing (Microsoft Entra ID, Okta, Google, Keycloak) across OIDC and SAML; dependency and supply-chain hygiene for the Python and React dependency trees; and CI infrastructure for the test matrix. The goal is that teams running shared MLflow servers get enterprise SSO and access control that stays patched and current without a commercial control plane.",
+        "description": "US$25,000 for one year: maintainer time (triage, releases, MLflow compatibility), a focused security pass over permission checks, sessions, token validation and SCIM with authorization-bypass tests, IdP compatibility testing (Entra ID, Okta, Google, Keycloak), dependency/supply-chain hygiene, and CI for the test matrix.",
         "frequency": "yearly",
         "guid": "security-and-maintenance",
         "name": "Security hardening and maintenance (one year)",
