@@ -1,0 +1,87 @@
+{
+  "$schema": "https://fundingjson.org/schema/v1.1.1.json",
+  "entity": {
+    "description": "Toronto-based maintainer of mlflow-oidc-auth since 2024, operating as Kharkevich Engineering Lab (sole proprietorship), a private AI infrastructure and networking practice. The project has a core team of two maintainers working part-time, no venture funding, no paid support tier, and no corporate sponsor to date ($0 raised); maintenance, security response, and release engineering are funded out of consulting income.",
+    "email": "alex@kharkevich.org",
+    "name": "Alexander Kharkevich",
+    "role": "maintainer",
+    "type": "individual",
+    "webpageUrl": {
+      "url": "https://github.com/kharkevich"
+    }
+  },
+  "funding": {
+    "channels": [
+      {
+        "address": "https://github.com/sponsors/mlflow-oidc",
+        "description": "GitHub Sponsors for the mlflow-oidc organisation.",
+        "guid": "github-sponsors",
+        "type": "payment-provider"
+      },
+      {
+        "address": "",
+        "description": "Direct bank transfer for grants. Please email alex@kharkevich.org for disbursement details and any paperwork your programme requires.",
+        "guid": "bank-transfer",
+        "type": "bank"
+      }
+    ],
+    "plans": [
+      {
+        "amount": 25000,
+        "channels": [
+          "bank-transfer",
+          "github-sponsors"
+        ],
+        "currency": "USD",
+        "description": "US$25,000 for one year of sustained work on an authorization-critical component: maintainer time for issue triage, releases and compatibility with new MLflow versions; a focused security pass over permission checks, session handling, token validation and SCIM provisioning, including negative/authorization-bypass tests; identity-provider compatibility testing (Microsoft Entra ID, Okta, Google, Keycloak) across OIDC and SAML; dependency and supply-chain hygiene for the Python and React dependency trees; and CI infrastructure for the test matrix. The goal is that teams running shared MLflow servers get enterprise SSO and access control that stays patched and current without a commercial control plane.",
+        "frequency": "yearly",
+        "guid": "security-and-maintenance",
+        "name": "Security hardening and maintenance (one year)",
+        "status": "active"
+      },
+      {
+        "amount": 0,
+        "channels": [
+          "github-sponsors",
+          "bank-transfer"
+        ],
+        "currency": "USD",
+        "description": "Any amount, one-time or recurring, to support continued maintenance of mlflow-oidc-auth.",
+        "frequency": "one-time",
+        "guid": "goodwill",
+        "name": "Goodwill plan",
+        "status": "active"
+      }
+    ]
+  },
+  "projects": [
+    {
+      "description": "Authentication and access control for MLflow tracking servers: single sign-on (OIDC, SAML 2.0), SCIM 2.0 user and group provisioning, service accounts, short-lived workload identities, personal access tokens, and per-resource permissions (READ/USE/EDIT/MANAGE) for users, groups and workspaces, an admin UI, server-side sessions and an audit log. It is the layer that decides who can see and change experiments, registered models and prompts on shared MLflow deployments, so a flaw here is an authorization bypass into other teams' ML assets. Apache-2.0, in production use since 2024: 141 GitHub stars, 71 forks, roughly 40,000-60,000 PyPI downloads per month and about 675,000 all-time (December 2026). Not affiliated with the MLflow Project or Databricks. It is the only actively maintained open-source SSO+RBAC project for MLflow: MLflow's official SSO docs name this plugin or an authenticating reverse proxy (login only, no per-resource authorization), and GitHub search otherwise returns only forks and inactive experiments.",
+      "guid": "mlflow-oidc-auth",
+      "licenses": [
+        "spdx:Apache-2.0"
+      ],
+      "name": "mlflow-oidc-auth (MLflow Access Control)",
+      "repositoryUrl": {
+        "url": "https://github.com/mlflow-oidc/mlflow-oidc-auth",
+        "wellKnown": "https://github.com/mlflow-oidc/mlflow-oidc-auth/blob/main/.well-known/funding-manifest-urls"
+      },
+      "tags": [
+        "authentication",
+        "authorization",
+        "sso",
+        "oidc",
+        "saml",
+        "scim",
+        "rbac",
+        "mlflow",
+        "machine-learning",
+        "security"
+      ],
+      "webpageUrl": {
+        "url": "https://github.com/mlflow-oidc/mlflow-oidc-auth"
+      }
+    }
+  ],
+  "version": "v1.1.1"
+}
