@@ -1,4 +1,7 @@
-# SCIM Provisioning
+---
+title: "SCIM provisioning"
+description: "Provision users and groups from your directory over SCIM 2.0: tokens, identifiers, ownership, deprovisioning and lifecycle state."
+---
 
 The plugin serves a SCIM 2.0 endpoint ([RFC 7643](https://www.rfc-editor.org/rfc/rfc7643),
 [RFC 7644](https://www.rfc-editor.org/rfc/rfc7644)) at `/scim/v2`. A directory (Microsoft Entra
@@ -11,6 +14,20 @@ membership and how it coexists with memberships that come from logins or adminis
 
 Nothing changes for a deployment that never issues a SCIM token: the endpoint accepts no other
 credential.
+
+```mermaid
+sequenceDiagram
+  participant D as Directory (Entra ID, Okta, script)
+  participant S as SCIM endpoint /scim/v2
+  participant P as Plugin store
+  D->>S: create / update user or group<br/>Authorization: Bearer (SCIM token)
+  S->>P: write the user/group, record ownership
+  D->>S: deactivate user
+  S->>P: mark deactivated, revoke sessions and tokens
+  Note over S: the SCIM token authenticates here and nowhere else;<br/>basic auth, JWT bearer and the session cookie never do
+```
+
+![SCIM provisioning tokens in the admin UI](assets/screenshots/scim.png)
 
 ## Tokens
 
@@ -52,7 +69,7 @@ between. A revoked or expired token cannot be rotated.
 memberships it granted stay owned by `scim`, and under `MANAGED_BY_ENFORCEMENT=enforce` no login
 may remove them. Hand them back with `mlflow-oidc db reconcile-ownership --from-owner scim
 --set-owner manual --memberships`, or with `PATCH /api/2.0/mlflow/users/ownership` and
-`"memberships": true` for each user ([Row ownership](configuration#changing-ownership)).
+`"memberships": true` for each user ([Row ownership](configuration.md#changing-ownership)).
 
 **Rate limit.** Each token may make `SCIM_RATE_LIMIT_PER_MINUTE` requests per minute (default
 600). Requests over the limit get `429`. The limit is kept **per process**: with N replicas, a
@@ -65,7 +82,7 @@ they get `429` instead of `401`. A valid token from the same address is never re
 limit, so an attacker behind the same NAT cannot stop your sync. This limit is also kept per
 process. The client IP is the direct connection's, or the one taken from `X-Forwarded-For` when
 that connection is a proxy listed in `TRUSTED_PROXIES` (see
-[Reverse proxies](configuration#reverse-proxies)). The limit reduces noise and CPU
+[Reverse proxies](configuration.md#reverse-proxies)). The limit reduces noise and CPU
 load. It does not lock anyone out.
 
 **Audit.** Every authenticated SCIM request emits a `scim.request` audit event with the token
@@ -162,7 +179,7 @@ Rules that SCIM cannot change:
 
 ### Ownership
 
-SCIM writes as `scim` ([Row ownership](configuration#row-ownership)).
+SCIM writes as `scim` ([Row ownership](configuration.md#row-ownership)).
 
 **What SCIM owns.** SCIM takes ownership of a row (`managed_by='scim'`, audited as
 `user.ownership_claimed`) only when it provisions it:
@@ -206,7 +223,7 @@ removes nothing and hands nothing over to `ORPHAN_FALLBACK_PRINCIPAL`.
 ## Groups
 
 `/scim/v2/Groups` provisions groups and their membership. Group membership is what carries
-permissions ([Permissions](permissions)), so this is where the directory's access decisions take effect.
+permissions ([Permissions](permissions.md)), so this is where the directory's access decisions take effect.
 
 ### Identifiers
 
@@ -302,7 +319,7 @@ Every membership SCIM writes is owned by `scim`, per row. So a user can hold, at
 memberships granted by the directory, by an administrator (`manual`) and by a login's claims
 (`oidc:<provider>` / `saml:<provider>`). Permission resolution does not care who granted a
 membership, and each one grants what its group grants. Membership ownership decides who may
-**remove** a membership ([Row ownership](configuration#group-membership)). Inside a group SCIM
+**remove** a membership ([Row ownership](configuration.md#group-membership)). Inside a group SCIM
 owns:
 
 | Membership owner | SCIM adds | SCIM removes under `report` (default) | SCIM removes under `enforce` |
@@ -411,7 +428,7 @@ departing user was the last active member does not count. It checks experiments,
 gateway endpoints, model definitions and secrets, and workspaces. It emits one `resource.orphaned`
 audit event per resource, with `resource_type`, `resource_id`, `detail.user` and `detail.via`
 (`"direct"`, `"group:<name>"`, or `"unresolved"` when an MLflow lookup needed to decide failed). Administrators are not counted: an administrator can always recover
-a resource. See [Permissions](permissions#de-provisioning) for how regex grants are matched.
+a resource. See [Permissions](resource-permissions.md#de-provisioning) for how regex grants are matched.
 
 If `ORPHAN_FALLBACK_PRINCIPAL` is set, a hard delete first grants that user `MANAGE` on each
 orphaned resource (`detail.transferred_to` on the event), except unresolved ones, which are never
@@ -485,7 +502,7 @@ its message, and the request and error counts over the last 24 hours. Overall:
 **Activity** (`GET /api/2.0/mlflow/scim/activity`): the rows, newest first, filterable by
 `outcome` and `token_id`, paged with `before`.
 
-Both are admin-only. See the [API Reference](api-reference#provisioning-status-and-activity).
+Both are admin-only. See the [API Reference](api-reference.md#provisioning-status-and-activity).
 
 ## Admin API for lifecycle state
 
@@ -503,4 +520,4 @@ For the admin UI:
   (`session.revoked` with `detail.source = "admin"`). Revoking sessions signs the user out; it
   does not deactivate the account or touch its access tokens.
 
-See the [API Reference](api-reference#scim).
+See the [API Reference](api-reference.md#scim).

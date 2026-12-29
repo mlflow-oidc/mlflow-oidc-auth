@@ -35,7 +35,33 @@ yarn build          # outputs into ../mlflow_oidc_auth/ui/
 
 # Dev server: backend + React with hot reload
 ./scripts/run-dev-server.sh
+
+# Docs site (Astro + Starlight in site/, reading docs/ in place; Node 24)
+cd site && npm install && npm run dev        # preview
+npm run build && npm run check && npm test   # what CI runs (documentation.yaml)
 ```
+
+## Documentation
+
+`docs/` is the documentation, as flat Markdown; `site/` is the Astro + Starlight site that
+reads it in place and publishes to GitHub Pages (landing page at the root, docs under
+`/docs/`). Conventions the build/checker enforce:
+
+- Every published page has `title` and `description` frontmatter and **no** `# H1`
+  (Starlight draws the title). `docs/design/` and `_`-prefixed files are not published.
+- Links between pages are relative file links with the extension
+  (`permissions.md#resolution-order`); the site rewrites them to URLs and the build fails
+  on a link to a file that does not exist. Links to unpublished/source files
+  (`../AGENTS.md`) go to GitHub.
+- A new page goes into `site/sidebar.mjs` (the one sidebar); `npm run check` fails for a
+  published page it does not list, and for broken links/anchors/images or anything loaded
+  from another origin in the built site.
+- Diagrams are ` ```mermaid ` fences, rendered to inline SVG at build time.
+- Screenshots live in `docs/assets/screenshots/<name>.png` with a `<name>-light.png`
+  twin; reference the dark name only, the light one is paired automatically. Retake both
+  when the UI changes visibly, with seeded demo data only — no real names or secrets.
+- The site address comes from `site/site.config.mjs` (`SITE_URL`, `SITE_BASE`); CI builds
+  at the Pages base and at a root base.
 
 ## Architecture in one screen
 

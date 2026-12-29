@@ -1,4 +1,7 @@
-# Programmatic access
+---
+title: "Programmatic access"
+description: "Which credential to use where: workload identities and service accounts for automation, personal access tokens for people, MCP for AI assistants."
+---
 
 Anything that is not a browser — the MLflow Python client, the CLI, `curl`, a CI job, a pod —
 authenticates with one of two credentials:
@@ -38,7 +41,7 @@ may issue access tokens for its own account (see [Security notes](#security-note
 
 A pod presents its projected service-account token and the plugin validates it natively — no
 TokenReview call, no IdP round trip. Configuration, the namespace allowlist, and what account and
-group each service account is given are in [Kubernetes service accounts](kubernetes-auth).
+group each service account is given are in [Kubernetes service accounts](kubernetes-auth.md).
 
 The MLflow Python client sends `MLFLOW_TRACKING_TOKEN` as `Authorization: Bearer <token>`. Point
 it at the projected token:
@@ -85,7 +88,7 @@ def refresh_mlflow_token() -> None:
 
 Grant permissions to the `k8s:<namespace>` group (or to the individual
 `<name>.<namespace>@serviceaccount.cluster.local` account) as described in
-[What gets created](kubernetes-auth#what-gets-created).
+[What gets created](kubernetes-auth.md#what-gets-created).
 
 ### IdP client credentials and workload identity
 
@@ -96,7 +99,7 @@ short-lived token and send it as a bearer token. For such a token to authenticat
 1. **A provider must accept its issuer and audience.** The token is validated by the provider
    whose `issuer` matches its `iss` (with a single provider, by that provider): signature,
    `exp`, `iss` and `aud` are all checked. For the flat `default` provider set `OIDC_AUDIENCE` and
-   `OIDC_ISSUER` (see [OIDC Authentication](configuration#oidc-authentication)); a registry entry
+   `OIDC_ISSUER` (see [OIDC Authentication](configuration.md#oidc-authentication)); a registry entry
    always requires `audience`, `issuer` and `discovery_url`. Configure the IdP to put your MLflow
    audience into the token's `aud` — many issue client-credentials tokens for a different
    audience by default.
@@ -111,7 +114,7 @@ short-lived token and send it as a bearer token. For such a token to authenticat
      that username, bound to the provider that issues the token: on the **Service Accounts** page
      choose that provider as its sign-in source, or `POST /api/2.0/mlflow/users` with
      `"is_service_account": true` and `"service_account_source": "<provider-id>"`
-     ([API reference](api-reference#user-management)), then grant it permissions. Give the
+     ([API reference](api-reference.md#user-management)), then grant it permissions. Give the
      token's subject (`"subject": "<sub>"`) to bind it now — for example
      `repo:org/app:ref:refs/heads/main` for a GitHub Actions workflow — or leave it out and the
      first token from that provider binds its subject. An account that holds only the
@@ -132,7 +135,7 @@ short-lived token and send it as a bearer token. For such a token to authenticat
      from that provider, and only for a provider with `provisioning: jit`. Its groups are written as
      that login would write them, namespaced for any provider but `default`. It is never an admin
      unless `OIDC_TRUST_BEARER_GROUP_CLAIMS` is set. See the
-     [configuration reference](configuration#oidc-authentication).
+     [configuration reference](configuration.md#oidc-authentication).
 4. **Interactive or not is set per issuer.** A client-credentials token from the IdP people sign
    in with may issue access tokens for its own account — that is intended. A token-only issuer
    (a CI platform's OIDC issuer, a dedicated realm or tenant for workloads) is registered with
@@ -151,7 +154,7 @@ short-lived token and send it as a bearer token. For such a token to authenticat
    }
    ```
 
-   The fields of a registry entry are in [Provider registry fields](configuration#provider-registry-fields).
+   The fields of a registry entry are in [Provider registry fields](configuration.md#provider-registry-fields).
 
 A job then fetches a token and hands it to the MLflow client. With a client-credentials grant:
 
@@ -184,8 +187,8 @@ a notebook, a quick experiment, an exploratory script. It acts as that person, w
 permissions.
 
 **Create one** from the **Tokens** tab of your **User Profile** page (`/user`) — see
-[Access token tabs](admin-ui#access-token-tabs) — or with `POST /api/2.0/mlflow/users/current/tokens`
-from a signed-in session or your own IdP bearer token ([API reference](api-reference#access-tokens)).
+[Access token tabs](admin-ui.md#access-token-tabs) — or with `POST /api/2.0/mlflow/users/current/tokens`
+from a signed-in session or your own IdP bearer token ([API reference](api-reference.md#access-tokens)).
 The plaintext is shown **once**; copy it then.
 
 **Use it** as the basic-auth password:
@@ -267,7 +270,7 @@ way to obtain a bearer token — and neither option above is available to it.
 A scheduled job that only needs to empty the trash does not need a token at all: run
 `mlflow-oidc-auth trash cleanup` and `mlflow-oidc-auth trash sweep-permissions --apply` in the
 tracking server's image and configuration, in-process, instead of calling the admin routes or
-running `mlflow gc` (see [Scheduled cleanup](api-reference#scheduled-cleanup-mlflow-oidc-auth-trash-use-this-instead-of-mlflow-gc)).
+running `mlflow gc` (see [Scheduled cleanup](api-reference.md#scheduled-cleanup-mlflow-oidc-auth-trash-use-this-instead-of-mlflow-gc)).
 
 Accept the caveats that come with it:
 
@@ -300,7 +303,7 @@ Accept the caveats that come with it:
   **Revoke all tokens** of an account without deactivating it.
 - **Audited.** `user.token_create`, `user.token_rotate`, `user.token_delete` and
   `user.tokens_revoked` are recorded with the token's id, prefix and name — see
-  [Access tokens](api-reference#access-tokens).
+  [Access tokens](api-reference.md#access-tokens).
 - **Workload identities are revoked at the source.** Disable the service principal at the IdP
   and it gets no new tokens; the ones already issued run out at their `exp`. Remove a namespace
   from `namespace_allowlist` and its service accounts are refused once MLflow runs with the new

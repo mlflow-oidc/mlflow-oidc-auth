@@ -1,4 +1,7 @@
-# Development
+---
+title: "Development and contribution"
+description: "Set up a development environment, run the backend, frontend, integration and identity test suites, and follow the project's conventions."
+---
 
 This guide covers setting up a local development environment, running tests, and contributing to mlflow-oidc-auth.
 

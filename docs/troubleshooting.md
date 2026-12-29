@@ -1,4 +1,7 @@
-# Troubleshooting
+---
+title: "Troubleshooting"
+description: "Fixes for login failures at the callback, Entra ID setup, proxy and cookie problems, JWKS and bearer-token errors."
+---
 
 ## Large responses fail behind a proxy with a response size limit
 
@@ -41,7 +44,7 @@ Check, in this order:
 2. **Behind a reverse proxy**, either set `OIDC_REDIRECT_URI` to the public URL users browse, or
    leave it unset and set `TRUSTED_PROXIES` to the proxy's address so the callback URL is built
    from the forwarded host and scheme. Without `TRUSTED_PROXIES` the forwarded headers are ignored and
-   the callback URL names the internal address. See [Reverse proxies](configuration#reverse-proxies).
+   the callback URL names the internal address. See [Reverse proxies](configuration.md#reverse-proxies).
 3. **The cookie must be allowed back.**
    - With `SESSION_COOKIE_SECURE=true` the browser keeps the cookie only over `https`. Use it only
      when MLflow is served over `https`.
@@ -52,10 +55,12 @@ Check, in this order:
 5. **Each login can be completed once.** Refreshing the `/callback` page, or going back to it,
    replays an authorization code the provider has already accepted. Start the login again.
 
-!> **Upgrade first if you run a version older than 7.14.0.** Older versions retried a failed code
+:::caution
+**Upgrade first if you run a version older than 7.14.0.** Older versions retried a failed code
 exchange, and the retry always ended in `mismatching_state`. That hid the real error — for
 example the provider rejecting the code, or a signing key not being found. Current versions report
 the original error.
+:::
 
 ## Microsoft Entra ID (Azure AD)
 
@@ -77,7 +82,7 @@ OIDC_ADMIN_GROUP_NAME=<object id of the admin group>
   line up with the tokens a single tenant issues, and the login fails with a key or issuer error.
 - **Register the redirect URI under the "Web" platform** of the app registration, exactly as
   `OIDC_REDIRECT_URI` spells it. A "Single-page application" registration is for public clients; see
-  [Public clients](configuration#public-clients) if you run without a client secret. Entra accepts
+  [Public clients](oidc.md#public-clients) if you run without a client secret. Entra accepts
   `http://localhost` for development only.
 - **Scopes** may be space- or comma-separated; both are sent to Entra space-separated (since 7.4.3).
 - **Groups: by object ID or by name.** `OIDC_GROUP_NAME` and `OIDC_ADMIN_GROUP_NAME` must hold
@@ -98,11 +103,13 @@ OIDC_ADMIN_GROUP_NAME=<object id of the admin group>
   OIDC_ADMIN_GROUP_NAME="MLflow Admins"
   ```
 
-  > **Entra group names are not unique.** Anyone who can create a group in your tenant can create
-  > another one called "MLflow Users" or "MLflow Admins", join it, and sign in, in the second case as
-  > an MLflow administrator. The same goes for any name `OIDC_GROUP_NAME_PATTERN` matches, and for
-  > any group with permissions in MLflow. With this plugin, restrict group creation in Entra to
-  > people you trust with that. If you cannot, use the *groups* claim with object IDs instead.
+  :::caution
+  **Entra group names are not unique.** Anyone who can create a group in your tenant can create
+  another one called "MLflow Users" or "MLflow Admins", join it, and sign in, in the second case as
+  an MLflow administrator. The same goes for any name `OIDC_GROUP_NAME_PATTERN` matches, and for
+  any group with permissions in MLflow. With this plugin, restrict group creation in Entra to
+  people you trust with that. If you cannot, use the *groups* claim with object IDs instead.
+  :::
 
   Switching an existing deployment from one source to the other changes the names of the local
   groups. Permissions granted to the old ones no longer reach anyone, so grant them again to the new
@@ -190,5 +197,71 @@ On a current release, large downloads run at the same speed with and without the
 Requests for many small files each pay the authentication and permission check. Give the server
 enough `--workers` for the traffic you expect. For very large models, `--no-serve-artifacts` lets
 clients read the bucket directly, at the cost of governing access through the bucket rather than
-through this plugin. See [Performance baseline](performance-baseline#artifact-downloads) for the
+through this plugin. See [Performance baseline](performance-baseline.md#artifact-downloads) for the
 measurements and the benchmark script.
+
+## Links lose the path prefix behind a reverse proxy
+
+**Symptom.** MLflow is served under a prefix (`https://example.com/mlflow/`), the proxy strips
+it, and sign-in redirects, callback URLs or admin-UI links come back without the prefix — or
+name the internal host instead of the public one.
+
+**Cause.** `X-Forwarded-Prefix` (and `-Proto`, `-Host`, `-Port`, `-For`) are honoured only
+from a connecting client inside `TRUSTED_PROXIES`. The default is empty: no proxy is trusted
+and every forwarded header is ignored. A `TRUSTED_PROXIES` that names the wrong CIDR — the
+load balancer's address as the server sees it, not the public one — has the same effect.
+
+**Fix.** Set `TRUSTED_PROXIES` to the proxy's CIDR range and make the proxy send
+`X-Forwarded-Prefix` with the prefix it strips. Auth and permission decisions then run on
+the routed path (prefix removed), while login URLs and the dynamic redirect URI include
+the prefix. `OIDC_REDIRECT_URI` overrides the callback URL for the `default` provider only;
+named providers always derive theirs from the request. See
+[Reverse proxies](configuration.md#reverse-proxies) and [Deployment](deployment.md).
+
+A related trap: MLflow's own `--static-prefix` puts the prefix in the path instead. If it
+covers a plugin route (`/oidc` covers `/oidc/ui`), that route starts requiring sign-in and
+the server logs an error at startup naming it. Keep the static prefix off plugin paths.
+
+## SAML sign-in fails at the callback
+
+**Symptom.** The IdP posts back to `/callback/{provider_id}` and sign-in fails, while OIDC
+providers on the same server work.
+
+The SAML return is a cross-site form POST, so it never reads the session cookie —
+`SESSION_COOKIE_SAMESITE` is not the knob here. Correlation uses a per-attempt binding
+cookie (`HttpOnly; Secure; SameSite=None`, ten minutes, only its hash stored), gated by
+`SAML_LOGIN_BINDING`: `auto` (the default) enables it only when `SESSION_COOKIE_SECURE` is
+on. A binding-missing failure therefore usually means the deployment is not really on
+`https` end to end — `SESSION_COOKIE_SECURE=true` while users browse over `http`, a proxy
+terminating TLS without the server knowing, or a browser blocking the cookie. Fix the
+scheme story first; `SAML_LOGIN_BINDING=off` exists for IdPs that cannot return the cookie,
+at the cost of that binding check. See [SAML authentication](saml-auth.md#browser-binding).
+
+## Works in the UI, denied from the API (workspaces)
+
+**Symptom.** With workspaces enabled, a user sees an experiment in the UI but an API or SDK
+call for it is denied — or the reverse.
+
+The API selects the workspace with the `X-MLFLOW-WORKSPACE` header. A request that names a
+workspace gets the workspace-permission fallback; a header-less request does not — it falls
+back to `DEFAULT_MLFLOW_PERMISSION` (deny by default) for ordinary resources, even though
+MLflow still serves it from the default workspace. So a client that forgets the header is
+judged differently from the UI, which always sends it. Set the header in the client (the
+MLflow client reads it from its workspace configuration), and check the answer with
+[Check access](admin-ui.md#check-access) in the workspace the request names. The header is
+ignored entirely when `MLFLOW_ENABLE_WORKSPACES` is off.
+
+## Users are signed out sooner than the cookie lifetime
+
+**Symptom.** Sessions end after an hour (or whatever the IdP's token lifetime is) although
+`SESSION_COOKIE_MAX_AGE_SECONDS` defaults to 14 days.
+
+A session dies at the earliest of: the cookie/session-row expiry, the IdP token's
+`expires_at` (minus `OIDC_SESSION_EXPIRY_LEEWAY_SECONDS`, default 30), revocation, logout
+or deactivation. Without a refresh token there is nothing to renew with, so the IdP's
+lifetime wins. Set `OIDC_USE_REFRESH_TOKEN=true` (and make sure the provider issues refresh
+tokens — see [Refresh tokens](oidc.md#refresh-tokens-from-providers-without-offline_access))
+for silent renewal. The same symptom appears after rotating `SECRET_KEY` without setting
+`SESSION_TOKEN_ENCRYPTION_KEY`: stored tokens become unreadable and the next IdP expiry
+forces a fresh sign-in. That is fail-closed by design; set a stable
+`SESSION_TOKEN_ENCRYPTION_KEY` before rotating `SECRET_KEY`.

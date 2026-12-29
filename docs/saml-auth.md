@@ -1,4 +1,7 @@
-# SAML authentication
+---
+title: "SAML authentication"
+description: "Sign in through a SAML 2.0 identity provider: provider registration, signed requests, browser binding, SameSite and single logout."
+---
 
 Let people sign in to MLflow through a SAML 2.0 identity provider — ADFS, Entra ID, Okta, Ping,
 Shibboleth, Keycloak — alongside or instead of OIDC. The plugin is a SAML **service provider
@@ -8,8 +11,8 @@ IdP posts back, and opens the same server-side session an OIDC login would.
 **SAML is browser-only.** It has no bearer token: an assertion is posted once, by a browser, and
 consumed. Anything that is not a browser — the MLflow Python SDK, the CLI, a CI job, a pod — keeps
 authenticating the way it does today: an OIDC bearer token, a [Kubernetes service-account
-token](kubernetes-auth), or a username and personal access token — see
-[Programmatic access](programmatic-access) for which fits automation and which fits a person. A SAML provider never validates an
+token](kubernetes-auth.md), or a username and personal access token — see
+[Programmatic access](programmatic-access.md) for which fits automation and which fits a person. A SAML provider never validates an
 `Authorization` header, and nothing about it changes how those are checked.
 
 ## Installing
@@ -67,7 +70,7 @@ Three values are required, and each is something every assertion is checked agai
 `idp_sso_url` (the IdP's HTTP-Redirect SingleSignOnService) is required too, unless the metadata
 supplies it. `idp_sso_url`, `idp_slo_url` and `idp_metadata_url` must be `https`.
 
-The full field list, with defaults, is in [Configuration](configuration#saml-provider-fields).
+The full field list, with defaults, is in [Configuration](configuration.md#saml-provider-fields).
 Fields that configure bearer-token validation — `audience`, `issuer`, `discovery_url`,
 `client_id`, `allowed_algorithms`, `allow_tokens_without_expiry` and the Kubernetes key fields —
 are refused on a SAML entry rather than ignored, and the SAML fields are refused on every other
@@ -317,7 +320,7 @@ SAML logins provision through the same policy as OIDC ones:
 - **Administrators.** Only when the entry sets `admin_source: claims`; the default for any
   provider but `default` is `none`.
 - **Provisioning.** `provisioning: jit` creates users at first login; `scim` and `none` require
-  the account to exist already (for example through [SCIM](scim)).
+  the account to exist already (for example through [SCIM](scim.md)).
 - **Workspaces.** With `MLFLOW_ENABLE_WORKSPACES` and no `OIDC_WORKSPACE_DETECTION_PLUGIN`, an
   attribute named `OIDC_WORKSPACE_CLAIM_NAME` assigns workspaces as the claim does for OIDC. When
   a plugin *is* configured it is the only source of membership; it reads an OAuth access token,

@@ -4,7 +4,7 @@ Thank you for contributing.
 
 ## Before You Start
 
-- Read the project documentation in docs/.
+- Read the project documentation in docs/ (published at https://mlflow-oidc.github.io/mlflow-oidc-auth/).
 - Be respectful and follow the Code of Conduct in CODE_OF_CONDUCT.md.
 - For security issues, do not open a public issue. Follow SECURITY.md.
 
@@ -64,6 +64,14 @@ Type checking and linting:
 cd web-react
 npx tsc -b
 yarn lint
+```
+
+Documentation site (Astro + Starlight in site/, reading docs/ in place):
+
+```bash
+cd site && npm install
+npm run dev     # preview
+npm run build && npm run check && npm test   # what CI runs
 ```
 
 Optional CI-like backend run:

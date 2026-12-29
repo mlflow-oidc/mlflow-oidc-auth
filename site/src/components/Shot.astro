@@ -1,0 +1,51 @@
+---
+// A screenshot from docs/assets/screenshots/, wide and for phones, in the
+// theme's own colours when the light twin (`<name>-light.png`) exists. Both
+// are lazy and the hidden one is display:none, so only the visible one is
+// fetched. Sizes are fixed from the files, so the page does not jump.
+import { getImage } from "astro:assets";
+
+interface Props {
+  wide: string;
+  narrow?: string;
+  alt: string;
+}
+const { wide, narrow, alt } = Astro.props;
+
+const files = import.meta.glob("../../../docs/assets/screenshots/*.png", { eager: true, import: "default" }) as Record<string, ImageMetadata>;
+const find = (name?: string) => (name ? files[`../../../docs/assets/screenshots/${name}.png`] : undefined);
+const srcset = (images: any[]) => images.map((i) => `${i.src} ${i.options.width}w`).join(", ");
+
+async function variant(theme: "dark" | "light" | undefined) {
+  const suffix = theme === "light" ? "-light" : "";
+  const w = find(wide + suffix);
+  const n = find(narrow ? narrow + suffix : undefined);
+  if (!w) return undefined;
+  const wides = await Promise.all([640, 960, 1280, 1920].map((width) => getImage({ src: w, width, format: "webp" })));
+  const narrows = n ? await Promise.all([390, 780].map((width) => getImage({ src: n, width, format: "webp" }))) : [];
+  return { theme, wides, narrows, mid: wides[2] };
+}
+const dark = await variant("dark");
+const light = await variant("light");
+if (!dark) throw new Error(`no screenshot docs/assets/screenshots/${wide}.png`);
+// With no light twin the picture is shown as it is in both themes.
+const variants = light ? [dark, light] : [{ ...dark, theme: undefined }];
+---
+
+{variants.map((v) => (
+  <picture class={v!.theme ? `theme-${v!.theme}` : undefined}>
+    {v!.narrows.length > 0 && (
+      <source media="(max-width: 640px)" srcset={srcset(v!.narrows)} sizes="94vw" width={v!.narrows[1].options.width} height={v!.narrows[1].options.height} type="image/webp" />
+    )}
+    <img
+      src={v!.mid.src}
+      srcset={srcset(v!.wides)}
+      sizes="(min-width: 1100px) 1080px, 94vw"
+      width={v!.mid.options.width}
+      height={v!.mid.options.height}
+      alt={alt}
+      loading="lazy"
+      decoding="async"
+    />
+  </picture>
+))}

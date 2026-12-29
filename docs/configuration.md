@@ -1,6 +1,9 @@
-# Configuration Reference
+---
+title: "Configuration reference"
+description: "Every environment variable: OIDC and SAML providers, groups, permissions, database, sessions, proxies, workspaces, SCIM, caching and logging."
+---
 
-The application is configured through environment variables, `.env` files, or pluggable secret providers (AWS, Azure, Vault, Kubernetes). See [Configuration Providers](configuration-providers) for cloud-specific setup.
+The application is configured through environment variables, `.env` files, or pluggable secret providers (AWS, Azure, Vault, Kubernetes). See [Configuration Providers](configuration-providers.md) for cloud-specific setup.
 
 ## Environment Variables
 
@@ -10,23 +13,23 @@ The application is configured through environment variables, `.env` files, or pl
 |----------|------|---------|-------------|
 | `OIDC_DISCOVERY_URL` | String | *Required* | OIDC discovery endpoint URL (e.g., `https://idp.example.com/.well-known/openid-configuration`) |
 | `OIDC_CLIENT_ID` | String | *Required* | Client ID registered with your OIDC provider |
-| `OIDC_CLIENT_SECRET` | String | *Required unless `OIDC_PUBLIC_CLIENT`* | Client secret for your OIDC application. Leave it unset only for a client declared public with `OIDC_PUBLIC_CLIENT=true` — see [Public clients](#public-clients). Unset without that declaration, the client is not registered and an error names it |
-| `OIDC_PUBLIC_CLIENT` | Boolean | `false` | Declare the client a **public client**: one the provider issued without a client secret. It is registered with no secret, and PKCE (`OIDC_CODE_CHALLENGE`, on by default) authenticates the token exchange instead. Requires PKCE, and refuses an `OIDC_CLIENT_SECRET` set alongside it — both are errors that leave the client unregistered. See [Public clients](#public-clients) |
+| `OIDC_CLIENT_SECRET` | String | *Required unless `OIDC_PUBLIC_CLIENT`* | Client secret for your OIDC application. Leave it unset only for a client declared public with `OIDC_PUBLIC_CLIENT=true` — see [Public clients](oidc.md#public-clients). Unset without that declaration, the client is not registered and an error names it |
+| `OIDC_PUBLIC_CLIENT` | Boolean | `false` | Declare the client a **public client**: one the provider issued without a client secret. It is registered with no secret, and PKCE (`OIDC_CODE_CHALLENGE`, on by default) authenticates the token exchange instead. Requires PKCE, and refuses an `OIDC_CLIENT_SECRET` set alongside it — both are errors that leave the client unregistered. See [Public clients](oidc.md#public-clients) |
 | `OIDC_POST_LOGOUT_REDIRECT` | Boolean | `true` | Whether RP-initiated logout sends `post_logout_redirect_uri` (the `/oidc/ui/auth` page) to the provider's `end_session_endpoint`. `client_id` and `id_token_hint` are sent either way. Set `false` for providers that offer no way to register a post-logout redirect URI and show an error page for an unregistered one: under OIDC RP-Initiated Logout 1.0 the parameter is optional, so the provider ends its session and shows its own logged-out page. Applies to the default and every named OIDC provider unless the provider sets `post_logout_redirect` itself (see [Provider registry fields](#provider-registry-fields)). The MLflow session is cleared in both modes. Parsing is deliberate for a default-on flag: `true`, `1`, `t` keep it on; `false`, `0`, `f`, `no`, `off`, `n` turn it off (all case-insensitive, surrounding whitespace ignored); unset or an empty value keeps it on silently; any other value keeps it on and logs one startup warning naming the key and only the value's length, never the value |
-| `OIDC_REDIRECT_URI` | String | Auto-detected | Redirect URI for the OIDC callback (`/callback`). If not set, calculated dynamically from proxy headers, which works correctly behind reverse proxies once `TRUSTED_PROXIES` is set. Users must browse MLflow on the same origin as this URI, or login fails at the callback — see [Troubleshooting](troubleshooting#login-fails-after-returning-from-the-identity-provider) |
+| `OIDC_REDIRECT_URI` | String | Auto-detected | Redirect URI for the OIDC callback (`/callback`). If not set, calculated dynamically from proxy headers, which works correctly behind reverse proxies once `TRUSTED_PROXIES` is set. Users must browse MLflow on the same origin as this URI, or login fails at the callback — see [Troubleshooting](troubleshooting.md#login-fails-after-returning-from-the-identity-provider) |
 | `OIDC_SCOPE` | String | `openid,email,profile` | Comma-separated list of OIDC scopes to request |
 | `OIDC_AUTHORIZE_PARAMS` | JSON object | unset | Extra parameters sent on every authorization request of the synthesised `default` provider, as a JSON object of string values, e.g. `{"access_type": "offline", "prompt": "consent"}`. The same as the registry field [`authorize_params`](#provider-registry-fields), with the same refused names. Unlike a registry entry, an invalid value does not disable the provider: the parameters are dropped and an error is logged |
 | `OIDC_AUDIENCE` | String | None | Expected JWT `aud` claim value (e.g., your client ID or API identifier). When set, bearer tokens are rejected if the `aud` claim doesn't match. Recommended for production to prevent token confusion attacks |
 | `OIDC_ISSUER` | String | None | Expected JWT `iss` claim value. When set, tokens whose issuer does not match are rejected. Also a required precondition for `OIDC_PROVISION_ON_BEARER_AUTH` |
-| `OIDC_PROVISION_ON_BEARER_AUTH` | Boolean | `false` | Auto-create a permission record on first bearer-token authentication for API-first users who never logged in via the browser (fixes ownerless resources, issue #262). Requires **both** `OIDC_AUDIENCE` and `OIDC_ISSUER` set. Provisioned users are **non-admin** and are treated as interactive login from the same provider would treat them: the same group-authorization gate (an admin group name admits only through a provider with `admin_source: claims`), no account for a provider whose `provisioning` is not `jit`, and the same group membership — namespaced as `<provider-id>:<group>` for any provider but `default`, and none for `group_sync: none`. **Note:** unlike browser login (which reads groups from the ID token, or from the UserInfo endpoint with `OIDC_USERINFO_GROUPS` — see [Claims and the UserInfo endpoint](#claims-and-the-userinfo-endpoint)), the bearer path resolves groups from the token itself — the access token must carry the groups claim (or `OIDC_GROUP_DETECTION_PLUGIN` must accept the presented JWT), otherwise the user fails the group gate and is not provisioned (they continue to be denied creation, never silently over-granted) |
+| `OIDC_PROVISION_ON_BEARER_AUTH` | Boolean | `false` | Auto-create a permission record on first bearer-token authentication for API-first users who never logged in via the browser (fixes ownerless resources, issue #262). Requires **both** `OIDC_AUDIENCE` and `OIDC_ISSUER` set. Provisioned users are **non-admin** and are treated as interactive login from the same provider would treat them: the same group-authorization gate (an admin group name admits only through a provider with `admin_source: claims`), no account for a provider whose `provisioning` is not `jit`, and the same group membership — namespaced as `<provider-id>:<group>` for any provider but `default`, and none for `group_sync: none`. **Note:** unlike browser login (which reads groups from the ID token, or from the UserInfo endpoint with `OIDC_USERINFO_GROUPS` — see [Claims and the UserInfo endpoint](oidc.md#claims-and-the-userinfo-endpoint)), the bearer path resolves groups from the token itself — the access token must carry the groups claim (or `OIDC_GROUP_DETECTION_PLUGIN` must accept the presented JWT), otherwise the user fails the group gate and is not provisioned (they continue to be denied creation, never silently over-granted) |
 | `OIDC_TRUST_BEARER_GROUP_CLAIMS` | Boolean | `false` | Whether a bearer token may confer **admin** (via `OIDC_ADMIN_GROUP_NAME` membership in its group claim). Default false: admin is never granted from a token. Only enable if the IdP — not the token subject — controls the groups claim on audience-restricted tokens |
 | `OIDC_PROVIDER_DISPLAY_NAME` | String | `Login with OIDC` | Display name shown on the login page button |
-| `OIDC_GROUPS_ATTRIBUTE` | String | `groups` | Claim that contains the user's group memberships, read from the ID token — or, with `OIDC_USERINFO_GROUPS`, from the UserInfo response when the ID token lacks it (see [Claims and the UserInfo endpoint](#claims-and-the-userinfo-endpoint)) |
-| `OIDC_USERINFO_GROUPS` | Boolean | `false` | Let the groups claim (`OIDC_GROUPS_ATTRIBUTE`) and the workspace claim (`OIDC_WORKSPACE_CLAIM_NAME`) be read from the provider's UserInfo endpoint when the ID token lacks them. Off by default: those claims decide who may log in, who is an administrator and which workspaces a user joins, so they come from the ID token alone unless you opt in. Identity claims are completed from UserInfo either way. Registry equivalent: `userinfo_groups`. See [Claims and the UserInfo endpoint](#claims-and-the-userinfo-endpoint) |
+| `OIDC_GROUPS_ATTRIBUTE` | String | `groups` | Claim that contains the user's group memberships, read from the ID token — or, with `OIDC_USERINFO_GROUPS`, from the UserInfo response when the ID token lacks it (see [Claims and the UserInfo endpoint](oidc.md#claims-and-the-userinfo-endpoint)) |
+| `OIDC_USERINFO_GROUPS` | Boolean | `false` | Let the groups claim (`OIDC_GROUPS_ATTRIBUTE`) and the workspace claim (`OIDC_WORKSPACE_CLAIM_NAME`) be read from the provider's UserInfo endpoint when the ID token lacks them. Off by default: those claims decide who may log in, who is an administrator and which workspaces a user joins, so they come from the ID token alone unless you opt in. Identity claims are completed from UserInfo either way. Registry equivalent: `userinfo_groups`. See [Claims and the UserInfo endpoint](oidc.md#claims-and-the-userinfo-endpoint) |
 | `OIDC_USERNAME_FIELD` | String | `email,preferred_username` | Comma-separated list of userinfo/token claim names tried in order to resolve the login identity. The first non-empty string field wins and is lowercased. Use this when your IdP shouldn't be identified by email (e.g. it may be reassigned) or when you want a stable claim like `sub` instead. **Note:** leaving this effectively empty logs a startup warning — no login or bearer-token authentication could ever resolve a username |
 | `OIDC_DISPLAY_NAME_FIELD` | String | `name` | Comma-separated list of userinfo/token claim names tried in order to resolve the human-readable display name shown in the UI. The first non-empty string field wins. **Note:** leaving this effectively empty logs a startup warning — no login could ever resolve a display name |
 | `OIDC_SESSION_EXPIRY_LEEWAY_SECONDS` | Integer | `30` | Clock-skew leeway applied to the IdP-issued token expiry. Sessions are rejected once `now >= expires_at - leeway`, forcing the user back through the OIDC login flow so IdP-side changes (deactivation, group changes, MFA enrollment) take effect within the token's lifetime instead of waiting for the cookie TTL |
-| `OIDC_USE_REFRESH_TOKEN` | Boolean | `false` | When `true`, request `offline_access` and persist the refresh token in the session so expired sessions are silently refreshed against the IdP without forcing a visible login. `offline_access` is left out for a provider whose discovery document lists `scopes_supported` without it — such a provider rejects the scope — and a warning is logged once; a provider that asks for offline access its own way gets it through `authorize_params` (see [Refresh tokens from providers without `offline_access`](#refresh-tokens-from-providers-without-offline_access)). An `offline_access` written into `OIDC_SCOPE` is always sent. Disabled by default because many enterprises require additional approval for `offline_access`. The refresh token is kept encrypted on the server-side session row, never in the cookie (see [Sessions](#sessions)), and concurrent requests on an expired session exchange it exactly once, so IdPs with refresh-token rotation and reuse detection do not end the session |
+| `OIDC_USE_REFRESH_TOKEN` | Boolean | `false` | When `true`, request `offline_access` and persist the refresh token in the session so expired sessions are silently refreshed against the IdP without forcing a visible login. `offline_access` is left out for a provider whose discovery document lists `scopes_supported` without it — such a provider rejects the scope — and a warning is logged once; a provider that asks for offline access its own way gets it through `authorize_params` (see [Refresh tokens from providers without `offline_access`](oidc.md#refresh-tokens-from-providers-without-offline_access)). An `offline_access` written into `OIDC_SCOPE` is always sent. Disabled by default because many enterprises require additional approval for `offline_access`. The refresh token is kept encrypted on the server-side session row, never in the cookie (see [Sessions](#sessions)), and concurrent requests on an expired session exchange it exactly once, so IdPs with refresh-token rotation and reuse detection do not end the session |
 
 ### Provider registry fields
 
@@ -36,11 +39,11 @@ Per-provider fields set on an entry in `AUTH_PROVIDERS` / `AUTH_PROVIDERS_FILE` 
 |-------|------|---------|-------------|
 | `authorize_params` | Object | `{}` | `oidc` providers only. Extra parameters sent on every authorization request to this provider, as a JSON object of string values — for what a provider needs beyond the standard request, such as `access_type`, `prompt`, `login_hint`, `domain_hint` or `acr_values`. Refused at load, together with the whole entry: a non-string value, and any parameter the login flow sets itself (`state`, `nonce`, `redirect_uri`, `client_id`, `response_type`, `response_mode`, `scope`, `code_challenge`, `code_challenge_method`, `code_verifier`, `request`, `request_uri`, in any letter case), since replacing one would remove a protection, and the names of the OAuth library's own arguments (`url`, `uri`, `client`, `authorization_endpoint`, `self`), which would break every login. For the synthesised `default` provider it comes from `OIDC_AUTHORIZE_PARAMS` |
 | `post_logout_redirect` | Boolean | the global `OIDC_POST_LOGOUT_REDIRECT` | `oidc` providers only. Whether RP-initiated logout at this provider sends `post_logout_redirect_uri`. Set `false` on a provider that cannot register a post-logout redirect URI while others in the same registry can; set `true` to keep it for one provider when the global flag is off. When absent the provider follows `OIDC_POST_LOGOUT_REDIRECT`, as the synthesised `default` provider always does. Must be a JSON boolean (`"false"` is refused); set on a `saml` or `k8s` provider the entry is refused at load |
-| `public_client` | Boolean | `false` | Declare this OIDC provider a **public client**, registered without a client secret and authenticated by PKCE instead. The same rules as `OIDC_PUBLIC_CLIENT`: requires PKCE, and refuses a secret (`OIDC_CLIENT_SECRET_<PROVIDER_ID>`) configured alongside it. Without it, a provider with no secret is not registered. Accepted only on `oidc` providers; set on `saml` or `k8s` the entry is refused at load. Must be a JSON boolean (`"true"` is refused). For the synthesised `default` provider it comes from `OIDC_PUBLIC_CLIENT`. See [Public clients](#public-clients) |
+| `public_client` | Boolean | `false` | Declare this OIDC provider a **public client**, registered without a client secret and authenticated by PKCE instead. The same rules as `OIDC_PUBLIC_CLIENT`: requires PKCE, and refuses a secret (`OIDC_CLIENT_SECRET_<PROVIDER_ID>`) configured alongside it. Without it, a provider with no secret is not registered. Accepted only on `oidc` providers; set on `saml` or `k8s` the entry is refused at load. Must be a JSON boolean (`"true"` is refused). For the synthesised `default` provider it comes from `OIDC_PUBLIC_CLIENT`. See [Public clients](oidc.md#public-clients) |
 | `bearer_adopts_unbound_accounts` | Boolean | `false` | `oidc` providers other than `default` only. Let this provider's bearer tokens reach an existing non-admin person's account that no identity has ever been recorded for — typically one its bearer provisioning created before identities were bound — and bind it to the token's `(provider, sub)` on first use, after which only that identity reaches it. Never an account in an email domain whose accounts belong to another provider (unless listed in its `allowed_email_domains`), and never one carrying the identity migration's placeholder: for an account from before identities were recorded, an administrator removes the placeholder first (`DELETE /api/2.0/mlflow/users/{username}/identities`). Off by default. Turn it on for a CI or service-principal issuer whose accounts predate this release. Must be a JSON `true` or `false` |
-| `userinfo_groups` | Boolean | `false` | `oidc` providers only. Let this provider's UserInfo endpoint supply the groups and workspace claims when the ID token lacks them. The same rules as `OIDC_USERINFO_GROUPS`, which sets it for the synthesised `default` provider. Must be a JSON `true` or `false` (a string such as `"true"` is rejected), and is rejected on a `saml` or `k8s` provider. See [Claims and the UserInfo endpoint](#claims-and-the-userinfo-endpoint) |
-| `interactive` | Boolean | `true` for `oidc` and `saml`, `false` for `k8s` | Whether the provider carries a browser login and appears on the login page. Set `false` on an `oidc` provider that only issues tokens to workloads — a service principal's client-credentials tokens or a CI workload-identity issuer. A bearer token from a non-interactive provider authenticates normally but is refused (`403`) by every endpoint that issues an access token. Must be a JSON boolean; `true` on a `k8s` provider is refused at load. See [Programmatic access](programmatic-access#idp-client-credentials-and-workload-identity) |
-| `allow_tokens_without_expiry` | Boolean | `false` | Accept a bearer token that carries no `exp` claim. By default every provider — including the synthesised `default` one — refuses such a token, because nothing else would ever make it stop working. Accepted only on token providers (`oidc`, `k8s`); set on `saml` or any other type the entry is refused at load. Must be a JSON boolean (`"true"` is refused). Waives only a *missing* `exp`: a present `exp` in the past, the issuer, the audience and the signature are all still enforced. Setting it logs a warning at startup. Intended for legacy Kubernetes service-account tokens — see [Kubernetes service accounts](kubernetes-auth#tokens-without-an-expiry) |
+| `userinfo_groups` | Boolean | `false` | `oidc` providers only. Let this provider's UserInfo endpoint supply the groups and workspace claims when the ID token lacks them. The same rules as `OIDC_USERINFO_GROUPS`, which sets it for the synthesised `default` provider. Must be a JSON `true` or `false` (a string such as `"true"` is rejected), and is rejected on a `saml` or `k8s` provider. See [Claims and the UserInfo endpoint](oidc.md#claims-and-the-userinfo-endpoint) |
+| `interactive` | Boolean | `true` for `oidc` and `saml`, `false` for `k8s` | Whether the provider carries a browser login and appears on the login page. Set `false` on an `oidc` provider that only issues tokens to workloads — a service principal's client-credentials tokens or a CI workload-identity issuer. A bearer token from a non-interactive provider authenticates normally but is refused (`403`) by every endpoint that issues an access token. Must be a JSON boolean; `true` on a `k8s` provider is refused at load. See [Programmatic access](programmatic-access.md#idp-client-credentials-and-workload-identity) |
+| `allow_tokens_without_expiry` | Boolean | `false` | Accept a bearer token that carries no `exp` claim. By default every provider — including the synthesised `default` one — refuses such a token, because nothing else would ever make it stop working. Accepted only on token providers (`oidc`, `k8s`); set on `saml` or any other type the entry is refused at load. Must be a JSON boolean (`"true"` is refused). Waives only a *missing* `exp`: a present `exp` in the past, the issuer, the audience and the signature are all still enforced. Setting it logs a warning at startup. Intended for legacy Kubernetes service-account tokens — see [Kubernetes service accounts](kubernetes-auth.md#tokens-without-an-expiry) |
 
 **Bearer tokens with more than one provider.** When the registry holds more than one provider of
 any type — two OIDC providers, SAML beside an OIDC provider, or the `default` provider beside a
@@ -50,7 +53,7 @@ username it carries. A bound identity reaches only its own user; an account anot
 identity owns is refused; an account from before identities were recorded can be reached only
 through the `default` provider; and a token from any other provider without a `sub` is refused.
 A service account is reached only the way its sign-in source says, with one provider or with none
-(see [Programmatic access](programmatic-access#automation-oidc-service-accounts)).
+(see [Programmatic access](programmatic-access.md#automation-oidc-service-accounts)).
 A token whose identity has no account yet is accepted only once `OIDC_PROVISION_ON_BEARER_AUTH`
 has created the account and bound it to that identity, as a login binds it. An account this provider's
 bearer provisioning created before this release is unbound and is refused, unless the provider sets
@@ -82,7 +85,7 @@ that should own it, or have accounts created there first (for example by SCIM).
 
 ### SAML provider fields
 
-Fields for an entry with `"type": "saml"` (requires the `[saml]` extra). They are refused on any other type, and a SAML entry refuses the bearer-token fields (`audience`, `issuer`, `discovery_url`, `client_id`, `allowed_algorithms`, `allow_tokens_without_expiry`, and the Kubernetes key fields) as well as `identity_binding: email`. See [SAML Authentication](saml-auth).
+Fields for an entry with `"type": "saml"` (requires the `[saml]` extra). They are refused on any other type, and a SAML entry refuses the bearer-token fields (`audience`, `issuer`, `discovery_url`, `client_id`, `allowed_algorithms`, `allow_tokens_without_expiry`, and the Kubernetes key fields) as well as `identity_binding: email`. See [SAML Authentication](saml-auth.md).
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -119,11 +122,11 @@ Both settings apply to browser login (OIDC and SAML) and to bearer auto-provisio
 
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
-| `DEFAULT_MLFLOW_PERMISSION` | String | `NO_PERMISSIONS` | Default permission level when no explicit permission is found (deny by default since v7.6.0; it was `MANAGE` before). Options: `READ`, `USE`, `EDIT`, `MANAGE`, `NO_PERMISSIONS`. See [Permissions](permissions) |
-| `PERMISSION_SOURCE_ORDER` | String | `user,group,regex,group-regex` | Comma-separated order for evaluating permission sources. The first source with a matching permission wins. See [Permissions](permissions#permission-source-order) |
-| `RESTRICT_RESOURCE_CREATION` | Boolean | `false` | When enabled, require EDIT+ permission (via name regex / group-regex, with a workspace fallback) to create experiments and registered models. **Note:** ineffective on its own if `DEFAULT_MLFLOW_PERMISSION` is `EDIT` or `MANAGE`. It works with the default `NO_PERMISSIONS` and with `READ` or `USE`, since none of those can create; or use workspaces. Off by default, matching upstream MLflow. See [Resource Creation Authorization](permissions#resource-creation-authorization) |
-| `RESTRICT_USER_AND_GROUP_LISTING` | Boolean | `false` | When enabled, a non-admin is listed only itself, its groups and the members of the workspaces it manages, the workspace member lists need `MANAGE` instead of `READ`, and grant dialogs take a typed name. Admins always see everyone. It hides the directory, not every name: see [Restricting user and group listing](permissions#restricting-user-and-group-listing) for what stays visible |
-| `RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS` | Boolean | `false` | Only with `MLFLOW_ENABLE_WORKSPACES=true`. When enabled, a non-admin may create or update a user or group grant on a resource (experiment, scorer, registered model, prompt, MCP server, skill) only for a grantee holding at least `READ` on the resource's workspace; otherwise `403`. Admins are not restricted and existing grants keep working. See [Keeping grants within a workspace](permissions#keeping-grants-within-a-workspace) |
+| `DEFAULT_MLFLOW_PERMISSION` | String | `NO_PERMISSIONS` | Default permission level when no explicit permission is found (deny by default since v7.6.0; it was `MANAGE` before). Options: `READ`, `USE`, `EDIT`, `MANAGE`, `NO_PERMISSIONS`. See [Permissions](permissions.md) |
+| `PERMISSION_SOURCE_ORDER` | String | `user,group,regex,group-regex` | Comma-separated order for evaluating permission sources. The first source with a matching permission wins. See [Permissions](permissions.md#resolution-order) |
+| `RESTRICT_RESOURCE_CREATION` | Boolean | `false` | When enabled, require EDIT+ permission (via name regex / group-regex, with a workspace fallback) to create experiments and registered models. **Note:** ineffective on its own if `DEFAULT_MLFLOW_PERMISSION` is `EDIT` or `MANAGE`. It works with the default `NO_PERMISSIONS` and with `READ` or `USE`, since none of those can create; or use workspaces. Off by default, matching upstream MLflow. See [Resource Creation Authorization](resource-permissions.md#resource-creation-authorization) |
+| `RESTRICT_USER_AND_GROUP_LISTING` | Boolean | `false` | When enabled, a non-admin is listed only itself, its groups and the members of the workspaces it manages, the workspace member lists need `MANAGE` instead of `READ`, and grant dialogs take a typed name. Admins always see everyone. It hides the directory, not every name: see [Restricting user and group listing](resource-permissions.md#restricting-user-and-group-listing) for what stays visible |
+| `RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS` | Boolean | `false` | Only with `MLFLOW_ENABLE_WORKSPACES=true`. When enabled, a non-admin may create or update a user or group grant on a resource (experiment, scorer, registered model, prompt, MCP server, skill) only for a grantee holding at least `READ` on the resource's workspace; otherwise `403`. Admins are not restricted and existing grants keep working. See [Keeping grants within a workspace](resource-permissions.md#keeping-grants-within-a-workspace) |
 
 ### Database
 
@@ -157,8 +160,8 @@ Both settings apply to browser login (OIDC and SAML) and to bearer auto-provisio
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
 | `OIDC_GEN_AI_GATEWAY_ENABLED` | Boolean | `true` | Enable AI Gateway permission management in the admin UI and API. Disable if you don't use MLflow AI Gateway |
-| `MLFLOW_ENABLE_WORKSPACES` | Boolean | `false` | Enable workspace (multi-tenant) support. See [Workspaces](workspaces) |
-| `MLFLOW_SERVER_ENABLE_MCP` | Boolean | `false` | MLflow's own setting (3.19+; needs `pip install 'mlflow[mcp]'`): serve MLflow's tracking tools to AI assistants at `/mcp`. See [AI assistants](programmatic-access#ai-assistants-mcp) |
+| `MLFLOW_ENABLE_WORKSPACES` | Boolean | `false` | Enable workspace (multi-tenant) support. See [Workspaces](workspaces.md) |
+| `MLFLOW_SERVER_ENABLE_MCP` | Boolean | `false` | MLflow's own setting (3.19+; needs `pip install 'mlflow[mcp]'`): serve MLflow's tracking tools to AI assistants at `/mcp`. See [AI assistants](programmatic-access.md#ai-assistants-mcp) |
 | `ENABLE_API_DOCS` | Boolean | `false` | Enable OpenAPI documentation at `/openapi.json`, Swagger UI at `/docs`, and ReDoc at `/redoc` |
 
 ### Request handling
@@ -182,7 +185,7 @@ The plugin uses TTL caches to avoid repeated database lookups on every request. 
 | `OIDC_JWKS_CACHE_TTL_SECONDS` | Integer | `300` | Time-to-live (seconds) for the JWKS key set cache. The OIDC provider's signing keys are fetched once and cached for this duration. Expired keys are never used: an identity provider outage longer than this stops bearer traffic with a `503` until the provider answers, so raise it to ride out longer outages (a larger value also delays when a retired signing key stops being accepted). This is always a local in-process cache (not affected by `CACHE_BACKEND`) because JWKS data is identical across replicas |
 | `OIDC_HTTP_TIMEOUT_SECONDS` | Integer | `10` | Timeout (seconds) applied to OIDC discovery and JWKS HTTP fetches. Set lower for faster failover when the IdP is unreachable; without a timeout a hung IdP can block request threads until the OS-level TCP timeout (~2 minutes), causing cascading auth failures |
 | `OIDC_VERIFY_SSL` | Boolean | `true` | Verify the OIDC provider's TLS certificate on discovery, JWKS, and token requests. Only set to `false` for providers using self-signed certificates in a trusted network. Certificates are checked against the operating system's trust store, so a private or TLS-inspection root CA installed system-wide is trusted (see *Outbound HTTPS trusts the operating system's certificate store* under Upgrading) |
-| `OIDC_CODE_CHALLENGE` | String | `S256` | PKCE code-challenge method for the authorization-code flow. `S256` (or `true`/`yes`/`on`/`1`), or `none`/`off`/`false`/`no`/`0` to disable. An unrecognised value warns and falls back to `S256`. See [PKCE](#pkce) |
+| `OIDC_CODE_CHALLENGE` | String | `S256` | PKCE code-challenge method for the authorization-code flow. `S256` (or `true`/`yes`/`on`/`1`), or `none`/`off`/`false`/`no`/`0` to disable. An unrecognised value warns and falls back to `S256`. See [PKCE](oidc.md#pkce) |
 | `MANAGED_BY_ENFORCEMENT` | String | `report` | What happens when one source writes a row another owns: `off`, `report` (audit only) or `enforce`. See [Row ownership](#row-ownership) |
 | `PERMISSION_CACHE_TTL_SECONDS` | Integer | `30` | Time-to-live (seconds) for the permission resolution cache. Cached permission decisions expire after this duration. Lower values mean faster propagation of permission changes; higher values reduce database load |
 | `PERMISSION_CACHE_MAX_SIZE` | Integer | `10000` | Maximum number of entries in the permission resolution cache (per replica for `local`; ignored by `redis`, whose size is bounded by the Redis server). Single checks cache one entry per resource; list pages resolve every row against the user's cached grants (one entry per user and resource type, same size bound), so a value too small for the number of concurrent users makes them evict each other and re-query the database |
@@ -210,7 +213,7 @@ The plugin uses TTL caches to avoid repeated database lookups on every request. 
 >
 > The release that adds trace limits moves both once more, to `permissions_v3` and `grant_context_v3`, with the same effect while old and new replicas run side by side. Once the last old replica is gone, delete `mlflow_oidc_auth:permissions_v2:*` and `mlflow_oidc_auth:grant_context_v2:*`, which nothing reads any more, and once also `mlflow_oidc_auth:permissions_v3:*` and `mlflow_oidc_auth:grant_context_v3:*`, which may still hold a grant an old replica revoked.
 >
-> The release that adds [roles](permissions#roles) does the same again, moving to `permissions_v4` and `grant_context_v4`. Once the last old replica is gone, delete `mlflow_oidc_auth:permissions_v3:*` and `mlflow_oidc_auth:grant_context_v3:*`, and once also `mlflow_oidc_auth:permissions_v4:*` and `mlflow_oidc_auth:grant_context_v4:*`.
+> The release that adds [roles](regex-and-roles.md#roles) does the same again, moving to `permissions_v4` and `grant_context_v4`. Once the last old replica is gone, delete `mlflow_oidc_auth:permissions_v3:*` and `mlflow_oidc_auth:grant_context_v3:*`, and once also `mlflow_oidc_auth:permissions_v4:*` and `mlflow_oidc_auth:grant_context_v4:*`.
 >
 > With `CACHE_BACKEND=local` there is nothing to do.
 
@@ -231,21 +234,21 @@ These settings only apply when `MLFLOW_ENABLE_WORKSPACES=true`.
 | `OIDC_WORKSPACE_CREATION_PERMISSION` | String | `MANAGE` | Workspace permission required for workspace-gated creates (experiments, registered models, gateway resources, MCP servers, skills): `MANAGE` or `EDIT`. An unrecognised value is treated as `MANAGE`. `EDIT` logs a startup warning: every workspace `EDIT` grant, including one from a group rule or `OIDC_WORKSPACE_DEFAULT_PERMISSION`, then creates |
 | `WORKSPACE_CACHE_MAX_SIZE` | Integer | `1024` | Maximum number of entries in the workspace permission cache. Grants and denials are kept in two separate caches of this size, so denials can never evict a grant |
 | `WORKSPACE_CACHE_TTL_SECONDS` | Integer | `300` | Time-to-live (seconds) for cached workspace grants. Cached denials expire after the smaller of this and `PERMISSION_CACHE_TTL_SECONDS` |
-| `WORKSPACE_RULES_MAX_PERMISSION` | String | `EDIT` | Highest permission a [workspace group rule](workspaces#group-rules) may grant: `READ`, `USE`, `EDIT` or `MANAGE`. `MANAGE` logs a startup warning; an unrecognised value is treated as `READ`. Grants held by a rule above it are removed at startup |
-| `WORKSPACE_RULES_AUTO_CREATE` | Boolean | `false` | Let a [workspace group rule](workspaces#creating-workspaces-from-groups) create the workspace its group names when the group **arrives** (SCIM, admin create-group, a login or a new user's first bearer-token request that brings the group) and the workspace does not exist. Off, a rule only attaches groups to workspaces that already exist. Needs `MLFLOW_ENABLE_WORKSPACES`; logs a startup warning when on. Never applies to a backfill, a preview or the `default` workspace |
-| `WORKSPACE_RULES_AUTO_CREATE_LIMIT` | Integer | `10` | The most workspaces one arrival (a SCIM or admin group create, a login, a first bearer-token request) may [create](workspaces#creating-workspaces-from-groups). The rest are skipped and reported. `0` creates none; a value that is not an integer of 0 or more logs a warning and is treated as `10` |
+| `WORKSPACE_RULES_MAX_PERMISSION` | String | `EDIT` | Highest permission a [workspace group rule](workspaces.md#group-rules) may grant: `READ`, `USE`, `EDIT` or `MANAGE`. `MANAGE` logs a startup warning; an unrecognised value is treated as `READ`. Grants held by a rule above it are removed at startup |
+| `WORKSPACE_RULES_AUTO_CREATE` | Boolean | `false` | Let a [workspace group rule](workspaces.md#creating-workspaces-from-groups) create the workspace its group names when the group **arrives** (SCIM, admin create-group, a login or a new user's first bearer-token request that brings the group) and the workspace does not exist. Off, a rule only attaches groups to workspaces that already exist. Needs `MLFLOW_ENABLE_WORKSPACES`; logs a startup warning when on. Never applies to a backfill, a preview or the `default` workspace |
+| `WORKSPACE_RULES_AUTO_CREATE_LIMIT` | Integer | `10` | The most workspaces one arrival (a SCIM or admin group create, a login, a first bearer-token request) may [create](workspaces.md#creating-workspaces-from-groups). The rest are skipped and reported. `0` creates none; a value that is not an integer of 0 or more logs a warning and is treated as `10` |
 
 ### SCIM
 
 SCIM 2.0 provisioning at `/scim/v2`. It does nothing until an administrator issues a SCIM
-token. See [SCIM Provisioning](scim).
+token. See [SCIM Provisioning](scim.md).
 
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
 | `SCIM_TOKEN_ROTATION_OVERLAP_SECONDS` | Integer | `3600` | How long a rotated SCIM token keeps working next to its replacement |
 | `SCIM_RATE_LIMIT_PER_MINUTE` | Integer | `600` | Requests per minute allowed for each SCIM token, counted **per process** (N replicas allow up to N times this). `0` disables the limit |
 | `SCIM_AUTH_FAILURE_LIMIT_PER_MINUTE` | Integer | `60` | Failed SCIM authentications allowed per client IP per minute before `429`. Counted per process, like the rate limit. `0` disables it |
-| `SCIM_ACTIVITY_RETENTION_DAYS` | Integer | `30` | Days of SCIM activity kept for the provisioning status. Older rows are deleted by `mlflow-oidc db prune-sessions` and hourly by the server. `0` keeps everything. See [Provisioning status](scim#provisioning-status-and-activity) |
+| `SCIM_ACTIVITY_RETENTION_DAYS` | Integer | `30` | Days of SCIM activity kept for the provisioning status. Older rows are deleted by `mlflow-oidc db prune-sessions` and hourly by the server. `0` keeps everything. See [Provisioning status](scim.md#provisioning-status-and-activity) |
 | `SCIM_ACTIVITY_HEALTHY_WINDOW_SECONDS` | Integer | `86400` | Provisioning counts as healthy while a SCIM request succeeded within this many seconds |
 | `ORPHAN_FALLBACK_PRINCIPAL` | String | None | Username that receives `MANAGE` on resources a hard-deleted user was the last manager of. When unset, orphans are only reported as `resource.orphaned` audit events |
 | `USER_RETENTION_DAYS` | Integer | `0` | Reserved for a future purge of deactivated users. `0` means never; nothing reads it yet |
@@ -254,7 +257,7 @@ token. See [SCIM Provisioning](scim).
 
 | Variable | Type | Default | Description |
 |---|---|---|---|
-| `ISSUE_DETECTION_SCHEDULE_GUARD_INTERVAL_SECONDS` | Integer | `300` | How often each server process re-checks stored issue detection schedules against their recorded writer, pausing any the writer could no longer write (minimum 30). A pass also runs soon after a permission change, at most once a minute. `0` turns the background check off: schedules are then checked only when written and when an administrator runs the check from the admin UI. See [Recurring issue detection](permissions.md#job-api). |
+| `ISSUE_DETECTION_SCHEDULE_GUARD_INTERVAL_SECONDS` | Integer | `300` | How often each server process re-checks stored issue detection schedules against their recorded writer, pausing any the writer could no longer write (minimum 30). A pass also runs soon after a permission change, at most once a minute. `0` turns the background check off: schedules are then checked only when written and when an administrator runs the check from the admin UI. See [Recurring issue detection](resource-permissions.md#job-api). |
 | `ISSUE_DETECTION_SERVER_CREDENTIALS_ADMIN_ONLY` | Boolean | `false` | When `true`, only administrators may run issue detection on the MLflow server's own provider credentials, whether one-off (`issues/invoke`), as a job, or on a schedule. Everyone else must name a gateway endpoint or secret they have USE on. Recommended for multi-tenant servers whose environment holds provider API keys. |
 
 ### Logging
@@ -350,7 +353,7 @@ Groups record who created them too (`groups.managed_by`): `scim` for SCIM, `oidc
 `saml:<provider>` for a group a login's claims brought into existence (a Kubernetes namespace
 group included), and `manual` for everything else, including every group that existed before the
 column. Under `enforce` SCIM may write, fill or delete only the groups it owns. See
-[SCIM: Group ownership](scim#group-ownership). `reconcile-ownership --groups` hands a group to
+[SCIM: Group ownership](scim.md#group-ownership). `reconcile-ownership --groups` hands a group to
 another source.
 
 ### Changing ownership
@@ -386,158 +389,6 @@ membership's owner, and `--username` the member. The journal records them, and
 `"memberships": true` hands all of one user's memberships to the new owner. Without one of these,
 the memberships of a source you have turned off cannot be removed by any other source under
 `enforce`.
-
-### Refresh tokens from providers without `offline_access`
-
-Some providers do not support the `offline_access` scope and ask for offline access with their own
-authorization parameters. With `OIDC_USE_REFRESH_TOKEN=true` such a provider's discovery document
-leaves `offline_access` out of `scopes_supported`, so the plugin does not request it, and the
-provider's `authorize_params` supply what it wants instead.
-
-Google is one. It issues a refresh token for `access_type=offline`, and only when the user consents:
-
-```json
-{
-  "id": "google",
-  "type": "oidc",
-  "discovery_url": "https://accounts.google.com/.well-known/openid-configuration",
-  "issuer": "https://accounts.google.com",
-  "audience": "<client id>",
-  "client_id": "<client id>",
-  "authorize_params": {"access_type": "offline", "prompt": "consent"}
-}
-```
-
-For the synthesised `default` provider, set `OIDC_AUTHORIZE_PARAMS='{"access_type": "offline", "prompt": "consent"}'`.
-
-With `prompt=consent`, Google shows the consent screen on every login and issues a new refresh
-token each time; it keeps a limited number per user and client and retires the oldest. Without
-it, only the first login gets a refresh token. Logging out revokes the refresh token, and Google
-treats that as revoking the user's whole grant to the client, so the user's other sessions can no
-longer refresh and sign in again when they expire.
-
-## PKCE
-
-[PKCE](https://www.rfc-editor.org/rfc/rfc7636) is **enabled by default** (`S256`).
-
-It binds the authorization code to a secret that only the login attempt that started the flow
-knows, so a code intercepted on its way back — from a browser history entry, a proxy log, a
-shared machine, a misconfigured redirect — cannot be exchanged for tokens by whoever intercepted
-it. There is no cost to it for a provider that supports it, which is nearly all of them.
-
-**This changed.** Earlier versions left PKCE off unless `OIDC_CODE_CHALLENGE` was set explicitly.
-If your provider supports PKCE — Entra ID, Okta, Auth0, Keycloak, Google, and any provider
-advertising `code_challenge_methods_supported` all do — nothing is required of you.
-
-If your provider does **not** support it, disable it:
-
-```bash
-OIDC_CODE_CHALLENGE=none
-```
-
-`none`, `off`, `false`, `no`, `disabled`, `0` and an empty value all disable it, and doing so
-logs a warning at startup — so a variable that renders blank from a Helm value or a compose file
-cannot quietly turn PKCE off. `true`, `yes`, `on`, `enabled` and `1` all mean `S256`.
-
-Any other value warns and falls back to `S256`, rather than being sent to the provider as a
-challenge method it has never heard of. It falls back rather than refusing to start because this
-configuration is read by the migration tooling too — a stale value would otherwise block
-`mlflow-oidc db upgrade`, which is the upgrade this change asks you to perform.
-
-**How a provider that cannot do PKCE reports itself:**
-
-- If it advertises `code_challenge_methods_supported` in its discovery document and your method
-  is not among them, login fails **before** redirecting, with a message naming the provider, the
-  methods it does support, and this variable.
-- If it advertises nothing (permitted by [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414)) the
-  login proceeds, and a rejected token exchange logs an `invalid_grant` line that names
-  `OIDC_CODE_CHALLENGE=none` as the thing to try.
-
-`plain` is **ignored, with a warning, in favour of `S256`**. RFC 7636 defines it, but the pinned
-authlib emits a challenge for `S256` only, so a client configured for `plain` sends an
-authorization request with no challenge at all — it reported PKCE as enabled while nothing was
-bound to the code. If you have `OIDC_CODE_CHALLENGE=plain` set today, it was doing nothing; for
-a provider that genuinely offers only `plain`, set `none` so the state is explicit.
-
-> **Note:** with PKCE enabled, authlib logs the per-attempt code verifier at `DEBUG`. It is
-> single-use and short-lived, but `LOG_LEVEL=DEBUG` is not a good idea in production for this
-> reason among others.
-
-### Public clients
-
-A **public client** is one the provider issues without a client secret, because there is nowhere
-to keep one. Declare it explicitly and leave the secret unset:
-
-```bash
-OIDC_CLIENT_ID=mlflow-public
-OIDC_PUBLIC_CLIENT=true
-# no OIDC_CLIENT_SECRET
-```
-
-For a provider in the registry, set `"public_client": true` on its entry and leave
-`OIDC_CLIENT_SECRET_<PROVIDER_ID>` unset.
-
-The client is then registered with no secret at all. authlib authenticates its token, refresh and
-revocation requests with the `none` method — the `client_id` in the request body, no
-`Authorization` header — and PKCE is what binds the authorization code to the login attempt. The
-secret is left out of the registration rather than set blank, so the `none` method is chosen
-because there is no secret, not because of how authlib happens to read an empty one.
-
-The declaration is required. A missing secret on its own is never taken to mean "public client",
-because a secret that failed to load from a secrets manager must be reported as missing, not
-quietly change how the client authenticates. Registration follows these rules, and every refusal
-logs an error naming the provider (never the secret) while the other providers carry on:
-
-| Declared public | Client secret | PKCE | Result |
-|-----------------|---------------|------|--------|
-| no | set | any | Registered as a confidential client, as before |
-| no | unset | any | **Refused**: set the client secret, or declare the client public |
-| yes | unset | on | Registered as a public client |
-| yes | any | off | **Refused**: a public client needs PKCE (`OIDC_CODE_CHALLENGE`) |
-| yes | set | on | **Refused**: contradictory configuration — remove the secret or the declaration |
-
-Each refusal is logged once per provider per process, not on every readiness probe.
-
-A public client's refresh token (with `OIDC_USE_REFRESH_TOKEN`) is redeemable with the
-`client_id` alone. It is kept encrypted on the server-side session row either way; if your
-provider offers refresh-token rotation, enable it for a public client.
-
-### Claims and the UserInfo endpoint
-
-A browser login reads its claims — the username (`OIDC_USERNAME_FIELD`), the display name
-(`OIDC_DISPLAY_NAME_FIELD`), the groups (`OIDC_GROUPS_ATTRIBUTE`) and, with workspaces enabled,
-the workspace claim (`OIDC_WORKSPACE_CLAIM_NAME`) — from the **ID token**, after it has been
-validated (signature, issuer, audience, expiry, nonce).
-
-Some providers, many academic and eduGAIN ones among them, release email, name or groups only
-from the **UserInfo endpoint**. When an **identity** claim — the username or display name — is
-missing from the ID token and the provider's discovery document advertises a
-`userinfo_endpoint`, the callback calls that endpoint once with the login's access token, through
-the same provider's client (same TLS settings and timeouts).
-
-The **groups and workspace claims** decide who may log in, who is an administrator and which
-workspaces a user joins, so by default they come from the ID token alone: they are never read
-from UserInfo, and a missing one does not cause a UserInfo call. To let UserInfo supply them, set
-`OIDC_USERINFO_GROUPS=true` (or `"userinfo_groups": true` on a registry entry). Then a missing
-groups claim (without `OIDC_GROUP_DETECTION_PLUGIN`) or workspace claim (with workspaces enabled
-and no `OIDC_WORKSPACE_DETECTION_PLUGIN`) also triggers the call, and is filled from the response.
-
-- **Subject binding.** The UserInfo `sub` must equal the ID token's `sub` (OpenID Connect Core
-  5.3.2). A response with no `sub` or another one refuses the login. An ID token without a `sub`
-  has nothing to bind a response to, so UserInfo is not used for it.
-- **Precedence.** The ID token always wins. UserInfo only fills claims the ID token does not
-  carry, never replaces one, and never supplies claims describing the authentication itself
-  (`iss`, `aud`, `exp`, `iat`, `nbf`, `nonce`, `azp`, `at_hash`, `sid`, `auth_time`, `acr`, `amr`
-  and similar). `email_verified` is taken from UserInfo only together with `email`.
-- **Username stability.** When the ID token yields a username, that username is used even if
-  UserInfo carries a higher-priority `OIDC_USERNAME_FIELD` claim, so completing other claims never
-  moves a user to a different account.
-- **Failure.** If the call fails — network error, non-2xx status, or a body that is not a JSON
-  object (a signed or encrypted `application/jwt` response is not accepted) — the login continues
-  with the ID token's claims, and fails as before if those are not enough.
-
-Bearer-token authentication does not call the UserInfo endpoint; it reads the claims of the
-presented token.
 
 ## Sessions
 
@@ -617,6 +468,9 @@ Additional session cookie settings:
 | `SESSION_COOKIE_SECURE` | Boolean | `false` | Indicate that the "Secure" flag should be set (can be used with HTTPS only), set this to `true` in production to ensure the session cookie is only sent over HTTPS |
 | `SAML_LOGIN_BINDING` | String | `auto` | Binds a SAML login to the browser that started it with a short-lived `HttpOnly; Secure; SameSite=None` nonce cookie scoped to the ACS (login-CSRF defence). `auto`: on iff `SESSION_COOKIE_SECURE=true`; `on`: forced even over http (loopback test rigs only, logged as a warning); `off`: disabled. Any other value refuses to start. See [SAML: browser binding](saml-auth.md#browser-binding) |
 
+OIDC login behaviour — PKCE, public clients, claims and refresh tokens — is covered in
+[OIDC authentication](oidc.md); upgrade notes live in [Upgrading](upgrading.md).
+
 ## Reverse proxies
 
 `ProxyHeadersMiddleware` applies `X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Forwarded-Port`,
@@ -664,285 +518,6 @@ with the client's address, which the plugin does not trust unless that address i
 `TRUSTED_PROXIES`; for such a deployment set `OIDC_REDIRECT_URI` and serve the application at the
 same path the proxy exposes rather than relying on `X-Forwarded-Prefix`.
 
-## Upgrading: workspace-scoped grants and sign-in rules (breaking)
-
-This release changes what a running deployment does on upgrade. Upgrade every replica together; the
-migrations and a grant backfill run on start. What changes, and what an operator does about it:
-
-- **MLflow 3.16.0 or later is required** (see [Installation](installation)).
-- **Every existing service account becomes internal.** It signs in only with access tokens issued
-  for it; an identity provider's token that reached it by naming it — a service principal's
-  client-credentials token, a CI job's workload-identity token — is refused. For each account a
-  workload reaches with an IdP token, set its sign-in source to that provider (**Service
-  Accounts** page, or `PUT /api/2.0/mlflow/users/{username}/service-account-source` with
-  `{"source": "<provider-id>"}`; give `"subject"` too for an administrator account). Any change of
-  source revokes the account's access tokens and sessions. Kubernetes service accounts keep
-  working. No service account signs in through the browser. See
-  [Programmatic access](programmatic-access#automation-oidc-service-accounts).
-- **Grants on models, prompts and AI Gateway resources belong to one workspace**, and existing
-  ones are assigned a workspace on start; with workspaces enabled, a grant the grantee could not
-  reach is marked unresolved and matches nothing. Deleting a workspace removes its grants. See
-  [Workspaces → Upgrading: existing grants](workspaces#upgrading-existing-grants). Enabling
-  workspaces later does not copy `default`'s grants to other workspaces.
-- **Pattern grants apply in the workspace they were made in**; existing patterns apply everywhere,
-  as before ([Workspaces → Pattern grants](workspaces#pattern-regex-grants)).
-- **Group grants on AI Gateway resources take effect** — they were ignored before. Review them.
-- **The permission API honours workspace permissions** when the request names a workspace, instead
-  of `DEFAULT_MLFLOW_PERMISSION`; an experiment is judged only in its own workspace.
-- **MCP servers**: changes need someone holding `MANAGE` on a server, so existing servers stay
-  admin-only for changes until granted; with workspaces enabled, reading and searching need
-  permissions ([Permissions → MCP Server Registry](permissions#mcp-server-registry)).
-- **With more than one provider in the registry** — of any type, so the `default` provider beside a
-  Kubernetes one counts:
-  - a bearer token reaches only the account its `(provider, sub)` identity is bound to — a token
-    whose username claim has drifted reaches the account bound to its `sub`, as a login does;
-    accounts a non-default provider's bearer provisioning created before this release are refused
-    unless that provider sets `bearer_adopts_unbound_accounts` (see its limits above; identities
-    are listed and removed with `GET`/`DELETE /api/2.0/mlflow/users/{username}/identities`);
-  - a provider other than `default` cannot create accounts in an email domain whose accounts
-    belong to another provider: list shared domains in its `allowed_email_domains`;
-  - bearer-provisioned users of a provider other than `default` get `<provider-id>:<group>`
-    groups, as on login — grant to those names; bearer provisioning also applies login's admin
-    gate and refuses a provider whose `provisioning` is not `jit`; such a provider no longer
-    creates usernames with more than one `@`.
-- **Downgrading** removes grants and patterns recorded for workspaces other than `default`, MCP
-  server grants, and every service account's sign-in source.
-
-## Upgrading to this release
-
-These behaviour changes ship together in this release. Each is called out here because it
-changes what a running deployment does on upgrade; the first one requires a configuration change
-for deployments behind a reverse proxy.
-
-- **Prompts are judged by prompt permissions (#479).** MLflow's prompt calls (reading, editing,
-  tagging, aliasing, deleting and versioning a prompt, prompt search results, GraphQL) used model
-  patterns. They now use **prompt patterns**, like the prompt grant APIs, and model patterns no
-  longer reach prompts. Exact-name grants are unchanged and still apply to both. Users who reach
-  prompts only through a model pattern lose that access on upgrade; users with a prompt pattern
-  gain it. **Before upgrading,** add a prompt pattern for each model pattern meant to cover prompts
-  (the Admin UI's prompt patterns, or `POST /api/2.0/mlflow/permissions/users/<user>/prompts-patterns`
-  and the group equivalent). See [Permissions → Prompts](permissions#prompts).
-
-- **Working on another experiment's traces needs permission on them.** Starting an issue detection or
-  evaluation run needs EDIT, not READ, on the experiment of every trace it names, because the run
-  writes its findings to those traces. Linking traces to a run needs READ on their experiments. On
-  the [Job API](permissions#job-api), the user who started a job no longer sees its result once
-  they cannot read the experiment whose traces it worked on; they can still cancel it.
-
-- **`TRUSTED_PROXIES` unset now trusts no proxy.** Previously an unset `TRUSTED_PROXIES` honoured
-  `X-Forwarded-*` headers from every client. Now they are ignored unless the connecting client is
-  inside one of the listed ranges. A deployment behind a reverse proxy that relied on the old
-  default must set `TRUSTED_PROXIES` to the proxy's address or CIDR range; otherwise a deployment
-  mounted under a prefix (`X-Forwarded-Prefix`) no longer routes under that prefix, redirect and
-  callback URLs built from the request use the internal scheme and host (unless
-  `OIDC_REDIRECT_URI` is set), and the SCIM failed-authentication limit and its audit events see
-  the proxy's address as the client IP. See [Reverse proxies](#reverse-proxies).
-- **The SCIM client IP comes from the trusted proxy.** Behind a proxy listed in
-  `TRUSTED_PROXIES`, the SCIM failed-authentication limit and its audit events are now keyed on
-  the client address taken from `X-Forwarded-For` (right-most untrusted entry) or `X-Real-IP`,
-  rather than on the proxy's address. The connection address (`request.client`) is unchanged.
-- **Workspaces are resolved on the routed path.** With `MLFLOW_ENABLE_WORKSPACES=true`, the
-  workspace of a request is resolved on the path the router dispatches — the request path with a
-  trusted forwarded prefix removed — the same path authorization decides on.
-
-- **Session tokens move off the cookie.** The refresh token, ID token, and IdP expiry that used
-  to live in the signed session cookie now live encrypted on the server-side `auth_sessions` row
-  (see [Sessions](#sessions) and `SESSION_TOKEN_ENCRYPTION_KEY` above). A session opened before
-  the upgrade carries none of this on its row; its cookie's `expires_at` is honoured as an upper
-  bound on the IdP expiry until it passes, at which point the user logs in again as normal and a
-  post-upgrade session is issued with tokens stored server-side. No session is forcibly ended by
-  the upgrade itself.
-- **`exp` is now required on bearer tokens.** Every provider, including the synthesised `default`
-  one, now refuses a bearer token with no `exp` claim. If you rely on tokens without an expiry —
-  most commonly legacy, non-bound Kubernetes service-account tokens — set
-  `allow_tokens_without_expiry: true` on that provider's registry entry before upgrading, or those
-  callers start getting `401`. See [Provider registry fields](#provider-registry-fields) and
-  [Kubernetes service accounts](kubernetes-auth#tokens-without-an-expiry).
-- **Identity claims missing from the ID token are read from the UserInfo endpoint.** A browser
-  login whose ID token lacks the username or display name now asks the provider's UserInfo
-  endpoint for them, with the login's access token, so providers that release email or name only
-  there can sign users in. The ID token's claims still take precedence, and the username an ID
-  token already yields does not change. Authorization is unchanged for existing deployments: the
-  groups and workspace claims still come from the ID token alone unless you set the new
-  `OIDC_USERINFO_GROUPS` (registry: `userinfo_groups`). A login whose UserInfo response carries a
-  different or no `sub` is refused, including one that previously succeeded without UserInfo
-  (for example, with only the display name missing). Deployments whose ID tokens carry the
-  username and display name make no extra request. See
-  [Claims and the UserInfo endpoint](#claims-and-the-userinfo-endpoint).
-- **Public clients (`OIDC_PUBLIC_CLIENT`, `public_client`).** An OIDC client can now be
-  registered without a client secret, as a public client authenticated by PKCE, when it is
-  declared so explicitly. Nothing changes for an existing deployment: a client with a secret
-  registers exactly as before, and a client without one is still not registered — the error
-  logged for it now says to set the secret or declare the client public. See
-  [Public clients](#public-clients).
-- **Outbound HTTPS trusts the operating system's certificate store.** A private or
-  TLS-inspection (DLP/DPI) root CA installed system-wide is now trusted by every call to an
-  identity provider, without extra configuration:
-  - OIDC discovery, token and userinfo requests (via `httpx2`) verify against the operating
-    system's store.
-  - Bearer-token discovery and JWKS fetches, SAML metadata, and the bundled Entra group plugin
-    verify against the operating system's store *in addition to* certifi's bundled list, or to
-    `REQUESTS_CA_BUNDLE` when it is set, as before.
-  - The Kubernetes provider's cluster CA is still trusted on its own, never combined with either.
-  If your private root is only in `REQUESTS_CA_BUNDLE`, also install it system-wide (or set
-  `SSL_CERT_FILE`) so the login flow trusts it too.
-- **Bearer tokens are verified with `joserfc`.** Token validation moved from the deprecated
-  `authlib.jose` module to `joserfc`, which is now a direct dependency. Accepted algorithms, the
-  `iss`, `aud`, `exp`, `nbf` and `iat` checks, `kid` selection and the key refresh on a failed
-  signature are unchanged. A few malformed tokens that were accepted before are now refused: one
-  signed with a key whose JWKS entry names a different `alg` than the token's header, one whose
-  registered header parameters have the wrong type or form (a non-string `kid` or `typ`, a
-  `jku` that is not an http(s) URL, a non-boolean `b64`), and one whose signature segment
-  carries base64 padding. Standards-conforming identity providers issue none of these.
-- **Artifact paths that name no experiment are denied.** The artifact proxy used to authorize a
-  path it could not map to an experiment with `DEFAULT_MLFLOW_PERMISSION`. On a deployment that sets
-  it to `MANAGE` (the shipped default before v7.6.0), any authenticated user could download, upload to or
-  delete the artifact root (`DELETE /api/2.0/mlflow-artifacts/artifacts/.` emptied every
-  experiment's artifacts) and list every experiment id. Such paths now get `403` for every
-  method. Listing the root still works, but it returns only the experiments the caller can read.
-  This is a behaviour change only if you run `DEFAULT_MLFLOW_PERMISSION=MANAGE` (or any level
-  above `NO_PERMISSIONS`). MLflow's own client and UI are unaffected when experiment artifact
-  locations sit directly under the proxy root (`mlflow-artifacts:/<experiment_id>` or
-  `mlflow-artifacts:/workspaces/<ws>/<experiment_id>`, MLflow's default layout). **If your
-  artifact root or a workspace's `default_artifact_root` adds a prefix** (for example
-  `--default-artifact-root mlflow-artifacts:/mlartifacts`, giving
-  `mlflow-artifacts:/mlartifacts/<experiment_id>`), the plugin cannot tell which experiment such a
-  path belongs to, and non-admin artifact uploads, downloads and listings through the proxy are
-  now denied. Before, they were allowed for everyone, including other tenants. Keep experiment
-  locations at the top of the proxy root to use the proxy as a non-admin. A tool that wrote to or
-  deleted the artifact root as a non-admin must now run as an administrator. On a `NO_PERMISSIONS` deployment these requests
-  were already denied, and nothing changes except that the root listing is now filtered rather
-  than refused. The logged-model artifact routes and the run presigned-URL routes are also
-  authorized now; before, they had no check. See [Artifact Access](permissions#artifact-access).
-
-  **Artifacts-only servers** (`mlflow server --artifacts-only`, or any artifact proxy whose
-  tracking store has no experiment table or cannot be reached) are affected too. An artifact
-  path is now authorized only after the plugin confirms, in the tracking store, that the
-  experiment it names exists. A server that cannot answer that denies all non-admin proxy
-  traffic, and logs the store error. Keep the tracking store reachable from the artifact
-  server, or route non-admin artifact traffic through the tracking server.
-
-- **Some requests also need a grant on the resource they reference.** Creating a model version
-  needs READ on the run, logged model, experiment or registered model its `source`, `run_id`
-  and `model_id` point at; logging a metric to a logged model (`LogMetric` / `LogBatch` with
-  `model_id`) and minting a presigned upload URL for a logged model need EDIT on that logged
-  model's experiment; creating or updating a gateway model definition needs USE on its secret;
-  creating or updating a gateway endpoint, or attaching a model to one, needs USE on every model
-  definition it routes to, and EDIT on the experiment named in `experiment_id`. Admins are
-  unaffected. With `DEFAULT_MLFLOW_PERMISSION=MANAGE` most users already hold these grants. With
-  the default `NO_PERMISSIONS` (which also applies to a deployment upgraded from before v7.6.0
-  that never set the variable), grant them before upgrading. See
-  [Resources a request references](permissions#resources-a-request-references).
-- **Model version sources are checked.** A model version whose `source` is a storage location
-  (`s3://`, `gs://`, a local path, a URL other than the artifact proxy) must lie under the
-  artifact root of the `run_id` or `model_id` the request names; with neither id, creating it
-  is admin-only. A prompt version's source must be MLflow's placeholder (`dummy-source` or
-  `prompt-template`, which MLflow's own clients send) unless it follows the same rules. A client
-  that registers models from arbitrary storage locations, or creates prompt versions with
-  another placeholder, must run as an administrator or send the source through a run or
-  logged model. See [Creating a model version](permissions#creating-a-model-version).
-- **Routes without a validator are refused to non-admins.** A request to an MLflow route that
-  has no authorization rule now gets `403` for a non-admin user instead of being served. Admins
-  are unaffected. See [Routes without a validator](permissions#routes-without-a-validator).
-- **GenAI routes now need experiment grants.** Evaluation datasets, issues, label schemas,
-  review queues, UI jobs, scorer online-scoring configuration, `issues/invoke` and
-  `genai/evaluate/invoke` now check the permission of the
-  experiment they belong to. A non-admin needs the grant listed in
-  [Experiment-scoped GenAI routes](permissions#experiment-scoped-genai-routes); with
-  `DEFAULT_MLFLOW_PERMISSION=MANAGE` most users already hold it, and with the default
-  `NO_PERMISSIONS` it has to be granted. Requests that name no
-  experiment (an unscoped dataset or issue search, a dataset linked to no experiment, a job with
-  no recorded experiment) are admin-only. Gateway budget reads (`gateway/budgets/get`, `list`,
-  `windows`) and demo-data generation are admin-only.
-- **Job API jobs belong to their creator.** On MLflow's FastAPI job API
-  (`/ajax-api/3.0/jobs/…`), fetching or cancelling a job by id now requires being the user who
-  submitted it, and `jobs/search` returns only the caller's own jobs. Previously any
-  authenticated user could do both for every job. Jobs with no recorded creator (submitted
-  before MLflow recorded one, or on an MLflow release that does not) are visible to admins only.
-  Submitting a job (`POST /ajax-api/3.0/jobs/`) now requires the permissions its parameters
-  call for: EDIT on every experiment the job acts on, directly or through a run or trace. A job
-  function the plugin does not classify is admin-only. Previously any authenticated user could
-  submit any allowed job with any parameters. MLflow's own UI starts these jobs through
-  experiment-scoped routes, which are unchanged.
-  Admins are unaffected. See [Job API](permissions#job-api).
-- **Creating a prompt optimization job checks the prompt and dataset.**
-  `POST 3.0/mlflow/prompt-optimization/jobs` now needs EDIT on the source prompt, which the job
-  registers a new version of, and READ on the experiments of the training dataset, in addition
-  to EDIT on the experiment. A `source_prompt_uri` that is not a `prompts:/` URI, or a dataset
-  that cannot be resolved, is refused. Admins are unaffected.
-- **`ListScorers` is filtered per scorer.** Listing scorers without an `experiment_id`, which
-  MLflow answers with the scorers of every active experiment, is now allowed for any
-  authenticated user instead of being refused, and both forms of the request omit scorers the
-  caller cannot read: a scorer needs READ on its experiment, and a `NO_PERMISSIONS` grant on the
-  scorer itself hides it. Admins are unaffected.
-- **Review queues and label schemas follow MLflow's own authorization rules.** Creating,
-  updating or deleting a label schema needs MANAGE on the experiment (before: EDIT to create or
-  update). Opening a review queue (`get`, `get-by-name`, `items/list`) needs, besides READ,
-  MANAGE, being assigned to the queue, or EDIT and owning it. Updating a queue needs MANAGE, or
-  EDIT and ownership (before: any EDIT user). Removing items needs MANAGE, or EDIT and ownership
-  of a custom queue (before: any EDIT user). Submitting a review (`items/set-status`) needs EDIT
-  and being assigned to the queue, for every non-admin including one with MANAGE. The queue
-  list shows a READ-only user only the queues they are assigned to. A custom queue can no longer
-  be created with, or renamed to, a registered username, by anyone including an administrator.
-  One operation becomes available: the EDIT owner of a custom queue may now delete it (before:
-  MANAGE only). See [Experiment-scoped GenAI routes](permissions#experiment-scoped-genai-routes).
-- **The `[saml]` extra is optional.** SAML support (see [SAML Authentication](saml-auth)) ships
-  behind `pip install "mlflow-oidc-auth[saml]"`. A deployment that does not install it or
-  configure a `saml` provider is unaffected — nothing here changes its behaviour.
-- **Trash cleanup no longer hard-deletes a run whose artifacts could not be removed.**
-  `POST /oidc/trash/cleanup` used to log a warning and hard-delete the run's metadata anyway when
-  artifact deletion failed, orphaning the artifacts. It also could not resolve a run whose
-  artifact URI used the proxied `mlflow-artifacts:` scheme, which always failed on a server (the
-  process-global tracking URI there is the backend-store URI, not an HTTP endpoint) — that failure
-  is now fixed by resolving such URIs against `--artifacts-destination`, the same way MLflow's own
-  server does. When artifact deletion still fails for some other reason, the run's metadata is now
-  kept and the failure is reported in the response's `failed_runs` list instead of being silently
-  discarded. Before hard-deleting an experiment, cleanup now always confirms it owns no run at
-  all (for any reason a run was kept, not only a failed artifact deletion — hard-deleting the
-  experiment would otherwise cascade-delete that run's metadata through MLflow's own
-  experiment/run relationship); an experiment that still owns a run is kept too and reported in
-  `failed_experiments` instead. A deployment that automates cleanup and only checks the HTTP
-  status code should also check those lists; runs and experiments that fail to clean up stay in
-  the trash instead of disappearing with orphaned artifacts.
-- **Cleanup with only `run_ids` no longer sweeps every other trashed experiment.** Calling
-  `POST /oidc/trash/cleanup?run_ids=...` without `experiment_ids` used to also hard-delete every
-  experiment in the deleted lifecycle stage (and, through it, every run of those experiments too)
-  as a side effect, regardless of `older_than`. It now touches only the named runs. The next
-  bullets cover the changes to calls that name `experiment_ids` or name neither. See
-  [Trash Management](api-reference#trash-management).
-- **Cleanup with only `experiment_ids` no longer deletes every other trashed run.** Calling
-  `POST /oidc/trash/cleanup?experiment_ids=...` without `run_ids` — what the UI's "delete selected
-  experiments" sends — used to also hard-delete every run in the deleted lifecycle stage, in any
-  experiment, with its artifacts. It now deletes only the named experiments and their own runs;
-  trashed runs elsewhere stay restorable (#484). On a tracking store that cannot hard-delete
-  experiments, such a call now lists the named experiments in `failed_experiments`
-  (`Store cannot permanently delete experiments`) instead of answering as if they were deleted.
-- **Trash cleanup fails when it cannot look up its candidates.** When a lookup of trashed runs
-  or experiments failed (including a later page of one), an "empty trash" call used to answer 200
-  having deleted only part of the trash, and a call with `older_than` reported every run as "not
-  older than". It now answers 500 (`Failed to retrieve deleted runs` or
-  `Failed to retrieve deleted experiments`) and deletes nothing.
-- **An empty `run_ids=` or `experiment_ids=` no longer empties the trash.** A parameter that is
-  present but names nothing used to be read as absent, so `?run_ids=` emptied the whole trash.
-  It now deletes nothing; only a call with neither parameter empties the trash. Repeated ids are
-  handled once.
-- **Trash cleanup's 500 body is `{"error": ...}`.** It was `{"detail": ...}`, unlike the
-  endpoint's 400 and 404. A client that reads `detail` from a cleanup 500 should read `error`.
-- **Listing deleted runs fails instead of showing part of the trash.** On a store without MLflow's
-  deleted-runs lookup, `GET /oidc/trash/runs` used to show an empty or partial list when a page of
-  the search failed. It now answers 500 `Failed to retrieve deleted runs`.
-- **Trash cleanup failure reasons are fixed strings.** The `error` of each `failed_runs` /
-  `failed_experiments` entry is now one of `Failed to delete artifacts`, `Failed to delete run`,
-  `Run not found`, `Could not verify no runs remain`, `Failed to delete experiment`, or one of the
-  existing lifecycle/age reasons, instead of the underlying exception text. The exception is still
-  written to the server log. Automation that matched on exception text should match on these
-  reasons instead.
-- **Redis cache URL and some MLflow settings are no longer logged.** The cache factory no longer
-  writes `CACHE_REDIS_URL` (which can carry a password) to the log, and
-  `configure_mlflow_environment()` / `mlflow-oidc-server` now log only the name of each MLflow
-  variable it sets, not its value. `mlflow-oidc-server --show-config` and `--dry-run` still print
-  values, but mask the password of any `scheme://user:password@` URI in them.
-
 ## MLflow Server Environment Variables
 
 MLflow natively supports environment variables for server configuration. These are not managed by the plugin but are commonly used alongside it:
@@ -971,7 +546,7 @@ SECRET_KEY=dev-not-for-production
 ```
 
 or, for a public client that has no client secret — declared with `OIDC_PUBLIC_CLIENT`, and
-authenticated by PKCE, which is on by default (see [Public clients](#public-clients)):
+authenticated by PKCE, which is on by default (see [Public clients](oidc.md#public-clients)):
 
 ```bash
 # .env file

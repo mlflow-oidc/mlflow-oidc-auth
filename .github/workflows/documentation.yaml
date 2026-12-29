@@ -1,35 +1,110 @@
-name: Deploy documentation
+name: Documentation
+
+# The docs site is Astro + Starlight in site/, reading docs/ in place.
+# Pull requests build and check it (at the GitHub Pages base and at a root
+# base); a push to main publishes it to GitHub Pages.
+#
+# This workflow holds none of the three agentic-CI ingredients together:
+# PR content is built, but with read-only permissions and no secrets, and
+# the publish job runs only on main / manual dispatch, never on PR input.
 
 on:
   push:
     branches: ["main"]
-
+    paths:
+      - "docs/**"
+      - "site/**"
+      - "web-react/public/**"
+      - ".github/workflows/documentation.yaml"
+  pull_request:
+    paths:
+      - "docs/**"
+      - "site/**"
+      - "web-react/public/**"
+      - ".github/workflows/documentation.yaml"
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: "pages"
-  cancel-in-progress: false
 
 jobs:
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  check:
+    name: Build and check the site
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          # Full history: page dates ("last updated") come from git.
+          fetch-depth: 0
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: site/package.json
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - name: Install
+        working-directory: site
+        run: npm ci
+      - name: Build and check (GitHub Pages base)
+        working-directory: site
+        run: |
+          npm run build
+          npm run check
+          npm test
+      - name: Build and check (root base)
+        working-directory: site
+        env:
+          SITE_URL: https://example.com
+          SITE_BASE: /
+        run: |
+          rm -rf dist .astro
+          npm run build
+          npm run check
+          npm test
+
+  publish:
+    name: Deploy to GitHub Pages
+    if: github.event_name != 'pull_request'
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: "pages"
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: site/package.json
+          cache: npm
+          cache-dependency-path: site/package-lock.json
       - name: Setup Pages
         uses: actions/configure-pages@v6
+      - name: Build and check
+        working-directory: site
+        run: |
+          npm ci
+          npm run build
+          npm run check
+          npm test
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5
         with:
-          path: './docs'
+          path: "./site/dist"
+          name: github-pages-${{ github.run_attempt }}
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}

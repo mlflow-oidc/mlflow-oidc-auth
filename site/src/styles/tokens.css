@@ -1,0 +1,61 @@
+/* MLflow Access Control's palette: the admin UI's own tokens
+   (web-react/src/index.css, mirrored by the old docsify theme.css).
+   Dark values are the default because Starlight defaults to dark;
+   `data-theme="light"` carries the light values. Starlight sets
+   `data-theme` on <html>; the landing page does the same, so one choice
+   is shared by every page of the site.
+
+   No webfont is self-hosted by web-react, so the site uses the same
+   system font stack as the admin UI: nothing is fetched from outside. */
+
+:root {
+  --bg: rgb(17, 23, 28);
+  --bg2: rgb(31, 39, 45);
+  --surface: rgb(31, 39, 45);
+  --line: rgb(55, 68, 79);
+  --line-strong: rgb(66, 153, 224);
+  --text: rgb(232, 236, 240);
+  --muted: rgb(146, 164, 179);
+  --blue: rgb(66, 153, 224);
+  --blue2: rgb(138, 202, 255);
+  --blue-cta: rgb(34, 114, 180);
+  --brand-accent: rgb(66, 153, 224);
+  --good: #4ade80;
+  --warn: #fbbf24;
+  --bad: rgb(248, 113, 113);
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --bg: rgb(255, 255, 255);
+  --bg2: rgb(246, 247, 249);
+  --surface: rgb(255, 255, 255);
+  --line: rgb(192, 205, 216);
+  --line-strong: rgb(34, 114, 180);
+  --text: rgb(17, 23, 28);
+  --muted: rgb(95, 114, 129);
+  --blue: rgb(34, 114, 180);
+  --blue2: rgb(14, 83, 139);
+  --blue-cta: rgb(34, 114, 180);
+  --brand-accent: rgb(14, 83, 139);
+  --good: #15803d;
+  --warn: #b45309;
+  --bad: rgb(220, 38, 38);
+  color-scheme: light;
+}
+
+/* Mermaid diagrams are drawn at build time with these as their colours, so a
+   theme switch recolours them with no script. */
+:root {
+  --mac-diagram-bg: var(--bg);
+  --mac-diagram-fg: var(--text);
+  --mac-diagram-line: color-mix(in srgb, var(--muted) 75%, var(--bg));
+  --mac-diagram-accent: var(--blue2);
+  --mac-diagram-muted: var(--muted);
+  --mac-diagram-surface: color-mix(in srgb, var(--blue) 9%, var(--surface));
+  --mac-diagram-border: color-mix(in srgb, var(--text) 28%, var(--bg));
+}

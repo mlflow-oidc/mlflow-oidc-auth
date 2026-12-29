@@ -24,7 +24,7 @@ Maintained by Kharkevich Engineering Lab.
 
 ### Documentation
 
-For detailed documentation, please refer to the [docs](https://mlflow-oidc.github.io/mlflow-oidc-auth/). AI generated documentation is available at [DeepWiki](https://deepwiki.com/mlflow-oidc/mlflow-oidc-auth).
+Full documentation — installation, OIDC/SAML setup, permissions, workspaces, deployment and the API reference — is at [mlflow-oidc.github.io/mlflow-oidc-auth](https://mlflow-oidc.github.io/mlflow-oidc-auth/) (source in [docs/](docs/README.md)). AI generated documentation is available at [DeepWiki](https://deepwiki.com/mlflow-oidc/mlflow-oidc-auth).
 
 ## Quick Start
 

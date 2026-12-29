@@ -1,4 +1,7 @@
-# Admin UI
+---
+title: "Admin UI"
+description: "The web interface at /oidc/ui/ for users, groups, roles, permissions, workspaces, webhooks, SCIM tokens and trash."
+---
 
 The plugin includes a React-based administration interface for managing permissions, users, groups, webhooks, and trash. Access it at `/oidc/ui/` on your MLflow server.
 
@@ -14,6 +17,12 @@ If `EXTEND_MLFLOW_MENU=true` (default), a link to the admin UI is also injected 
 
 ## Navigation
 
+![The users list in the admin UI, with admin status and group membership](assets/screenshots/users.png)
+
+![The groups list in the admin UI](assets/screenshots/groups.png)
+
+![Service accounts in the admin UI](assets/screenshots/service-accounts.png)
+
 The sidebar organizes features into sections:
 
 ### Resources
@@ -23,8 +32,8 @@ The sidebar organizes features into sections:
 | Experiments | `/experiments` | List experiments with permission summaries. Click an experiment to manage its user and group permissions |
 | Models | `/models` | List registered models with permission summaries |
 | Prompts | `/prompts` | List prompts with permission summaries |
-| MCP Servers | `/mcp-servers` | List the MCP servers of the selected workspace you can manage (all for an admin) and manage their user and group permissions. MLflow 3.15+; see [MCP Server Registry](permissions#mcp-server-registry) |
-| Skills | `/skills` | List the skills of the selected workspace you can manage (all for an admin) and manage their user and group permissions. MLflow 3.18+; see [Skill Registry](permissions#skill-registry) |
+| MCP Servers | `/mcp-servers` | List the MCP servers of the selected workspace you can manage (all for an admin) and manage their user and group permissions. MLflow 3.15+; see [MCP Server Registry](resource-permissions.md#mcp-server-registry) |
+| Skills | `/skills` | List the skills of the selected workspace you can manage (all for an admin) and manage their user and group permissions. MLflow 3.18+; see [Skill Registry](resource-permissions.md#skill-registry) |
 
 ### AI Gateway
 
@@ -40,8 +49,8 @@ These pages appear when `OIDC_GEN_AI_GATEWAY_ENABLED=true` (default):
 
 | Page | Path | Description |
 |------|------|-------------|
-| Users | `/users` | List all users (with [`RESTRICT_USER_AND_GROUP_LISTING`](permissions#restricting-user-and-group-listing), non-admins see only themselves and the members of workspaces they manage). Click a user to view/edit their experiment, model, prompt, and gateway permissions. Admins see lifecycle state and can deactivate/reactivate (see [User and group lifecycle](#user-and-group-lifecycle)) |
-| Groups | `/groups` | List all groups (with [`RESTRICT_USER_AND_GROUP_LISTING`](permissions#restricting-user-and-group-listing), non-admins see only their own groups and those granted on workspaces they manage). Click a group to view/edit permissions for experiments, models, prompts, and gateways. Admins see member count and directory source, and can create a group by name up front (see below) |
+| Users | `/users` | List all users (with [`RESTRICT_USER_AND_GROUP_LISTING`](resource-permissions.md#restricting-user-and-group-listing), non-admins see only themselves and the members of workspaces they manage). Click a user to view/edit their experiment, model, prompt, and gateway permissions. Admins see lifecycle state and can deactivate/reactivate (see [User and group lifecycle](#user-and-group-lifecycle)) |
+| Groups | `/groups` | List all groups (with [`RESTRICT_USER_AND_GROUP_LISTING`](resource-permissions.md#restricting-user-and-group-listing), non-admins see only their own groups and those granted on workspaces they manage). Click a group to view/edit permissions for experiments, models, prompts, and gateways. Admins see member count and directory source, and can create a group by name up front (see below) |
 | Service Accounts | `/service-accounts` | Manage service accounts and their permissions |
 
 ### Workspaces
@@ -64,6 +73,20 @@ These pages require admin privileges:
 | Webhooks | `/webhooks` | Create, edit, test, and delete webhooks |
 | SCIM | `/scim` | Manage SCIM provisioning tokens. See [SCIM page](#scim-page) |
 
+### Trash and webhooks
+
+The **Trash** page lists deleted experiments and runs in the selected workspace; restore
+one, or permanently delete it. Scheduled cleanup from the command line is covered in
+[CLI](cli.md).
+
+![Deleted experiments and runs in the admin UI trash, with restore and permanent-delete actions](assets/screenshots/trash.png)
+
+The **Webhooks** page creates, edits, tests and deletes workspace-scoped webhooks. Set
+`MLFLOW_WEBHOOK_SECRET_ENCRYPTION_KEY` before creating webhooks with secrets — see
+[Security hardening](security.md).
+
+![Webhooks in the admin UI, with their events and status](assets/screenshots/webhooks.png)
+
 ### User
 
 | Page | Path | Description |
@@ -77,13 +100,17 @@ These pages require admin privileges:
 | Check access | `/check-access` | See what a user may do on one resource and what decided it: a direct or group permission, a pattern, the workspace, or the default. Admins can ask about anyone; everyone else sees **Check my access** and asks about themselves |
 
 The answer comes from the same rules that judge requests
-([`GET /permissions/effective`](api-reference)), in the workspace selected in the workspace picker. You can
+([`GET /permissions/effective`](api-reference.md)), in the workspace selected in the workspace picker. You can
 also type a resource that is not in the list: an experiment by its ID, anything else by its name. If you cannot read it, the answer is the same whether or not it exists.
 The page's address holds the question, so an admin can bookmark it or send it to another admin.
+
+![Check access: what a user may do on one resource and which grant decided it](assets/screenshots/check-access.png)
 
 ## Managing Permissions
 
 ### Resource Permission View
+
+![Managing who can access an experiment: current user and group permissions with their levels](assets/screenshots/experiment-permissions.png)
 
 When you click a resource (experiment, model, prompt, etc.), you see a detail view with:
 
@@ -91,7 +118,7 @@ When you click a resource (experiment, model, prompt, etc.), you see a detail vi
 - **Permission kind**: Shows the source (`user`, `group`, `regex`, `group-regex`, `workspace` when applicable)
 - **Add permission**: Grant access to a user or group
 - **Edit permission**: Change the permission level
-- **Traces** (experiments only): Whether the grant covers the experiment's traces, only lets them be read, or gives no access to them. See [Limiting access to traces](permissions#limiting-access-to-traces)
+- **Traces** (experiments only): Whether the grant covers the experiment's traces, only lets them be read, or gives no access to them. See [Limiting access to traces](resource-permissions.md#limiting-access-to-traces)
 - **Delete permission**: Revoke access
 
 ### User/Group Permission View
@@ -112,7 +139,7 @@ Admins also see a **Roles** tab with the roles given to this user or group, wher
 
 ### Roles
 
-The **Roles** page (`/roles`, admin only) lists every [role](permissions#roles) with its scope, its number of grants and who
+The **Roles** page (`/roles`, admin only) lists every [role](regex-and-roles.md#roles) with its scope, its number of grants and who
 has it. **Create role** asks for a name, a description and, with workspaces enabled, the scope: one workspace or every
 workspace. The scope cannot be changed later. A role's page has two tabs:
 
@@ -121,6 +148,8 @@ workspace. The scope cannot be changed later. A role's page has two tabs:
 
 Changes apply to everyone who has the role at once. Deleting a role asks for confirmation, says how many
 users and groups lose it, and warns when it also blocks access.
+
+![Roles in the admin UI: named pattern sets and who has them](assets/screenshots/roles.png)
 
 ### Access token tabs
 
@@ -131,13 +160,13 @@ action with a confirmation. Creating a token shows its plaintext **once** in a d
 dialog — copy it immediately, since it cannot be retrieved again. Tokens are meant for your own
 interactive work (the MLflow client on a laptop or in a notebook): create one per device or
 purpose, give it a short expiry, and delete it when you are done. For CI/CD, scheduled jobs and
-services use a workload identity instead — see [Programmatic access](programmatic-access).
+services use a workload identity instead — see [Programmatic access](programmatic-access.md).
 
 Admins see the same **Tokens** tab on a user's permission page and on a service account's
 permission page, with the same table plus create, delete, and a **Revoke all tokens** action for
 the leaked-token case. Issuing a token for a service account is the exception, for a tool that
 can only send basic auth — see
-[When an admin-issued token for a service account is acceptable](programmatic-access#when-an-admin-issued-token-for-a-service-account-is-acceptable). This replaces the older single "access token" block and its rotate modal,
+[When an admin-issued token for a service account is acceptable](programmatic-access.md#when-an-admin-issued-token-for-a-service-account-is-acceptable). This replaces the older single "access token" block and its rotate modal,
 which are gone.
 
 ## User and Group Lifecycle
@@ -171,12 +200,12 @@ row reveals a **Deactivate** or **Reactivate** action:
 
 If the target account is directory-managed (SCIM or OIDC), the deactivate dialog shows an
 **"Override ownership guard"** switch, since a later directory sync could otherwise overwrite the
-change. Under [row ownership enforcement](configuration#row-ownership) `enforce`, leaving the
+change. Under [row ownership enforcement](configuration.md#row-ownership) `enforce`, leaving the
 switch off and deactivating a directory-owned account is refused; switching it on sends
 `admin_override: true` with the request and proceeds. The override is always audited when sent,
-whatever `MANAGED_BY_ENFORCEMENT` is set to. See [De-provisioning](permissions#de-provisioning)
+whatever `MANAGED_BY_ENFORCEMENT` is set to. See [De-provisioning](resource-permissions.md#de-provisioning)
 for what deactivation and reactivation do underneath, and [SCIM
-Provisioning](scim#admin-api-for-lifecycle-state) for the API this UI calls.
+Provisioning](scim.md#admin-api-for-lifecycle-state) for the API this UI calls.
 
 **Groups** (`/groups`): each row shows a **Members** count and a **Source** badge (SCIM when the
 group carries a directory `external_id`, Manual otherwise). Groups have no deactivate action —
@@ -191,8 +220,10 @@ to accidentally take over a SCIM-managed group's ownership from here.
 
 ## SCIM Page
 
+![SCIM provisioning tokens in the admin UI](assets/screenshots/scim.png)
+
 The **SCIM** page (`/scim`, admin-only) manages the directory provisioning integration described
-in [SCIM Provisioning](scim):
+in [SCIM Provisioning](scim.md):
 
 - **Provisioning endpoint**: the full `/scim/v2` URL for this deployment, with a copy button, to
   paste into the identity provider's SCIM configuration.
@@ -213,12 +244,12 @@ in [SCIM Provisioning](scim):
 - **Recent activity**: the latest SCIM requests with time, token, method, resource (the route and
   the SCIM id), status, outcome and error. Failed requests are highlighted. Filter by outcome, and
   **Load more** pages further back, as far as `SCIM_ACTIVITY_RETENTION_DAYS` keeps. See
-  [Provisioning status and activity](scim#provisioning-status-and-activity) for what is recorded.
+  [Provisioning status and activity](scim.md#provisioning-status-and-activity) for what is recorded.
 
 ## Workspace rules
 
 The **Workspace rules** page (`/workspace-rules`) manages the rules described in
-[Workspaces → Group rules](workspaces#group-rules). It is shown only to administrators, and only
+[Workspaces → Group rules](workspaces.md#group-rules). It is shown only to administrators, and only
 when `MLFLOW_ENABLE_WORKSPACES=true`: the navigation entry is hidden otherwise, and the route sends a
 non-admin to the access-denied page. This is cosmetic — the server refuses every rule request from a
 non-admin and answers `404` while workspaces are off.
@@ -266,19 +297,21 @@ one there turns it into a manual grant that no rule changes again.
 
 ## Workspace Picker
 
+![The workspaces list in the admin UI](assets/screenshots/workspaces.png)
+
 When workspaces are enabled, a workspace selector appears in the UI header. Switching workspaces:
 
 - Automatically refreshes all data views (experiments, models, webhooks, trash)
 - Updates the `X-MLFLOW-WORKSPACE` header for all API calls
 - Persists the selected workspace in local storage
 - Selects which workspace's grants the model, prompt and AI Gateway permission pages show and change.
-  Those grants belong to one workspace ([details](workspaces#grants-on-models-prompts-and-gateway-resources)),
+  Those grants belong to one workspace ([details](workspaces.md#grants-on-models-prompts-and-gateway-resources)),
   and each of those pages — the matching tabs of a user or group, and your own User Page — names
   the workspace. With **All Workspaces** selected they show the `default` workspace's grants
   read-only: choose a workspace to add, change or remove one. Experiment grants are unaffected.
 - A pattern (regex rule) applies in the workspace selected when it is created, or in every workspace
   under **All Workspaces**; the "Add New Regex Rule" dialog says which, and pattern lists show each
-  pattern's workspace ([details](workspaces#pattern-regex-grants)).
+  pattern's workspace ([details](workspaces.md#pattern-regex-grants)).
 
 ## Search and Filtering
 

@@ -1,4 +1,7 @@
-# Configuration Providers
+---
+title: "Configuration providers"
+description: "Load secrets and configuration from AWS Secrets Manager and Parameter Store, Azure Key Vault, HashiCorp Vault, Kubernetes Secrets or the environment."
+---
 
 MLflow OIDC Auth Plugin supports pluggable configuration providers for seamless deployment across different cloud platforms and environments.
 
@@ -6,26 +9,16 @@ MLflow OIDC Auth Plugin supports pluggable configuration providers for seamless 
 
 The plugin uses a **chain-of-responsibility pattern** where configuration values are retrieved from multiple sources in priority order. The first provider that returns a value wins.
 
-```
-┌──────────────────────────────────────────────────────────────────────────┐
-│                           ConfigManager                                  │
-│  ┌────────────────────────────────────────────────────────────────────┐  │
-│  │                 Provider Chain (by priority)                        │  │
-│  │                                                                    │  │
-│  │  ┌─────────┐ ┌─────────┐ ┌─────────┐   Priority 10 (Secrets)      │  │
-│  │  │  AWS    │ │ Azure   │ │HashiCorp│                               │  │
-│  │  │Secrets  │ │KeyVault │ │ Vault   │                               │  │
-│  │  │Manager  │ │         │ │         │                               │  │
-│  │  └────┬────┘ └────┬────┘ └────┬────┘                               │  │
-│  │       └───────────┼───────────┘                                    │  │
-│  │                   ▼                                                │  │
-│  │  ┌─────────┐ ┌─────────┐ ┌──────────────┐                         │  │
-│  │  │  K8s    │→│  AWS    │→│ Environment  │  Priority 20 → 50 → 1000│  │
-│  │  │ Secrets │ │Parameter│ │  Variables   │                          │  │
-│  │  │         │ │ Store   │ │  (fallback)  │                          │  │
-│  │  └─────────┘ └─────────┘ └──────────────┘                         │  │
-│  └────────────────────────────────────────────────────────────────────┘  │
-└──────────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+  NEED["A configuration value"] --> P10["Priority 10 — secrets<br/>AWS Secrets Manager / Azure Key Vault / HashiCorp Vault"]
+  P10 -->|"first value wins"| USE["Used by the plugin"]
+  P10 -->|"not found"| P20["Priority 20<br/>Kubernetes Secrets"]
+  P20 -->|"not found"| P50["Priority 50<br/>AWS Parameter Store"]
+  P50 -->|"not found"| ENV["Priority 1000<br/>environment variables (fallback)"]
+  P20 --> USE
+  P50 --> USE
+  ENV --> USE
 ```
 
 ## Quick Start

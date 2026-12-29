@@ -1,4 +1,7 @@
-# Kubernetes service accounts
+---
+title: "Kubernetes service accounts"
+description: "Authenticate pods with their projected service-account tokens: provider configuration, cluster keys, and what gets created."
+---
 
 Let a pod authenticate to MLflow with its projected service-account token, while human login
 stays on your OIDC provider. This is the automation half of multi-provider support: these tokens
@@ -6,7 +9,7 @@ can never be provisioned by SCIM — your corporate directory does not know they
 why the policy for them is per-provider rather than global.
 
 For how a pod passes the token to the MLflow client, and how this compares with IdP workload
-identities and personal access tokens, see [Programmatic access](programmatic-access).
+identities and personal access tokens, see [Programmatic access](programmatic-access.md).
 
 ## What a pod presents
 
