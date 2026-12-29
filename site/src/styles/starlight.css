@@ -10,10 +10,10 @@
   --sl-text-h3: 1.2rem;
   --sl-text-h4: 1.05rem;
   --sl-line-height: 1.65;
-  --sl-content-width: 60rem; /* tables and code; prose is held to 75ch below */
+  --sl-content-width: 72rem; /* prose, tables and code all take the column */
   --sl-sidebar-width: 16rem;
   --mac-toc-width: 13rem;
-  --mac-block: 90rem; /* sidebar + content + toc, centred on a wide screen */
+  --mac-block: 104rem; /* sidebar + content + toc, centred on a wide screen */
   --mac-gutter: max(0px, calc((100vw - var(--mac-block)) / 2));
 
   /* Dark: from the page colour up to the text colour. */
@@ -243,10 +243,6 @@ starlight-lang-select select {
   }
 }
 
-/* Prose keeps a readable line; tables, code and diagrams take the column. */
-.sl-markdown-content > :is(p, ul, ol, dl, blockquote, h2, h3, h4, h5, details, .starlight-aside) {
-  max-width: 75ch;
-}
 
 /* A screenshot with a light twin: the one for the site's theme. */
 :root[data-theme="light"] .sl-markdown-content img.shot-dark,
