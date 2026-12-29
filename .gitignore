@@ -140,8 +140,7 @@ venv.bak/
 # Rope project settings
 .ropeproject
 
-# mkdocs documentation
-/site
+# Documentation site build output (site/ itself is source; see site/.gitignore)
 
 # mypy
 .mypy_cache/

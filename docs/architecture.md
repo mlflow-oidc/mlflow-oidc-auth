@@ -1,4 +1,7 @@
-# Architecture
+---
+title: "Architecture"
+description: "How the plugin wraps MLflow: the FastAPI/Flask split, middleware stack, authentication methods, hooks, caching and entry points."
+---
 
 This page describes the internal architecture of the plugin for operators and contributors.
 
@@ -6,31 +9,19 @@ This page describes the internal architecture of the plugin for operators and co
 
 The plugin runs as a FastAPI (ASGI) application that wraps MLflow's Flask (WSGI) server. Both frameworks share the same process and the same HTTP port.
 
-```
-Browser / API Client
-        │
-        ▼
-┌───────────────────────────────────────────────┐
-│  FastAPI (ASGI)                               │
-│  ├── /login, /logout, /callback   (OIDC)      │
-│  ├── /health/*                    (probes)     │
-│  ├── /oidc/ui/*                   (admin UI)   │
-│  ├── /oidc/trash/*                (trash mgmt) │
-│  ├── /oidc/webhook/*              (webhooks)   │
-│  ├── /api/2.0/mlflow/users/*      (user mgmt)  │
-│  ├── /api/2.0/mlflow/permissions/* (RBAC API)   │
-│  └── /api/3.0/mlflow/*            (workspaces)  │
-│                                               │
-│  ┌───────────────────────────────────────────┐│
-│  │  Flask (WSGI) — MLflow Native App          ││
-│  │  ├── /api/2.0/mlflow/experiments/*         ││
-│  │  ├── /api/2.0/mlflow/runs/*                ││
-│  │  ├── /api/2.0/mlflow/registered-models/*   ││
-│  │  ├── /api/2.0/mlflow/model-versions/*      ││
-│  │  ├── /graphql                              ││
-│  │  └── ... (all MLflow tracking/registry)    ││
-│  └───────────────────────────────────────────┘│
-└───────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+  C["Browser / API client"] --> F
+  subgraph F["FastAPI (ASGI) — the plugin"]
+    direction TB
+    AUTH["Auth routes<br/>/login, /callback, /providers, /saml/*"]
+    UI["Admin UI<br/>/oidc/ui/*"]
+    API["Permission &amp; management API<br/>users, permissions, SCIM tokens"]
+    HEALTH["Health probes<br/>/health/*"]
+    FLASK["Flask (WSGI) — MLflow itself, mounted<br/>experiments, runs, models, /graphql"]
+  end
+  F --> DB[("Auth database<br/>SQLite / PostgreSQL / MySQL")]
+  AUTH --> IDP["Identity provider<br/>OIDC / SAML"]
 ```
 
 FastAPI handles authentication, the admin UI, and the permission management API. MLflow's Flask app handles the core tracking API. The Flask app is mounted inside FastAPI via an ASGI-to-WSGI bridge.
@@ -39,8 +30,10 @@ FastAPI handles authentication, the admin UI, and the permission management API.
 
 Middleware is applied to every request. The execution order (outermost to innermost) is:
 
-```
-Request → ProxyHeaders → Session → WorkspaceContext → Auth → RequestGate → FastAPIPermission → WebsocketGuard → Route Handler
+```mermaid
+flowchart TD
+  REQ["Request"] --> P["Proxy<br/>trusted X-Forwarded-*"] --> S["Session"] --> W["Workspace<br/>context"] --> A["Auth"] --> G["Request<br/>gate"] --> PERM["Permission"] --> WS["Websocket<br/>guard"] --> H["Route handler<br/>FastAPI routers or mounted Flask MLflow"]
+  A -. "AuthContext: ASGI scope → WSGI environ" .-> H
 ```
 
 `ProxyHeadersMiddleware` runs first so a forwarded path prefix from a trusted proxy is recorded
@@ -56,7 +49,7 @@ a prefix. The wiring lives in `add_middleware_stack()` in `app.py`.
 | **ProxyHeadersMiddleware** | Reads `X-Forwarded-*` headers from reverse proxies. Updates the request's scheme, host, port, and path prefix (`root_path`), and records the forwarded client IP under its own scope key (`client_address()`; `request.client` is left as the connection address). Applies headers only from requests originating within the `TRUSTED_PROXIES` CIDR ranges; when it is unset, no proxy is trusted, the headers are ignored from every client and this is logged once at startup |
 | **AuthMiddleware** | Authenticates the user via basic auth, JWT bearer token, or session cookie. Sets `request.state.username`, `request.state.is_admin`, and `request.scope["mlflow_oidc_auth"]`. When `OIDC_AUDIENCE` is configured, JWT `aud` claim is validated |
 | **RequestGateMiddleware** | With workspaces enabled, runs an admin's demo data generation (`POST …/mlflow/demo/generate`) alone among the requests of the process. MLflow sets the process-wide `MLFLOW_WORKSPACE` while it generates, and serves a request that names no workspace from it, so no other request may be decided or served meanwhile. It waits up to 10 seconds for the requests in flight, new ones waiting on the event loop, and answers `503` otherwise. `/health`, `/health/ready`, `/health/live`, `/health/startup`, `/version` and the static asset trees (`/static-files/`, `/oidc/ui/`, the API docs) skip it. With workspaces disabled it does nothing. Sits inside `AuthMiddleware`, for the admin flag, and outside the permission middleware, so it covers the decision and the whole response |
-| **FastAPIPermissionMiddleware** | Enforces RBAC on MLflow's native FastAPI routers (gateway invocations, chat completions, embeddings). Extracts the gateway endpoint name from the routed path and checks USE permission before forwarding. On the skill registry (MLflow 3.18+) it checks the per-skill permission each route needs and hands MLflow the caller's readable skills before a search paginates. On the MCP server registry, mutations are admin-only; reads require READ on the workspace the request names (the default workspace when it names none) when workspaces are enabled, and are open to any authenticated user when they are not. Fails closed: any request not dispatched to the Flask mount and not on an unprotected route must carry an authenticated user, even where no validator is mapped. A request the router would serve from a FastAPI route that is neither the plugin's own nor covered by a validator, or from a mount other than MLflow's Flask app, is refused to non-admins (`403`, or `401` when anonymous, even on an unprotected path); the refused routes are logged at startup. Once a gateway request is authorized, it removes this plugin's credentials before MLflow sees it (see [Permissions → AI Gateway credentials](permissions#ai-gateway-credentials)) |
+| **FastAPIPermissionMiddleware** | Enforces RBAC on MLflow's native FastAPI routers (gateway invocations, chat completions, embeddings). Extracts the gateway endpoint name from the routed path and checks USE permission before forwarding. On the skill registry (MLflow 3.18+) it checks the per-skill permission each route needs and hands MLflow the caller's readable skills before a search paginates. On the MCP server registry, mutations are admin-only; reads require READ on the workspace the request names (the default workspace when it names none) when workspaces are enabled, and are open to any authenticated user when they are not. Fails closed: any request not dispatched to the Flask mount and not on an unprotected route must carry an authenticated user, even where no validator is mapped. A request the router would serve from a FastAPI route that is neither the plugin's own nor covered by a validator, or from a mount other than MLflow's Flask app, is refused to non-admins (`403`, or `401` when anonymous, even on an unprotected path); the refused routes are logged at startup. Once a gateway request is authorized, it removes this plugin's credentials before MLflow sees it (see [Permissions → AI Gateway credentials](resource-permissions.md#ai-gateway-credentials)) |
 | **WebsocketGuard** | Innermost, registered with the permission middleware. Refuses every websocket handshake (close code `1008`): every other layer is an HTTP middleware that passes websocket scopes through, so nothing would authenticate one. Neither MLflow nor the plugin serves websockets today |
 | **WorkspaceContextMiddleware** | When workspaces are enabled, reads the `X-MLFLOW-WORKSPACE` header and sets MLflow's workspace ContextVar so tracking store operations run in the correct workspace |
 | **SessionMiddleware** | Starlette's built-in cookie-based session. Decodes/encodes the signed session cookie |
@@ -66,9 +59,12 @@ a prefix. The wiring lives in `add_middleware_stack()` in `app.py`.
 These paths bypass authentication:
 
 - `/health/*` — Health probes
-- `/login`, `/callback` — OIDC login flow
-- `/oidc/ui/*` — Admin UI static files (the API calls within the SPA are authenticated)
-- `/docs`, `/redoc`, `/openapi.json` — API documentation (if enabled)
+- `/login`, `/callback` — OIDC login flow (including `/login/{provider_id}`, `/callback/{provider_id}`)
+- `/providers` — Interactive provider list for the sign-in page
+- `/saml/metadata/*`, `/slo/*` — SAML metadata and single logout (message-bound, see [SAML](saml-auth.md))
+- `/oidc/ui/*`, `/oidc/static/*`, `/static-files/*` — Admin UI and static assets (the API calls within the SPA are authenticated)
+- `/metrics` — Metrics endpoint
+- `/docs`, `/redoc`, `/openapi.json` — API documentation (only exist when `ENABLE_API_DOCS` is on; off by default)
 
 When MLflow is started with `--static-prefix`, it mounts its routes under that prefix, and the
 prefix lands in the path rather than in `root_path`. A path under the prefix is judged with the
@@ -85,7 +81,7 @@ catch-all for unknown paths — requires its own bearer credential (a SCIM token
 `/api/2.0/mlflow/scim/tokens`), checked independently of basic auth, JWT bearer, and the session
 cookie. None of those three ever authenticate on `/scim/v2`, and a SCIM token authenticates
 nowhere else: it names no user, so it cannot be used against any other endpoint. See [SCIM
-Provisioning](scim) for the token model and what the endpoint does.
+Provisioning](scim.md) for the token model and what the endpoint does.
 
 ## Authentication Methods
 
@@ -134,7 +130,7 @@ result re-read and adopted by every request that queued behind the refresh. This
 is what stops a rotated refresh token from being replayed by a losing concurrent request. SQLite
 has no row locks, so on SQLite the guard is process-local only — safe with a single worker
 process, not a substitute for the row lock under multiple workers or replicas. See
-[Sessions](configuration#sessions) for the operator-facing details.
+[Sessions](configuration.md#sessions) for the operator-facing details.
 
 ### OIDC Login Flow
 
@@ -206,31 +202,12 @@ A custom Graphene middleware enforces permissions on MLflow's `/graphql` endpoin
 
 ## Data Access Layer
 
-```
-Routers / Hooks / Validators
-        │
-        ▼
-┌─────────────────────┐
-│  SqlAlchemyStore     │  ← Facade (singleton)
-│  (store.py)          │
-└─────────┬───────────┘
-          │
-          ▼
-┌─────────────────────┐
-│  Repository Classes  │  ← 20+ repositories, one per entity type
-│  (repository/)       │
-└─────────┬───────────┘
-          │
-          ▼
-┌─────────────────────┐
-│  ORM Models          │  ← SQLAlchemy declarative models
-│  (db/models/)        │
-└─────────┬───────────┘
-          │
-          ▼
-┌─────────────────────┐
-│  Database            │  ← SQLite / PostgreSQL / MySQL
-└─────────────────────┘
+```mermaid
+flowchart TD
+  R["Routers / hooks / validators"] --> STORE["SqlAlchemyStore<br/>singleton facade (store.py)"]
+  STORE --> REPO["Repository classes<br/>one per entity type (repository/)"]
+  REPO --> ORM["ORM models<br/>Sql-prefixed SQLAlchemy models"]
+  ORM --> DB[("Database<br/>SQLite / PostgreSQL / MySQL")]
 ```
 
 - **SqlAlchemyStore**: Singleton facade that delegates to repository classes. All database operations go through this layer.
@@ -261,17 +238,15 @@ The workspace permission cache uses the same backend and has separate configurat
 
 ## Configuration System
 
-```
-┌───────────────────────────────────────────────┐
-│  ConfigManager (chain-of-responsibility)       │
-│  ┌─────────┐ ┌──────────┐ ┌──────┐ ┌───────┐ │
-│  │ AWS     │→│ Azure    │→│ Vault│→│ K8s   │→│→ Environment Variables
-│  │ Secrets │ │ KeyVault │ │      │ │Secrets│ │
-│  └─────────┘ └──────────┘ └──────┘ └───────┘ │
-└───────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+  NEED["A configuration value"] --> P10["Priority 10 — secrets<br/>AWS Secrets Manager / Azure Key Vault / Vault"]
+  P10 -->|"not found"| P20["Priority 20<br/>Kubernetes Secrets"]
+  P20 -->|"not found"| P50["Priority 50<br/>AWS Parameter Store"]
+  P50 -->|"not found"| ENV["Priority 1000<br/>environment variables (fallback)"]
 ```
 
-The first provider that returns a value wins. Environment variables are always available as a fallback. See [Configuration Providers](configuration-providers) for details.
+The first provider that returns a value wins. Environment variables are always available as a fallback. See [Configuration Providers](configuration-providers.md) for details.
 
 ## Health Endpoints
 
@@ -279,7 +254,7 @@ The first provider that returns a value wins. Environment variables are always a
 |----------|---------|--------|
 | `GET /health` | Basic health check | Returns `{"status": "ok"}` |
 | `GET /health/live` | Liveness probe | Lightweight, always returns 200 |
-| `GET /health/ready` | Readiness probe | Verifies OIDC provider connectivity and database access |
+| `GET /health/ready` | Readiness probe | OIDC configured and database reachable (no IdP call) |
 | `GET /health/startup` | Startup probe | Checks if OIDC client is initialized |
 
 Use these with Kubernetes probe configuration:

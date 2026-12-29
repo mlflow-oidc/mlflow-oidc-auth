@@ -1,19 +1,25 @@
-# MLflow Access Control
+---
+title: "MLflow Access Control"
+description: "Authentication and access control for MLflow tracking servers: SSO (OIDC, SAML 2.0), SCIM provisioning, service accounts, and per-resource permissions for users, groups and workspaces."
+---
 
 Authentication and access control for [MLflow](https://mlflow.org/) tracking servers: single sign-on through OpenID Connect or SAML 2.0, SCIM provisioning, service accounts, and role-based, per-resource permissions for users, groups and workspaces.
 
 It is distributed as the `mlflow-oidc-auth` package and enabled with `--app-name oidc-auth`; the package kept its name as it grew beyond OIDC.
 
-## Disclaimer
+:::note
+This project is not affiliated with, endorsed by, or sponsored by the MLflow Project,
+Databricks, the Linux Foundation, or LF Projects, LLC. MLflow and related marks are
+trademarks of their respective owners. Maintained by Kharkevich Engineering Lab.
+:::
 
-This project is not affiliated with, endorsed by, or sponsored by the MLflow Project, Databricks, the Linux Foundation, or LF Projects, LLC.
-MLflow and related marks are trademarks of their respective owners.
+![The admin UI showing who can access an experiment, with per-user and per-group permission levels](assets/screenshots/experiment-permissions.png)
 
 ## Features
 
 - **Single sign-on** — Authenticate users through any OpenID Connect provider (Keycloak, Okta, Auth0, Azure AD, Google, etc.), confidential or PKCE public clients, or through a SAML 2.0 identity provider; several providers can be configured side by side
 - **SCIM 2.0 provisioning** — Create, update and deactivate users and groups from your directory
-- **Workload identities and service accounts** — Native authentication of Kubernetes service-account tokens and IdP client-credentials / workload-identity tokens for automation, and personal access tokens for people using the MLflow client from a laptop or notebook (see [Programmatic access](programmatic-access))
+- **Workload identities and service accounts** — Native authentication of Kubernetes service-account tokens and IdP client-credentials / workload-identity tokens for automation, and personal access tokens for people using the MLflow client from a laptop or notebook (see [Programmatic access](programmatic-access.md))
 - **Multiple auth methods** — Server-side sessions (browser), JWT bearer tokens (service-to-service), and basic auth (CLI/SDK)
 - **User-level permissions** — Assign READ, USE, EDIT, or MANAGE permissions to individual users per resource
 - **Group-based access control** — Organize users into groups with shared permissions, synchronized from the identity provider or SCIM
@@ -39,7 +45,7 @@ MLflow and related marks are trademarks of their respective owners.
 ### 1. Install
 
 ```bash
-pip install mlflow-oidc-auth
+pip install "mlflow-oidc-auth[full]"
 ```
 
 ### 2. Configure
@@ -55,7 +61,7 @@ OIDC_ADMIN_GROUP_NAME=mlflow-admin
 SECRET_KEY=your-random-secret-key
 ```
 
-If your OIDC provider issues a public client (no client secret), declare it with `OIDC_PUBLIC_CLIENT=true` and omit `OIDC_CLIENT_SECRET` — PKCE, which is on by default, authenticates the token exchange instead. A missing secret without the declaration is an error, not a public client ([details](configuration#public-clients)):
+If your OIDC provider issues a public client (no client secret), declare it with `OIDC_PUBLIC_CLIENT=true` and omit `OIDC_CLIENT_SECRET` — PKCE, which is on by default, authenticates the token exchange instead. A missing secret without the declaration is an error, not a public client ([details](oidc.md#public-clients)):
 
 ```bash
 OIDC_DISCOVERY_URL=https://your-idp.example.com/.well-known/openid-configuration
@@ -95,24 +101,34 @@ The plugin runs as a FastAPI application that wraps MLflow's Flask server:
 
 Authentication context flows from FastAPI middleware through an ASGI-to-WSGI bridge into Flask, so all layers share the same user identity and admin status.
 
-## Documentation
+```mermaid
+flowchart LR
+  C["Browser / API client"] --> MW["Middleware<br/>proxy → session → workspace → auth → permission"]
+  MW --> F["FastAPI<br/>login, admin UI, permission API"]
+  MW --> FL["Flask MLflow, mounted<br/>experiments, runs, models"]
+  F --> DB[("Auth database")]
+  FL --> DB
+```
 
-| Page | Description |
-|------|-------------|
-| [Installation](installation) | Installation options and first-run setup |
-| [Configuration](configuration) | Environment variables and settings reference |
-| [Configuration Providers](configuration-providers) | AWS, Azure, Vault, K8s secret backends |
-| [SAML Authentication](saml-auth) | SAML 2.0 identity providers |
-| [SCIM Provisioning](scim) | Directory-driven users and groups |
-| [Programmatic Access](programmatic-access) | Which credential to use for automation and for interactive work |
-| [Troubleshooting](troubleshooting) | Login failures at the callback, Microsoft Entra ID setup |
-| [Kubernetes Service Accounts](kubernetes-auth) | Authenticating workloads with their service-account tokens |
-| [Permissions](permissions) | Permission system, hierarchy, and resolution |
-| [Workspaces](workspaces) | Multi-tenant workspace isolation |
-| [Architecture](architecture) | System design, middleware stack, hooks |
-| [API Reference](api-reference) | REST API endpoint catalog |
-| [Admin UI](admin-ui) | Using the permission management interface |
-| [Development](development) | Contributing, local setup, testing |
+The full picture — middleware order, unprotected routes, caching — is in
+[Architecture](architecture.md).
+
+## Where to start
+
+- **Setting it up** — [Installation](installation.md), then
+  [OIDC authentication](oidc.md) or [SAML authentication](saml-auth.md), and the
+  [Configuration reference](configuration.md) for every variable.
+- **Giving people and automation access** — [Permissions](permissions.md),
+  [Regex patterns and roles](regex-and-roles.md), [Workspaces](workspaces.md),
+  [Programmatic access](programmatic-access.md) and the [Admin UI](admin-ui.md) tour.
+- **Provisioning from a directory** — [SCIM provisioning](scim.md).
+- **Running it in production** — [Deployment](deployment.md),
+  [Configuration providers](configuration-providers.md) for cloud secrets,
+  [Security hardening](security.md), [Audit log](audit.md) and
+  [Troubleshooting](troubleshooting.md).
+- **Upgrading** — [Upgrading](upgrading.md) before you move to a new release.
+- **Reference** — the [API reference](api-reference.md), the [CLI](cli.md) and
+  [Architecture](architecture.md).
 
 ## Requirements
 

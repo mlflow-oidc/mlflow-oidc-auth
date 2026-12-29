@@ -1,4 +1,7 @@
-# Installation
+---
+title: "Installation"
+description: "Install mlflow-oidc-auth, register a client with your identity provider, and start MLflow with the oidc-auth app."
+---
 
 ## Requirements
 
@@ -6,15 +9,19 @@
 - MLflow >=3.16.0, <4
 - An OIDC-compatible identity provider (Keycloak, Okta, Auth0, Azure AD, Google, etc.)
 
-> **MLflow 3.16 is now the floor.** The MCP server registry permissions need MLflow 3.15+ and the
-> assistant routes 3.16; a deployment on MLflow 3.14 or 3.15 upgrades MLflow along with the plugin.
+:::caution
+**MLflow 3.16 is the floor.** The MCP server registry permissions need MLflow 3.15+ and the
+assistant routes 3.16; a deployment on MLflow 3.14 or 3.15 upgrades MLflow along with the plugin.
+:::
 
-> **Upgrading from an MLflow 3.10–3.13 deployment:** MLflow 3.14 puts the filesystem
-> tracking and model registry backends (the default `./mlruns` directory) into maintenance
-> mode and refuses to start against them. Migrate to a database backend before upgrading —
-> `mlflow migrate-filestore` moves existing data losslessly — or set
-> `MLFLOW_ALLOW_FILE_STORE=true` to opt out of the check. This affects MLflow's own storage,
-> not the plugin's `OIDC_USERS_DB_URI` auth database.
+:::caution
+**Upgrading from an MLflow 3.10–3.13 deployment:** MLflow 3.14 puts the filesystem
+tracking and model registry backends (the default `./mlruns` directory) into maintenance
+mode and refuses to start against them. Migrate to a database backend before upgrading —
+`mlflow migrate-filestore` moves existing data losslessly — or set
+`MLFLOW_ALLOW_FILE_STORE=true` to opt out of the check. This affects MLflow's own storage,
+not the plugin's `OIDC_USERS_DB_URI` auth database.
+:::
 
 ## Package Installation
 
@@ -22,13 +29,16 @@ The plugin is available on [PyPI](https://pypi.org/project/mlflow-oidc-auth/).
 
 ### Full Installation (Recommended)
 
-Includes the complete MLflow package with the UI:
-
 ```bash
-pip install "mlflow-oidc-auth"
+pip install "mlflow-oidc-auth[full]"
 ```
 
-Since `mlflow>=3.16.0` is a dependency, the full MLflow package (including the tracking UI) is installed automatically.
+The `[full]` extra adds every optional runtime feature — the cloud configuration
+providers, SAML support and the Redis cache backend — so nothing is missing whichever
+way you deploy. Since `mlflow>=3.16.0` is a dependency, the complete MLflow package
+(including the tracking UI) is installed either way; a plain
+`pip install "mlflow-oidc-auth"` gives you OIDC sign-in and permissions without the
+optional extras below.
 
 ### With Cloud Provider Support
 
@@ -51,7 +61,7 @@ pip install "mlflow-oidc-auth[cache]"
 pip install "mlflow-oidc-auth[cloud]"
 ```
 
-See [Configuration Providers](configuration-providers) for details on each provider.
+See [Configuration Providers](configuration-providers.md) for details on each provider.
 
 ### With SAML 2.0 Support
 
@@ -62,7 +72,7 @@ pip install "mlflow-oidc-auth[saml]"
 Adds python3-saml and python-xmlsec, which ship binary wheels for Linux, macOS and Windows, so no
 compiler or `libxmlsec1` headers are needed. Only required to configure a `type: saml` provider;
 without it the plugin runs unchanged and any SAML provider is skipped with a logged reason. See
-[SAML Authentication](saml-auth).
+[SAML Authentication](saml-auth.md).
 
 ## OIDC Provider Setup
 
@@ -74,7 +84,7 @@ Before starting the server, register a client application with your OIDC provide
 2. **Grant type**: Authorization Code
 3. **Redirect URI**: `https://your-mlflow-host/callback`
 4. **Scopes**: `openid`, `email`, `profile`
-5. **Token claims**: The ID token must include `email` (or `preferred_username`) and `groups`. The claim(s) used for the login identity are configurable via `OIDC_USERNAME_FIELD` — see [Configuration Reference](configuration#oidc-authentication)
+5. **Token claims**: The ID token must include `email` (or `preferred_username`) and `groups`. The claim(s) used for the login identity are configurable via `OIDC_USERNAME_FIELD` — see [Configuration Reference](configuration.md#oidc-authentication)
 
 ### Provider-Specific Notes
 
@@ -94,7 +104,7 @@ Before starting the server, register a client application with your OIDC provide
 - Choose how groups reach the plugin: as object IDs in the token's `groups` claim, or by name
   through the bundled Microsoft Graph plugin, which needs the delegated permissions `User.Read` and
   `GroupMember.Read.All`. The two take different values in `OIDC_GROUP_NAME`; see
-  [Microsoft Entra ID](troubleshooting#microsoft-entra-id-azure-ad)
+  [Microsoft Entra ID](troubleshooting.md#microsoft-entra-id-azure-ad)
 
 **Auth0:**
 - Create a Regular Web Application
@@ -160,6 +170,8 @@ Both can point to different databases on the same server, or to different server
 
 ## First-Run Setup
 
+![The sign-in page, listing the configured identity providers](assets/screenshots/sign-in.png)
+
 On first startup, the plugin:
 
 1. Runs database migrations automatically (Alembic)
@@ -178,7 +190,7 @@ For API/CLI access before OIDC login, a built-in admin user is created with a ra
 # Health check
 curl http://localhost:8080/health
 
-# Readiness probe (checks OIDC + database)
+# Readiness probe (OIDC configured + database reachable)
 curl http://localhost:8080/health/ready
 
 # Auth status (should return unauthenticated)
@@ -201,7 +213,7 @@ CMD ["mlflow-oidc-server", "--host", "0.0.0.0", "--port", "8080"]
 
 ### Kubernetes
 
-See [Configuration Providers](configuration-providers#kubernetes-deployment) for Kubernetes-specific secret mounting and deployment patterns.
+See [Configuration Providers](configuration-providers.md#kubernetes-deployment) for Kubernetes-specific secret mounting and deployment patterns.
 
 Key considerations:
 - All replicas **must** share the same `SECRET_KEY` for session cookie validation

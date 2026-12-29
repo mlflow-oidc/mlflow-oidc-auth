@@ -1,0 +1,81 @@
+---
+// A command to copy: the text stays selectable, the button copies it.
+interface Props {
+  label: string;
+  code: string;
+}
+const { label, code } = Astro.props;
+---
+
+<div class="copyblock">
+  <div class="copyblock-head">
+    <span class="copyblock-label">{label}</span>
+    <button type="button" class="copy" data-copy>Copy</button>
+  </div>
+  <pre tabindex="0"><code>{code}</code></pre>
+</div>
+
+<style>
+  .copyblock {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    min-width: 0;
+  }
+  .copyblock-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.4rem 0.5rem 0.4rem 1rem;
+    border-bottom: 1px solid var(--line);
+    font-size: 0.8125rem;
+    color: var(--muted);
+  }
+  .copy {
+    font: inherit;
+    font-weight: 600;
+    color: var(--text);
+    background: transparent;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    padding: 0.35rem 0.75rem;
+    min-height: 2rem;
+    cursor: pointer;
+  }
+  .copy:hover {
+    border-color: var(--line-strong);
+  }
+  pre {
+    margin: 0;
+    padding: 0.9rem 1rem;
+    overflow-x: auto;
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    line-height: 1.7;
+    color: var(--text);
+  }
+</style>
+
+<script>
+  document.querySelectorAll<HTMLElement>(".copyblock").forEach((block) => {
+    const button = block.querySelector<HTMLButtonElement>("[data-copy]");
+    const code = block.querySelector("code");
+    if (!button || !code) return;
+    button.addEventListener("click", async () => {
+      const text = code.textContent ?? "";
+      try {
+        await navigator.clipboard.writeText(text);
+        button.textContent = "Copied";
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(code);
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+        button.textContent = "Press Ctrl+C";
+      }
+      setTimeout(() => (button.textContent = "Copy"), 2000);
+    });
+  });
+</script>

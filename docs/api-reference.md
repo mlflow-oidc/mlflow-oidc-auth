@@ -1,10 +1,15 @@
-# API Reference
+---
+title: "API reference"
+description: "The REST API: authentication, users, groups, permissions, workspaces, roles, SCIM tokens, webhooks, trash and health endpoints."
+---
 
 The plugin exposes ~205 REST API endpoints for authentication, permission management, workspace management, webhooks, and trash operations. This reference covers the plugin's own endpoints — MLflow's native tracking/registry API is not documented here (see [MLflow docs](https://mlflow.org/docs/latest/rest-api.html)).
 
 ## Authentication
 
-All endpoints except health probes, login/callback, and static files require authentication. The plugin supports three authentication methods (tried in order):
+All endpoints except health probes, login/callback, and static files require authentication. The plugin supports three authentication methods. Exactly one is used per request,
+chosen by what the request carries — a bad Basic or Bearer header does not fall through
+to a valid session:
 
 1. **Basic Auth**: `Authorization: Basic base64(username:password)` — the password is one of the user's named access tokens (see [Access tokens](#access-tokens))
 2. **JWT Bearer Token**: `Authorization: Bearer <jwt_token>`
@@ -16,7 +21,7 @@ With workspaces enabled, the permission APIs for registered models, prompts, AI 
 MCP servers and skills read and write the grants of the workspace the request names — the `default`
 workspace when it names none — and pattern-permission responses carry a `workspace` field: the
 workspace a pattern applies in, or `*` for every workspace. A pattern created with a workspace named
-applies only there. See [Workspaces](workspaces#grants-on-models-prompts-and-gateway-resources).
+applies only there. See [Workspaces](workspaces.md#grants-on-models-prompts-and-gateway-resources).
 
 ## Permission Levels
 
@@ -93,19 +98,58 @@ way.
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| GET | `/login` | Public | Initiate OIDC login flow (redirects to OIDC provider) |
-| GET | `/callback` | Public | Handle OIDC callback (exchange code for tokens, establish session) |
-| GET | `/logout` | Public | Clear session and redirect to OIDC provider logout |
-| GET | `/auth/status` | Public | Return current authentication status |
+| GET | `/providers` | Public | List the interactive identity providers for a sign-in page |
+| GET | `/login` | Public | Start sign-in with the `default` provider (302 to the IdP) |
+| GET | `/login/{provider_id}` | Public | Start sign-in with a named provider; 404 for an unknown or non-interactive provider |
+| GET | `/callback` | Public | OIDC authorization response for the `default` provider |
+| GET | `/callback/{provider_id}` | Public | OIDC authorization response for a named provider |
+| POST | `/callback/{provider_id}` | Public | SAML assertion consumer service (form fields `SAMLResponse`, `RelayState`) |
+| GET | `/saml/metadata/{provider_id}` | Public | SAML service-provider metadata XML to register at the IdP |
+| GET | `/slo/{provider_id}` | Public | SAML single logout (HTTP-Redirect binding; GET only) |
+| GET | `/logout` | Authenticated | Clear the session and redirect to the provider's logout |
+| GET | `/auth/status` | Authenticated | Return the current authentication status |
 
-**`GET /auth/status` response:**
+`/login` and `/login/{provider_id}` accept `?next=` — a same-origin relative path to
+return to after sign-in; anything else is silently dropped. The callback validates the
+single-use `state`, the RFC 9207 `iss` when present, and exchanges the code at that
+provider's token endpoint; see [OIDC authentication](oidc.md#how-a-login-works).
+`/slo/{provider_id}` is public but message-bound: an IdP-initiated logout request must be
+IdP-signed, and a response completes an SP-initiated logout. See
+[SAML authentication](saml-auth.md#single-logout).
+
+**`GET /providers` response** (interactive providers only, `Cache-Control: no-store`):
+
+```json
+{
+  "providers": [
+    {"id": "keycloak", "display_name": "Keycloak", "type": "oidc", "login_url": "/login/keycloak"}
+  ]
+}
+```
+
+**`GET /auth/status` response** — `provider` is the provider's display name, `null` when
+unauthenticated:
+
 ```json
 {
   "authenticated": true,
   "username": "alice@example.com",
-  "provider": "oidc"
+  "provider": "Login with OIDC"
 }
 ```
+
+### Issue detection schedules
+
+| Method | Path | Auth | Purpose |
+|--------|------|------|---------|
+| GET | `/api/3.0/mlflow/issue-detection-schedules` | Admin | List issue-detection schedules and their guard state |
+| POST | `/api/3.0/mlflow/issue-detection-schedules/check` | Admin | Run the schedule guard sweep now |
+
+The check takes no body. It pauses schedules whose recorded writer may no longer write
+them, audits the run, and answers
+`{"checked": 3, "paused": [{"experiment_id": "…", "workspace": "…", "reason": "…"}], "failed": ["…"]}`.
+The same routes answer under the `/ajax-api/3.0/…` alias. See
+[Configuration](configuration.md#issue-detection-mlflow-318) for the feature settings.
 
 ---
 
@@ -115,7 +159,7 @@ way.
 |--------|------|------|---------|
 | GET | `/health` | Public | Basic health check |
 | GET | `/health/live` | Public | Liveness probe |
-| GET | `/health/ready` | Public | Readiness probe (checks OIDC + database) |
+| GET | `/health/ready` | Public | Readiness probe (OIDC configured + database reachable) |
 | GET | `/health/startup` | Public | Startup probe (checks OIDC initialization) |
 
 **`GET /health/ready` response (200):**
@@ -185,7 +229,7 @@ Base path: `/api/2.0/mlflow/users`
 Access tokens are for people using the MLflow client outside the browser — a laptop, a notebook,
 an exploratory script. Automation should authenticate with a workload identity (a Kubernetes
 service-account token or an IdP client-credentials / workload-identity token) instead; see
-[Programmatic access](programmatic-access) for which credential fits which use.
+[Programmatic access](programmatic-access.md) for which credential fits which use.
 
 Each user (and service account) can hold up to 20 unexpired named access tokens. A token is used
 as the password of HTTP basic auth (`username:token`) — for example `MLFLOW_TRACKING_USERNAME` /
@@ -334,7 +378,7 @@ without one, would get.
 ```
 
 - `traces_permission` is what the user may do with an experiment's traces, after any
-  [trace limit](permissions#limiting-access-to-traces). It is `null` for every other resource.
+  [trace limit](resource-permissions.md#limiting-access-to-traces). It is `null` for every other resource.
 - `source` is `user`, `group`, `regex`, `group-regex`, `workspace` (no grant on the resource itself, so
   the user's permission on `workspace` applies), `default` (`DEFAULT_MLFLOW_PERMISSION`), `admin`
   (administrators are not restricted by grants) or `deactivated` (the user cannot sign in).
@@ -348,7 +392,7 @@ without one, would get.
   see either; it is `null` for a pattern granted directly.
 - `inherited_from_experiment` is true for a scorer without a grant of its own; the rest of the answer
   then describes its experiment's permission.
-- For an MCP server the permission also follows the [registry's own rules](permissions#mcp-server-registry): at most
+- For an MCP server the permission also follows the [registry's own rules](resource-permissions.md#mcp-server-registry): at most
   `USE` when nobody manages the server and the user has no grant on it, and `READ` for everyone without
   a grant when workspaces are disabled.
 - `groups` and `pattern` are looked up after the decision. They are empty when the grant changed in
@@ -423,7 +467,7 @@ These endpoints list resources with their permission summaries. Used by the admi
 ### MCP Servers
 
 MLflow 3.15+ MCP server registry. Names are `<namespace>/<slug>`; grants are read and written in
-the request's workspace. See [Permissions → MCP Server Registry](permissions#mcp-server-registry).
+the request's workspace. See [Permissions → MCP Server Registry](resource-permissions.md#mcp-server-registry).
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
@@ -441,7 +485,7 @@ MLflow 3.18+ skill registry. `{name}` is the skill key: `<name>`, or `@<organiza
 skill in an organization (URL-encode it as one segment or send it as is — both are accepted). A key
 no skill could have is refused with `400`, and a grant is only created or changed on a skill that
 exists (`404` otherwise). Grants are read and written in the request's workspace.
-See [Permissions → Skill Registry](permissions#skill-registry).
+See [Permissions → Skill Registry](resource-permissions.md#skill-registry).
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
@@ -515,7 +559,7 @@ For each resource type, regex pattern permissions are also available:
 }
 ```
 
-**Trace limit:** experiment grants and experiment patterns also take an optional `traces_permission`: `INHERIT`, `READ` or `NO_PERMISSIONS`. Left out, a new grant gets `INHERIT` and an existing one keeps its value. A limit together with `MANAGE` is refused with `400`. A user's experiment list shows both what results (`traces_permission`) and the limit stored in the user's own grant (`traces_limit`, `null` without one). Any other body field with `trace` in its name, `traces_limit` included, is refused with `422`: a misspelled limit would otherwise create an unlimited grant. See [Limiting access to traces](permissions#limiting-access-to-traces).
+**Trace limit:** experiment grants and experiment patterns also take an optional `traces_permission`: `INHERIT`, `READ` or `NO_PERMISSIONS`. Left out, a new grant gets `INHERIT` and an existing one keeps its value. A limit together with `MANAGE` is refused with `400`. A user's experiment list shows both what results (`traces_permission`) and the limit stored in the user's own grant (`traces_limit`, `null` without one). Any other body field with `trace` in its name, `traces_limit` included, is refused with `422`: a misspelled limit would otherwise create an unlimited grant. See [Limiting access to traces](resource-permissions.md#limiting-access-to-traces).
 
 **Pattern path segments:** `experiment-patterns`, `registered-models-patterns`, `prompts-patterns`, `scorer-patterns`, `gateways/endpoints-patterns`, `gateways/secrets-patterns`, `gateways/model-definitions-patterns`
 
@@ -680,7 +724,7 @@ confirmation pass has its own budget, only for the confirmed candidates, so it d
 Stock `mlflow gc` knows nothing about this plugin: it hard-deletes the experiments but leaves their
 grant rows behind, and on a store that reuses ids (SQLite) an old grant can later attach to a new
 experiment. The routes above are admin-only, so a job that calls them needs a long-lived admin token
-(see [Programmatic access](programmatic-access#when-an-admin-issued-token-for-a-service-account-is-acceptable)).
+(see [Programmatic access](programmatic-access.md#when-an-admin-issued-token-for-a-service-account-is-acceptable)).
 The `mlflow-oidc-auth` command runs the same code **in the process**, with no HTTP call and no token:
 
 ```bash
@@ -862,7 +906,7 @@ Base path: `/api/3.0/mlflow/permissions/workspaces/regex`
 ### Roles (Admin Only)
 
 Base path: `/api/3.0/mlflow/permissions/roles` (and its `/ajax-api` twin). A role is a named set of
-pattern grants that users and groups can be given; see [Permissions → Roles](permissions#roles). Every
+pattern grants that users and groups can be given; see [Permissions → Roles](regex-and-roles.md#roles). Every
 endpoint returns `403` to a non-admin.
 
 | Method | Path | Purpose |
@@ -884,7 +928,7 @@ endpoint returns `403` to a non-admin.
 ### Workspace Group Rules (Admin Only)
 
 Base path: `/api/3.0/mlflow/workspace-rules` (and its `/ajax-api` twin). Rules attach groups to
-workspaces by group name; see [Workspaces → Group rules](workspaces#group-rules). Every endpoint
+workspaces by group name; see [Workspaces → Group rules](workspaces.md#group-rules). Every endpoint
 returns `403` to a non-admin and `404` to everyone while `MLFLOW_ENABLE_WORKSPACES` is off.
 
 | Method | Path | Purpose |
@@ -936,7 +980,7 @@ shows a group a higher-id enforcing rule holds as `grant` with the reason `takes
 ## SCIM
 
 SCIM 2.0 provisioning and the lifecycle endpoints the admin UI uses. See
-[SCIM Provisioning](scim) for behaviour.
+[SCIM Provisioning](scim.md) for behaviour.
 
 ### SCIM 2.0 endpoint
 
@@ -993,7 +1037,7 @@ Token object:
 
 ### Provisioning status and activity
 
-Admin-only. See [Provisioning status and activity](scim#provisioning-status-and-activity) for what
+Admin-only. See [Provisioning status and activity](scim.md#provisioning-status-and-activity) for what
 is recorded.
 
 | Method | Path | Purpose |
@@ -1062,7 +1106,7 @@ for the next page, or `null` when this page was the last:
 |--------|------|------|---------|
 | GET | `/api/2.0/mlflow/users/details` | Admin | Users with lifecycle state. Optional `service=true\|false` filter; omit it for both |
 | PATCH | `/api/2.0/mlflow/users/{username}/active` | Admin | Deactivate or reactivate a user |
-| PUT | `/api/2.0/mlflow/users/{username}/can-create-workspaces` | Admin | Let a user [create workspaces](workspaces#who-can-create-a-workspace), or stop letting them: `{"can_create_workspaces": true}` |
+| PUT | `/api/2.0/mlflow/users/{username}/can-create-workspaces` | Admin | Let a user [create workspaces](workspaces.md#who-can-create-a-workspace), or stop letting them: `{"can_create_workspaces": true}` |
 | GET | `/api/2.0/mlflow/users/{username}/sessions` | Admin | The user's live sessions |
 | DELETE | `/api/2.0/mlflow/users/{username}/sessions/{pk}` | Admin | Revoke one of the user's sessions |
 | DELETE | `/api/2.0/mlflow/users/{username}/sessions` | Admin | Revoke all of the user's sessions |
@@ -1150,7 +1194,7 @@ This sets the user row's `managed_by` to `manual`, `scim`, `oidc:<id>` or `saml:
 same transaction: if either half fails, nothing changes, the response is `500`, and a
 `user.ownership_set` event with `status: "error"` is recorded. The response then lists the memberships that changed as
 `"memberships": [{"group": "...", "from": "..."}]`. The change is audited as `user.ownership_set`.
-See [Row ownership](configuration#group-membership).
+See [Row ownership](configuration.md#group-membership).
 
 **`GET /api/2.0/mlflow/permissions/groups/details` response** (ordered by name):
 ```json

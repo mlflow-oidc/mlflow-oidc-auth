@@ -1,0 +1,22 @@
+---
+import Default from "@astrojs/starlight/components/Footer.astro";
+---
+
+<Default {...Astro.props}><slot /></Default>
+<p class="legal">
+  Maintained by <a href="https://kharkevich.com">Kharkevich Engineering Lab</a>.
+  Not affiliated with, endorsed by, or sponsored by the MLflow Project, Databricks,
+  the Linux Foundation, or LF Projects, LLC. MLflow and related marks are
+  trademarks of their respective owners.
+</p>
+
+<style>
+  .legal {
+    margin-top: 1.5rem;
+    color: var(--sl-color-gray-3);
+    font-size: var(--sl-text-xs);
+  }
+  .legal a {
+    color: inherit;
+  }
+</style>

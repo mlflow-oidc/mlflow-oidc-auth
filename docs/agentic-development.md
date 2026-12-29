@@ -1,4 +1,7 @@
-# Agentic development
+---
+title: "Agentic development"
+description: "How AI coding agents work in this repository: the AGENTS.md layout, read-only subagents, executable issues and the agentic-CI security rule."
+---
 
 How AI agents work in this repository, why it is set up this way, and what the rules are.
 

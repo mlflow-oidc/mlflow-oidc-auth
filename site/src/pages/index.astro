@@ -1,0 +1,252 @@
+---
+import CopyBlock from "../components/CopyBlock.astro";
+import Shot from "../components/Shot.astro";
+import { BASE_PREFIX, SITE, REPO_URL, REPO_BRANCH, PYPI_URL } from "../../site.config.mjs";
+import { getCollection } from "astro:content";
+import "../styles/landing.css";
+
+const base = `${BASE_PREFIX}/`;
+const docs = `${BASE_PREFIX}/docs`;
+const description =
+  "Authentication and access control for MLflow: SSO (OIDC, SAML), SCIM provisioning, service accounts and per-resource permissions.";
+const canonical = `${SITE}${base}`;
+const ogImage = `${SITE}${BASE_PREFIX}/og.png`;
+
+// What the old-link script needs: the published pages, so a docsify link
+// (#/configuration) can be sent to its page, plus where sections that moved
+// in the Astro rework went, keyed by `old-page#old-anchor`.
+const pages = (await getCollection("docs")).map((entry) => entry.id.replace(/^docs\/?/, ""));
+const movedAnchors = {
+  // permissions.md split into regex-and-roles.md / resource-permissions.md,
+  // its migration section into upgrading.md.
+  "permissions#regex-permissions": "regex-and-roles",
+  "permissions#ties-at-equal-priority": "regex-and-roles",
+  "permissions#pattern-examples": "regex-and-roles",
+  "permissions#regex-resolution-example": "regex-and-roles",
+  "permissions#regex-safety-redos-protection": "regex-and-roles",
+  "permissions#roles": "regex-and-roles",
+  "permissions#artifact-access": "resource-permissions",
+  "permissions#resources-a-request-references": "resource-permissions",
+  "permissions#creating-a-model-version": "resource-permissions",
+  "permissions#head-requests-and-route-coverage": "resource-permissions",
+  "permissions#routes-without-a-validator": "resource-permissions",
+  "permissions#limiting-access-to-traces": "resource-permissions",
+  "permissions#experiment-scoped-genai-routes": "resource-permissions",
+  "permissions#ai-gateway-invocations": "resource-permissions",
+  "permissions#ai-gateway-credentials": "resource-permissions",
+  "permissions#job-api": "resource-permissions",
+  "permissions#gateway-permissions": "resource-permissions",
+  "permissions#mcp-server-registry": "resource-permissions",
+  "permissions#skill-registry": "resource-permissions",
+  "permissions#graphql-authorization": "resource-permissions",
+  "permissions#keeping-grants-within-a-workspace": "resource-permissions",
+  "permissions#restricting-user-and-group-listing": "resource-permissions",
+  "permissions#de-provisioning": "resource-permissions",
+  "permissions#migrating-to-deny-by-default": "upgrading",
+  // configuration.md: upgrade notes into upgrading.md, OIDC detail into oidc.md.
+  "configuration#upgrading-workspace-scoped-grants-and-sign-in-rules-breaking": "upgrading",
+  "configuration#upgrading-to-this-release": "upgrading",
+  "configuration#pkce": "oidc",
+  "configuration#public-clients": "oidc",
+  "configuration#claims-and-the-userinfo-endpoint": "oidc",
+  "configuration#refresh-tokens-from-providers-without-offline_access": "oidc",
+};
+const redirectData = {
+  base: BASE_PREFIX,
+  pages,
+  movedAnchors,
+  repo: `${REPO_URL}/blob/${REPO_BRANCH}/docs/`,
+};
+
+const shotAlt =
+  "The admin UI showing who can access an experiment, with per-user and per-group permission levels";
+
+const install = `pip install "mlflow-oidc-auth[full]"`;
+const run = `mlflow server --app-name oidc-auth --host 0.0.0.0 --port 8080`;
+
+const features = [
+  ["Single sign-on", "OIDC (confidential or PKCE public clients) or SAML 2.0, several providers side by side: Keycloak, Okta, Entra ID, Google and any standards-compliant IdP."],
+  ["SCIM provisioning", "Users and groups created, updated and deactivated from your directory, with lifecycle state and orphan handling."],
+  ["Per-resource RBAC", "READ, USE, EDIT and MANAGE on experiments, models, prompts, scorers, gateway resources and more, for users, groups and regex patterns. Deny by default."],
+  ["Workspaces", "Multi-tenant isolation on one MLflow server: each team sees only its own experiments, models and resources."],
+  ["Service accounts", "Kubernetes service-account tokens and IdP workload-identity tokens for automation; personal access tokens for people."],
+  ["Admin UI", "Manage users, groups, roles, permissions, workspaces, webhooks and trash, and check who can access what."],
+  ["Audit log", "Structured JSON events for sign-ins, grants and provisioning, ready to ship to your SIEM."],
+  ["Secrets where they belong", "Configuration from AWS Secrets Manager, Azure Key Vault, HashiCorp Vault, Kubernetes Secrets or the environment."],
+];
+---
+
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MLflow Access Control: SSO and RBAC for MLflow</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    <link rel="icon" href={`${BASE_PREFIX}/favicon.svg`} type="image/svg+xml" />
+    <meta name="theme-color" content="#11171c" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="MLflow Access Control" />
+    <meta property="og:title" content="MLflow Access Control" />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={ogImage} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content={ogImage} />
+    <script is:inline>
+      // The same choice Starlight keeps, so the landing page and the docs agree.
+      (function () {
+        var stored = localStorage.getItem("starlight-theme");
+        var theme =
+          stored === "light" || stored === "dark"
+            ? stored
+            : window.matchMedia("(prefers-color-scheme: light)").matches
+              ? "light"
+              : "dark";
+        document.documentElement.dataset.theme = theme;
+      })();
+    </script>
+    <script is:inline define:vars={{ redirectData }}>
+      // The previous site was docsify: links in old posts, issues and bookmarks
+      // look like /#/configuration or /#/permissions?id=roles (the page lived
+      // in the fragment). Send each to its page on this site; a section that
+      // moved to another page in the rework goes to its new home.
+      (function () {
+        var hash = location.hash;
+        if (hash.indexOf("#/") !== 0) return;
+        var parts = hash.slice(2).split("?");
+        var path = decodeURIComponent(parts[0]).replace(/\.md$/, "").replace(/^\/+|\/+$/g, "");
+        var id = "";
+        (parts[1] || "").split("&").forEach(function (pair) {
+          var kv = pair.split("=");
+          if (kv[0] === "id") id = decodeURIComponent(kv[1] || "");
+        });
+        var anchor = id ? "#" + encodeURIComponent(id) : "";
+        if (path === "" || path.toLowerCase() === "readme") path = "";
+        var moved = id && redirectData.movedAnchors[path + "#" + id];
+        var target;
+        if (moved) {
+          target = redirectData.base + "/docs/" + moved + "/" + anchor;
+        } else if (path === "" || redirectData.pages.indexOf(path) !== -1) {
+          target = redirectData.base + "/docs/" + (path ? path + "/" : "") + anchor;
+        } else if (/^design\//.test(path)) {
+          target = redirectData.repo + path + ".md";
+        } else {
+          target = redirectData.base + "/docs/";
+        }
+        location.replace(target);
+      })();
+    </script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="top">
+      <div class="wrap bar">
+        <a class="brand" href={base} aria-label="MLflow Access Control, home">
+          <img src={`${BASE_PREFIX}/favicon.svg`} alt="" width="24" height="24" />
+          <span>MLflow Access Control</span>
+        </a>
+        <nav aria-label="Main">
+          <a href={`${docs}/`}>Docs</a>
+          <a href={`${docs}/installation/`}>Installation</a>
+          <a href={REPO_URL}>GitHub</a>
+        </nav>
+        <button type="button" class="theme" id="theme-toggle" aria-label="Switch between light and dark theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"></path></svg>
+        </button>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="hero wrap">
+        <p class="eyebrow">The <code>mlflow-oidc-auth</code> plugin</p>
+        <h1>Single sign-on and access control for MLflow</h1>
+        <p class="lede">
+          Put your MLflow tracking server behind your identity provider, then decide —
+          per experiment, model, prompt and workspace — who can read, use, edit or manage it.
+        </p>
+        <p class="meta">OIDC and SAML SSO, SCIM provisioning, service accounts and RBAC. Free and open source (Apache-2.0).</p>
+        <div class="actions">
+          <a class="button primary" href={`${docs}/installation/`}>Get started</a>
+          <a class="button" href={`${docs}/`}>Read the docs</a>
+          <a class="button" href={REPO_URL}>View on GitHub</a>
+        </div>
+        <CopyBlock label="Install" code={install} />
+        <figure class="shot">
+          <Shot wide="experiment-permissions" alt={shotAlt} />
+        </figure>
+      </section>
+
+      <section class="wrap section" aria-labelledby="how">
+        <h2 id="how">How it works</h2>
+        <ol class="steps">
+          <li>
+            <h3><span class="num" aria-hidden="true">1</span>Install the plugin</h3>
+            <p>It is an MLflow server plugin: no fork, no proxy in front. MLflow keeps serving its own UI and API, with authentication and authorization enforced around them.</p>
+            <CopyBlock label="Run" code={run} />
+          </li>
+          <li>
+            <h3><span class="num" aria-hidden="true">2</span>Connect your identity provider</h3>
+            <p>Point it at your OIDC or SAML provider, name the group that may sign in and the group that administers. Groups and workspaces sync from the login.</p>
+          </li>
+          <li>
+            <h3><span class="num" aria-hidden="true">3</span>Grant access per resource</h3>
+            <p>Give users, groups or name patterns READ, USE, EDIT or MANAGE — in the admin UI, over the REST API, or automatically when a resource is created.</p>
+          </li>
+        </ol>
+      </section>
+
+      <section class="wrap section" aria-labelledby="does">
+        <h2 id="does">What you get</h2>
+        <ul class="cards">
+          {features.map(([title, text]) => (
+            <li>
+              <h3>{title}</h3>
+              <p>{text}</p>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section class="wrap section maker" aria-labelledby="made">
+        <h2 id="made">Made by Kharkevich Engineering Lab</h2>
+        <p class="note">
+          MLflow Access Control is maintained by <a href="https://kharkevich.com">Kharkevich Engineering Lab</a>.
+          It is not affiliated with, endorsed by, or sponsored by the MLflow Project, Databricks,
+          the Linux Foundation, or LF Projects, LLC. MLflow and related marks are trademarks of
+          their respective owners.
+        </p>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <div class="wrap">
+        <a href="https://kharkevich.com">&copy; Kharkevich Engineering Lab</a>
+        <ul>
+          <li><a href={`${docs}/`}>Docs</a></li>
+          <li><a href={REPO_URL}>GitHub</a></li>
+          <li><a href={PYPI_URL}>PyPI</a></li>
+          <li><a href={`${REPO_URL}/issues`}>Questions and bugs</a></li>
+          <li><a href={`${REPO_URL}/blob/${REPO_BRANCH}/LICENSE`}>Apache-2.0 license</a></li>
+        </ul>
+        <p>
+          Not affiliated with, endorsed by, or sponsored by the MLflow Project, Databricks, the
+          Linux Foundation, or LF Projects, LLC.
+        </p>
+      </div>
+    </footer>
+
+    <script is:inline>
+      document.getElementById("theme-toggle").addEventListener("click", function () {
+        var next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+        document.documentElement.dataset.theme = next;
+        try { localStorage.setItem("starlight-theme", next); } catch (e) {}
+      });
+    </script>
+  </body>
+</html>

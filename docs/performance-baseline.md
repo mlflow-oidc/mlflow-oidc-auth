@@ -1,4 +1,7 @@
-# Auth-path performance baseline
+---
+title: "Auth-path performance baseline"
+description: "The measured statement budget and wall time of the authentication path, and how to re-run the benchmark."
+---
 
 Every request that is not on an unprotected prefix passes through `AuthMiddleware.dispatch`.
 Whatever that costs is paid by every API call and every UI navigation, so it is the budget the

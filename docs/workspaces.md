@@ -1,8 +1,31 @@
-# Workspaces
+---
+title: "Workspaces"
+description: "Multi-tenant isolation on one MLflow server: workspace-scoped resources, grants, group rules, and detection at login."
+---
 
 Workspaces provide multi-tenant resource isolation for MLflow. When enabled, each workspace acts as an independent namespace — users only see experiments, models, webhooks, and trash from the workspace they are currently working in.
 
-> Workspaces are gated by the `MLFLOW_ENABLE_WORKSPACES` feature flag (default: `false`).
+:::note
+Workspaces are gated by the `MLFLOW_ENABLE_WORKSPACES` feature flag (default: `false`).
+An existing deployment that changes no configuration is unaffected.
+:::
+
+```mermaid
+flowchart TD
+  subgraph TEAM_A["Workspace: team-a"]
+    EA["Experiments, runs, models,<br/>prompts, webhooks, trash"]
+  end
+  subgraph TEAM_B["Workspace: team-b"]
+    EB["Experiments, runs, models,<br/>prompts, webhooks, trash"]
+  end
+  UA["team-a members"] -->|"grant on team-a"| TEAM_A
+  UB["team-b members"] -->|"grant on team-b"| TEAM_B
+  UA -. "no grant: not listed, not reachable" .-> TEAM_B
+  GLOBAL["Users and groups<br/>global, not workspace-scoped"] --> TEAM_A
+  GLOBAL --> TEAM_B
+```
+
+![The workspaces list in the admin UI, with member and permission summaries](assets/screenshots/workspaces.png)
 
 ## Overview
 
@@ -25,7 +48,7 @@ WORKSPACE_CACHE_MAX_SIZE=1024
 WORKSPACE_CACHE_TTL_SECONDS=300
 ```
 
-See [Configuration](configuration#workspace-settings) for all workspace-related settings.
+See [Configuration](configuration.md#workspace-settings) for all workspace-related settings.
 
 ## Workspace-Scoped Resources
 
@@ -277,7 +300,7 @@ for example through a resource or regex grant. The default, `MANAGE`, keeps the 
 
 A creator's `MANAGE` also lets it share the resource with principals outside the workspace; set
 `RESTRICT_GRANTS_TO_WORKSPACE_MEMBERS=true` to refuse that (see
-[Keeping grants within a workspace](permissions#keeping-grants-within-a-workspace)).
+[Keeping grants within a workspace](resource-permissions.md#keeping-grants-within-a-workspace)).
 
 With `EDIT`, **every** workspace `EDIT` grant becomes a right to create — including the `EDIT` a
 [group rule](#group-rules) gives (rules may grant up to `EDIT` by default, to anyone whose identity
@@ -340,7 +363,7 @@ necessarily a block someone chose. It also overrides a group's grant: remove it 
 ### Skill registry
 
 MLflow (3.18+) keeps a skill registry per workspace, and each skill has its own user and group
-grants, recorded in the skill's workspace (see [Permissions → Skill Registry](permissions#skill-registry)).
+grants, recorded in the skill's workspace (see [Permissions → Skill Registry](resource-permissions.md#skill-registry)).
 Without a grant on a skill, the caller's permission on the workspace decides; creating a skill needs
 `MANAGE` on the workspace (`EDIT` with `OIDC_WORKSPACE_CREATION_PERMISSION=EDIT`). Deleting a
 workspace removes the grants on its skills.
@@ -348,7 +371,7 @@ workspace removes the grants on its skills.
 ### MCP server registry
 
 MLflow keeps an MCP server registry per workspace, and each server has its own user and group
-grants, recorded in the server's workspace (see [Permissions → MCP Server Registry](permissions#mcp-server-registry)
+grants, recorded in the server's workspace (see [Permissions → MCP Server Registry](resource-permissions.md#mcp-server-registry)
 for every route).
 
 - **Reading** a server needs `READ` on it; with no grant of its own, the caller's permission on the
@@ -743,7 +766,7 @@ curl $AUTH -X PATCH "$MLFLOW/api/3.0/mlflow/workspace-rules/1" \
 
 A plan line looks like
 `{"action": "grant", "group": "team-acme-ds", "workspace": "acme", "permission": "EDIT", "applied": true, ...}`;
-see the [API reference](api-reference#workspace-group-rules-admin-only) for every field.
+see the [API reference](api-reference.md#workspace-group-rules-admin-only) for every field.
 
 ### Audit
 
@@ -762,65 +785,10 @@ group for arrivals (`scim`, `oidc:<provider>`, `saml:<provider>`, or the admin's
 Everything here is inert, and the API answers `404`, unless `MLFLOW_ENABLE_WORKSPACES=true`. Rule
 management is admin-only.
 
-## API Reference
+## API reference
 
-### Workspace CRUD (MLflow Native)
-
-Workspace lifecycle is handled by MLflow's native workspace API. The auth plugin enforces permission checks via `before_request` / `after_request` hooks.
-
-| Method | Path | Auth | Purpose |
-|--------|------|------|---------|
-| POST | `/api/3.0/mlflow/workspaces` | Admin, or [a user allowed to](#who-can-create-a-workspace) | Create workspace |
-| GET | `/api/3.0/mlflow/workspaces` | Authenticated | List workspaces (filtered by permission) |
-| GET | `/api/3.0/mlflow/workspaces/{workspace_name}` | Workspace READ | Get workspace details |
-| PATCH | `/api/3.0/mlflow/workspaces/{workspace_name}` | Workspace MANAGE; admin for [storage settings](#where-a-workspace-stores-its-data) | Update workspace |
-| DELETE | `/api/3.0/mlflow/workspaces/{workspace_name}` | Workspace MANAGE | Delete workspace |
-
-### Workspace Permissions
-
-| Method | Path | Auth | Purpose |
-|--------|------|------|---------|
-| GET | `/api/3.0/mlflow/permissions/workspaces/{workspace}/users` | Workspace READ (MANAGE with [`RESTRICT_USER_AND_GROUP_LISTING`](permissions#restricting-user-and-group-listing)) | List user permissions |
-| POST | `/api/3.0/mlflow/permissions/workspaces/{workspace}/users` | Workspace MANAGE | Create user permission |
-| PATCH | `/api/3.0/mlflow/permissions/workspaces/{workspace}/users/{username}` | Workspace MANAGE | Update user permission |
-| DELETE | `/api/3.0/mlflow/permissions/workspaces/{workspace}/users/{username}` | Workspace MANAGE | Delete user permission |
-| GET | `/api/3.0/mlflow/permissions/workspaces/{workspace}/groups` | Workspace READ (MANAGE with [`RESTRICT_USER_AND_GROUP_LISTING`](permissions#restricting-user-and-group-listing)) | List group permissions |
-| POST | `/api/3.0/mlflow/permissions/workspaces/{workspace}/groups` | Workspace MANAGE | Create group permission |
-| PATCH | `/api/3.0/mlflow/permissions/workspaces/{workspace}/groups/{group_name}` | Workspace MANAGE | Update group permission |
-| DELETE | `/api/3.0/mlflow/permissions/workspaces/{workspace}/groups/{group_name}` | Workspace MANAGE | Delete group permission |
-
-A group name may contain `/` (Keycloak sends full group paths such as `/data-science`). Send it
-percent-encoded as one path segment — `/groups/%2Fdata-science` — an unencoded `/` separates path
-segments and does not reach the group. A reverse proxy in front of the server must pass the path
-on as sent: one that decodes `%2F` (for example nginx `proxy_pass` with a URI part) turns it back
-into a separator.
-
-### Workspace Regex Permissions (Admin Only)
-
-| Method | Path | Purpose |
-|--------|------|---------|
-| POST | `/api/3.0/mlflow/permissions/workspaces/regex/user` | Create user regex permission |
-| GET | `/api/3.0/mlflow/permissions/workspaces/regex/user` | List user regex permissions |
-| PATCH | `/api/3.0/mlflow/permissions/workspaces/regex/user/{id}` | Update user regex permission |
-| DELETE | `/api/3.0/mlflow/permissions/workspaces/regex/user/{id}` | Delete user regex permission |
-| POST | `/api/3.0/mlflow/permissions/workspaces/regex/group` | Create group regex permission |
-| GET | `/api/3.0/mlflow/permissions/workspaces/regex/group` | List group regex permissions |
-| PATCH | `/api/3.0/mlflow/permissions/workspaces/regex/group/{id}` | Update group regex permission |
-| DELETE | `/api/3.0/mlflow/permissions/workspaces/regex/group/{id}` | Delete group regex permission |
-
-### Workspace Group Rules (Admin Only)
-
-| Method | Path | Purpose |
-|--------|------|---------|
-| GET | `/api/3.0/mlflow/workspace-rules` | List rules and the permission ceiling |
-| POST | `/api/3.0/mlflow/workspace-rules` | Create a rule and backfill it |
-| POST | `/api/3.0/mlflow/workspace-rules/preview` | Preview an unsaved rule |
-| GET | `/api/3.0/mlflow/workspace-rules/{id}` | Get a rule |
-| PATCH | `/api/3.0/mlflow/workspace-rules/{id}` | Update a rule and reconcile its grants |
-| DELETE | `/api/3.0/mlflow/workspace-rules/{id}` | Delete a rule and its grants |
-| GET | `/api/3.0/mlflow/workspace-rules/{id}/preview` | Preview a rule against current groups |
-
-See the full [API Reference](api-reference) for request/response schemas.
+Workspace CRUD, workspace user/group/regex permissions and group rules are
+catalogued in the [API reference](api-reference.md#workspace-endpoints).
 
 ## Limitations and non-goals
 
